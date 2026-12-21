@@ -35,11 +35,13 @@ fn writeBlockDiagLayer(
     @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
 
     if (is_1d) {
-        // W_u block diagonal [ds, ds] (+) [ds, ds]
+        // W_u (0..D) and W_z (2D..3D) block diagonal [ds, ds] (+) [ds, ds]
         for (0..ds) |r| {
             for (0..ds) |c| {
                 dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];
                 dst.W[d_win + (ds + r) * db + (ds + c)] = src_b.W[b_win + r * ds + c];
+                dst.W[d_win + (2 * db + r) * db + c] = src_a.W[a_win + (2 * ds + r) * ds + c];
+                dst.W[d_win + (2 * db + ds + r) * db + (ds + c)] = src_b.W[b_win + (2 * ds + r) * ds + c];
                 dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
                 dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
             }
@@ -72,19 +74,21 @@ fn writeBlockDiagLayer(
                 for (0..ds) |c| {
                     dst.W[d_win + (h * d_hb + j) * db + c] = src_a.W[a_win + (h * d_hs + j) * ds + c];
                     dst.W[d_win + (h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (h * d_hs + j) * ds + c];
+                    dst.W[d_win + (db + h * d_hb + j) * db + c] = src_a.W[a_win + (ds + h * d_hs + j) * ds + c];
+                    dst.W[d_win + (db + h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (ds + h * d_hs + j) * ds + c];
                 }
             }
             for (0..m_hs) |mi| {
                 for (0..ds) |c| {
-                    dst.W[d_win + (db + h * m_hb + mi) * db + c] = src_a.W[a_win + (ds + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (db + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (ds + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (ds + hm_s + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (ds + hm_s + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (2 * db + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (2 * db + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (2 * db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (2 * db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
                 }
             }
             for (0..4) |qi| {
-                const sr = ds + 2 * hm_s + 4 * h + qi;
-                const dr = db + 2 * hm_b + 4 * h + qi;
+                const sr = 2 * ds + 2 * hm_s + 4 * h + qi;
+                const dr = 2 * db + 2 * hm_b + 4 * h + qi;
                 for (0..ds) |c| {
                     dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
                     dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];

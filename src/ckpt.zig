@@ -46,13 +46,13 @@ pub const Layout = struct {
     pub fn computeEx(D: usize, L: usize, M: usize, tight_2d: bool) Layout {
         const len_E = 256 * D;
         const m_h: usize = @max(@as(usize, 1), M / H_2D);
-        const rows_2d_act: usize = D + H_2D * (2 * m_h + 4);
-        const p_pad: usize = @max(2 * D, ((rows_2d_act + 4 + D - 1) / D) * D);
-        const p_tight: usize = D + ((H_2D * (2 * m_h + 4) + 15) / 16) * 16;
+        const rows_2d_act: usize = 2 * D + H_2D * (2 * m_h + 4);
+        const p_pad: usize = @max(3 * D, ((rows_2d_act + 4 + D - 1) / D) * D);
+        const p_tight: usize = 2 * D + ((H_2D * (2 * m_h + 4) + 15) / 16) * 16;
         const P = if (tight_2d) p_tight else p_pad;
         var sum_win: usize = 0;
         for (0..L) |l| {
-            sum_win += (if ((l & 3) != 3) 2 * D else P) * D;
+            sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
         }
         const base_W_in = len_E;
         const base_W_out = base_W_in + sum_win;
@@ -118,10 +118,10 @@ pub const Layout = struct {
         return self.D / H_2D;
     }
     pub inline fn wInRows(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) 2 * self.D else self.P;
+        return if (self.is1d(l)) 3 * self.D else self.P;
     }
     pub inline fn activeWInRows(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) 2 * self.D else self.D + H_2D * (2 * self.mHead() + 4);
+        return if (self.is1d(l)) 3 * self.D else 2 * self.D + H_2D * (2 * self.mHead() + 4);
     }
     pub inline fn offE(_: Layout) usize {
         return 0;

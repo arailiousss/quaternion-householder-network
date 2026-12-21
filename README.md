@@ -10,6 +10,8 @@ $$\mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \beta = 1 - \mu, \qquad |\mu|
 
 $$H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big) H_{t-1}^{(h)} + \beta_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}, \qquad h \in \{0, 1, 2, 3\}$$
 
+$$\hat{\mathbf{z}}_t = \frac{\mathbf{1} + W_z x_n}{\sqrt{1 + |\mathbf{1} + W_z x_n|^2}} \in \mathbb{H}^{D/4} \; (|\hat{\mathbf{z}}_t| < 1), \qquad \mathbf{y}_t^{\text{out}} = \hat{\mathbf{z}}_t \cdot_{\mathbb{H}} \mathbf{y}_t \qquad (W_z = 0 \text{ at init, fused in } W_{\text{in}})$$
+
 - **`3:1` `1D` layers (`l mod 4 != 3`, $M = 1, a_t = q_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$; hierarchical non-Abelian state-transition & multi-scale synthesis).
 - **`2D` layers (`l mod 4 == 3`, $H = 4, m_h = M/4, d_h = D/4$):** `4` parallel contractive quaternion Householder heads with conserved total slots $H m_h = M$ ($\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1$; rank-4 content-addressed associative memory & $k$-hop retrieval across tiers).
 - **Temporal credit assignment:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{(H \cdot m_h)\times D}$, $C = \infty$, zero PRNG) updated via `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
@@ -18,10 +20,10 @@ $$H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big) H_{t-1}^
 
 | Tier | Shape `(D, L, M)` | `1D:2D` | `2D` Heads `(H × m_h × d_h)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
 | :--- | :--- | :---: | :---: | ---: | ---: | ---: | :--- |
-| `T1` | `256 × L4 × M32` | `3:1` | `4 × 8 × 64` | `336` | `807,936` | `11 KiB` | Yes |
-| `T2` | `512 × L8 × M64` | `6:2` | `4 × 16 × 128` | `656` | `6,049,792` | `76 KiB` | Yes |
-| `T3` | `1024 × L16 × M128` | `12:4` | `4 × 32 × 256` | `1,296` | `47,529,984` | `560 KiB` | Yes |
-| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `2,576` | `378,314,752` | `4.19 MiB` | Inference / small `B` |
+| `T1` | `256 × L4 × M32` | `3:1` | `4 × 8 × 64` | `592` | `1,070,080` | `11 KiB` | Yes |
+| `T2` | `512 × L8 × M64` | `6:2` | `4 × 16 × 128` | `1,168` | `8,146,944` | `76 KiB` | Yes |
+| `T3` | `1024 × L16 × M128` | `12:4` | `4 × 32 × 256` | `2,320` | `64,307,200` | `560 KiB` | Yes |
+| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `4,624` | `512,557,056` | `4.19 MiB` | Inference / small `B` |
 
 ## Build & Verify
 
@@ -55,11 +57,11 @@ qhn verify
 
 ## Zig Module Map
 
-- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate, unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
+- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate, identity-centered bounded quaternion readout gate (`readoutGate`, `readoutGateBwd`), unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
 - `src/ckpt.zig` — 40-byte `RTRANCKP` v4 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
-- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `6` `1D` Cayley, `8` `2D` Compact WY / Rank-8 `mma.sync`, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
+- `src/kernels.zig` — `40` pure-Zig `nvptx64-cuda` kernels (`9` common, `6` `1D` Cayley, `8` `2D` Compact WY / Rank-8 `mma.sync`, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
 - `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + Exact Quaternion `RTRL`).
 - `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer`.
 - `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).

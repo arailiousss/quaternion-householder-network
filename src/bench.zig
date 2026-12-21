@@ -57,7 +57,7 @@ fn activate2dRotors(m: *cpu.CpuModel) void {
             bg[4 * h + 2] = -0.25 + 0.04 * hf;
             bg[4 * h + 3] = 0.20 + 0.03 * hf;
             for (0..3) |ri| {
-                const row = win[(D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
+                const row = win[(2 * D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
                 for (row, 0..) |*v, ci| {
                     v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
                 }
