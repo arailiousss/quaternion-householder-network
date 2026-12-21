@@ -1,11 +1,14 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (21 kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`38` kernels — zero dead ablations).
 //!
-//!   - Common (7):  f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
-//!                  residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
-//!                  reduce_rows_add_f32, softmax_ce_fwd_bwd.
-//!   - 1D Cayley (7): q1d_pack_unpack_row0, quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
-//!   - 2D WY (7):     q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_expand_M_to_A256,
-//!                    q2d_elem_op, q2d_planar_interleave, q2d_mask_dQA_dAA, q2d_chunk_prep_bwd.
+//!   - Common (7):     f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
+//!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
+//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd.
+//!   - 1D Cayley (6):  quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
+//!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_tinv_rank8_mma,
+//!                     q2d_expand_M_to_A256, q2d_elem_op, q2d_planar_interleave,
+//!                     q2d_mask_dQA_dAA, q2d_chunk_prep_bwd.
+//!   - RTRL (6):       bf16_to_f32, rtrl_q1d_{grad_add,prep_tile,mul_P}, rtrl_q2d_{pack_dH0,beta_innov}.
+//!   - Optimizer (11): grad_norm_partial_sq, finalize_step_telemetry, resolvent_adam_*, muon_*.
 
 const LOG2_E: f32 = 1.4426950408889634;
 const LN_2: f32 = 0.6931471805599453;
@@ -982,20 +985,256 @@ export fn q2d_build_T_inv_L_and_QA(
     }
     barSync();
 
-    const ch_base: usize = @as(usize, ch) * 16384;
+    const ch_base: usize = @as(usize, ch) * 4096;
     inline for (0..4) |r| {
         const i: u32 = warp * 4 + @as(u32, @intCast(r));
         const j: u32 = lane;
         const src_o = ti_off + i * 129 + j * 4;
-        const qr = ldSharedF32(sm, src_o);
-        const qx = ldSharedF32(sm, src_o + 1);
-        const qy = ldSharedF32(sm, src_o + 2);
-        const qz = ldSharedF32(sm, src_o + 3);
-        const r0: usize = ch_base + @as(usize, 4 * i) * 128 + @as(usize, 4 * j);
-        stQuat(out_Tinv_L, r0, .{ .r = qr, .x = -qx, .y = -qy, .z = -qz });
-        stQuat(out_Tinv_L, r0 + 128, .{ .r = qx, .x = qr, .y = -qz, .z = qy });
-        stQuat(out_Tinv_L, r0 + 256, .{ .r = qy, .x = qz, .y = qr, .z = -qx });
-        stQuat(out_Tinv_L, r0 + 384, .{ .r = qz, .x = -qy, .y = qx, .z = qr });
+        const ij: usize = @as(usize, i) * 32 + @as(usize, j);
+        out_Tinv_L[ch_base + ij] = ldSharedF32(sm, src_o);
+        out_Tinv_L[ch_base + 1024 + ij] = ldSharedF32(sm, src_o + 1);
+        out_Tinv_L[ch_base + 2048 + ij] = ldSharedF32(sm, src_o + 2);
+        out_Tinv_L[ch_base + 3072 + ij] = ldSharedF32(sm, src_o + 3);
+    }
+}
+
+var sm_r8_A: [8 * 32 * 20]u32 align(16) addrspace(.shared) = undefined;
+var sm_r8_B: [8 * 16 * 20]u32 align(16) addrspace(.shared) = undefined;
+
+inline fn ldSharedU32(base: u32, idx: u32) u32 {
+    return asm volatile ("ld.shared.u32 %[ret], [%[addr]];" : [ret] "=r" (-> u32) : [addr] "r" (base + (idx << 2)));
+}
+inline fn stSharedU32(base: u32, idx: u32, val: u32) void {
+    asm volatile ("st.shared.u32 [%[addr]], %[v];" :: [addr] "r" (base + (idx << 2)), [v] "r" (val));
+}
+
+inline fn packBf16x2(lo: f32, hi: f32) u32 {
+    return asm ("cvt.rn.bf16x2.f32 %[ret], %[hi], %[lo];"
+        : [ret] "=r" (-> u32),
+        : [hi] "f" (hi),
+          [lo] "f" (lo),
+    );
+}
+
+inline fn mmaM16N8K16Bf16(d: *[4]f32, a0: u32, a1: u32, a2: u32, a3: u32, b0: u32, b1: u32) void {
+    var d0 = d[0];
+    var d1 = d[1];
+    var d2 = d[2];
+    var d3 = d[3];
+    asm volatile ("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 " ++
+            "{%[d0], %[d1], %[d2], %[d3]}, " ++
+            "{%[a0], %[a1], %[a2], %[a3]}, " ++
+            "{%[b0], %[b1]}, " ++
+            "{%[c0], %[c1], %[c2], %[c3]};"
+        : [d0] "=f" (d0),
+          [d1] "=f" (d1),
+          [d2] "=f" (d2),
+          [d3] "=f" (d3),
+        : [a0] "r" (a0),
+          [a1] "r" (a1),
+          [a2] "r" (a2),
+          [a3] "r" (a3),
+          [b0] "r" (b0),
+          [b1] "r" (b1),
+          [c0] "f" (d0),
+          [c1] "f" (d1),
+          [c2] "f" (d2),
+          [c3] "f" (d3),
+    );
+    d.* = .{ d0, d1, d2, d3 };
+}
+
+inline fn rank8TermPacked(
+    smA: u32,
+    smB: u32,
+    comptime t_id: u32,
+    r0: u32,
+    bn: u32,
+    tid_g: u32,
+    k_start: u32,
+    k_end: u32,
+) [4]f32 {
+    var acc = [4]f32{ 0.0, 0.0, 0.0, 0.0 };
+    const a_t = t_id * 640;
+    const b_t = t_id * 320 + bn * 20;
+    const ar0 = a_t + r0 * 20;
+    const ar1 = ar0 + 8 * 20;
+    var k_blk: u32 = k_start;
+    while (k_blk < k_end) : (k_blk += 1) {
+        const kp0 = k_blk * 8 + tid_g;
+        const kp1 = kp0 + 4;
+        const a0 = ldSharedU32(smA, ar0 + kp0);
+        const a1 = ldSharedU32(smA, ar1 + kp0);
+        const a2 = ldSharedU32(smA, ar0 + kp1);
+        const a3 = ldSharedU32(smA, ar1 + kp1);
+        const b0 = ldSharedU32(smB, b_t + kp0);
+        const b1 = ldSharedU32(smB, b_t + kp1);
+        mmaM16N8K16Bf16(&acc, a0, a1, a2, a3, b0, b1);
+    }
+    return acc;
+}
+
+/// Optimal bilinear rank-8 triangular quaternion GEMM `Y = op(T^{-1}) * X` via `mma.sync.aligned.m16n8k16`.
+/// `Tinv_f32`: `[..., 4, 32, 32]` lower-triangular; `X_f32`, `Y_f32`: `[NC, 32, 4, N]`.
+/// `grid = (NC, ceil(N/16), 1)`, `block = 128` (`4` warps = `2 m_blk x 2 n_warp`, 0-way bank-conflict packed bf16x2).
+export fn q2d_tinv_rank8_mma(
+    Tinv_f32: [*]addrspace(.global) const f32,
+    X_f32: [*]addrspace(.global) const f32,
+    Y_f32: [*]addrspace(.global) f32,
+    NC: u32,
+    N: u32,
+    is_conj_t: u32,
+    ti_stride_chunks: u32,
+) callconv(.nvptx_kernel) void {
+    const ch = ctaidX();
+    if (ch >= NC) return;
+    const n_blk = ctaidY() * 16;
+    if (n_blk >= N) return;
+
+    const tid = tidX();
+    const smA = smemPtrU32(&sm_r8_A);
+    const smB = smemPtrU32(&sm_r8_B);
+    const ti_base: usize = @as(usize, ch) * @as(usize, ti_stride_chunks) * 4096;
+    const n_u: usize = N;
+    const x_base: usize = @as(usize, ch) * 128 * n_u;
+
+    // 1. Cooperative load & Rank-8 bf16x2 pack of A (512 pairs / 128 threads = 4 iters)
+    inline for (0..4) |it| {
+        const idx: u32 = tid + @as(u32, @intCast(it)) * 128;
+        const i: u32 = idx >> 4;
+        const jp: u32 = idx & 15;
+        const j0: usize = @as(usize, jp) * 2;
+        const j1: usize = j0 + 1;
+        var r0: f32 = undefined;
+        var x0: f32 = undefined;
+        var y0: f32 = undefined;
+        var z0: f32 = undefined;
+        var r1: f32 = undefined;
+        var x1: f32 = undefined;
+        var y1: f32 = undefined;
+        var z1: f32 = undefined;
+        if (is_conj_t == 0) {
+            const o0 = ti_base + @as(usize, i) * 32 + j0;
+            r0 = Tinv_f32[o0];
+            r1 = Tinv_f32[o0 + 1];
+            x0 = Tinv_f32[o0 + 1024];
+            x1 = Tinv_f32[o0 + 1025];
+            y0 = Tinv_f32[o0 + 2048];
+            y1 = Tinv_f32[o0 + 2049];
+            z0 = Tinv_f32[o0 + 3072];
+            z1 = Tinv_f32[o0 + 3073];
+        } else {
+            const o0 = ti_base + j0 * 32 + @as(usize, i);
+            const o1 = ti_base + j1 * 32 + @as(usize, i);
+            r0 = Tinv_f32[o0];
+            r1 = Tinv_f32[o1];
+            x0 = -Tinv_f32[o0 + 1024];
+            x1 = -Tinv_f32[o1 + 1024];
+            y0 = -Tinv_f32[o0 + 2048];
+            y1 = -Tinv_f32[o1 + 2048];
+            z0 = -Tinv_f32[o0 + 3072];
+            z1 = -Tinv_f32[o1 + 3072];
+        }
+        const dst_a = i * 20 + jp;
+        stSharedU32(smA, 0 * 640 + dst_a, packBf16x2(r0 + x0, r1 + x1));
+        stSharedU32(smA, 1 * 640 + dst_a, packBf16x2(z0 - y0, z1 - y1));
+        stSharedU32(smA, 2 * 640 + dst_a, packBf16x2(r0 - x0, r1 - x1));
+        stSharedU32(smA, 3 * 640 + dst_a, packBf16x2(y0 + z0, y1 + z1));
+        stSharedU32(smA, 4 * 640 + dst_a, packBf16x2(x0 + z0, x1 + z1));
+        stSharedU32(smA, 5 * 640 + dst_a, packBf16x2(x0 - z0, x1 - z1));
+        stSharedU32(smA, 6 * 640 + dst_a, packBf16x2(r0 + y0, r1 + y1));
+        stSharedU32(smA, 7 * 640 + dst_a, packBf16x2(r0 - y0, r1 - y1));
+    }
+
+    // 2. Cooperative load & Rank-8 bf16x2 pack of B (256 pairs / 128 threads = 2 iters)
+    inline for (0..2) |it| {
+        const idx: u32 = tid + @as(u32, @intCast(it)) * 128;
+        const kp: u32 = idx >> 4;
+        const nl: u32 = idx & 15;
+        const col = n_blk + nl;
+        var br0: f32 = 0.0;
+        var bx0: f32 = 0.0;
+        var by0: f32 = 0.0;
+        var bz0: f32 = 0.0;
+        var br1: f32 = 0.0;
+        var bx1: f32 = 0.0;
+        var by1: f32 = 0.0;
+        var bz1: f32 = 0.0;
+        if (col < N) {
+            const b0 = x_base + @as(usize, (2 * kp) * 4) * n_u + @as(usize, col);
+            const b1 = b0 + 4 * n_u;
+            br0 = X_f32[b0];
+            bx0 = X_f32[b0 + n_u];
+            by0 = X_f32[b0 + 2 * n_u];
+            bz0 = X_f32[b0 + 3 * n_u];
+            br1 = X_f32[b1];
+            bx1 = X_f32[b1 + n_u];
+            by1 = X_f32[b1 + 2 * n_u];
+            bz1 = X_f32[b1 + 3 * n_u];
+        }
+        const dst_b = nl * 20 + kp;
+        stSharedU32(smB, 0 * 320 + dst_b, packBf16x2(br0 + bx0, br1 + bx1));
+        stSharedU32(smB, 1 * 320 + dst_b, packBf16x2(by0 - bz0, by1 - bz1));
+        stSharedU32(smB, 2 * 320 + dst_b, packBf16x2(by0 + bz0, by1 + bz1));
+        stSharedU32(smB, 3 * 320 + dst_b, packBf16x2(br0 - bx0, br1 - bx1));
+        stSharedU32(smB, 4 * 320 + dst_b, packBf16x2(bx0 + by0, bx1 + by1));
+        stSharedU32(smB, 5 * 320 + dst_b, packBf16x2(bx0 - by0, bx1 - by1));
+        stSharedU32(smB, 6 * 320 + dst_b, packBf16x2(br0 - bz0, br1 - bz1));
+        stSharedU32(smB, 7 * 320 + dst_b, packBf16x2(br0 + bz0, br1 + bz1));
+    }
+    barSync();
+
+    // 3. 4 warps = 2 m_blk (0, 1) x 2 n_warp (0, 8)
+    const warp = tid >> 5;
+    const lane = tid & 31;
+    const m_blk: u32 = warp & 1;
+    const n_warp: u32 = (warp >> 1) * 8;
+    if (n_blk + n_warp >= N) return;
+
+    const grp = lane >> 2;
+    const tid_g = lane & 3;
+    const m_off = m_blk * 16;
+    const r0 = m_off + grp;
+    const bn = n_warp + grp;
+    const k_start: u32 = if (is_conj_t != 0 and m_blk == 1) 1 else 0;
+    const k_end: u32 = if (is_conj_t == 0 and m_blk == 0) 1 else 2;
+
+    var cx = rank8TermPacked(smA, smB, 0, r0, bn, tid_g, k_start, k_end);
+    var cr = rank8TermPacked(smA, smB, 1, r0, bn, tid_g, k_start, k_end);
+    var cy = rank8TermPacked(smA, smB, 2, r0, bn, tid_g, k_start, k_end);
+    var cz = rank8TermPacked(smA, smB, 3, r0, bn, tid_g, k_start, k_end);
+    const t5 = rank8TermPacked(smA, smB, 4, r0, bn, tid_g, k_start, k_end);
+    const t6 = rank8TermPacked(smA, smB, 5, r0, bn, tid_g, k_start, k_end);
+    const t7 = rank8TermPacked(smA, smB, 6, r0, bn, tid_g, k_start, k_end);
+    const t8 = rank8TermPacked(smA, smB, 7, r0, bn, tid_g, k_start, k_end);
+
+    inline for (0..4) |e| {
+        const s56 = 0.5 * (t5[e] + t6[e]);
+        const d56 = 0.5 * (t5[e] - t6[e]);
+        const s78 = 0.5 * (t7[e] + t8[e]);
+        const d78 = 0.5 * (t7[e] - t8[e]);
+        cr[e] += s78 - s56;
+        cx[e] -= s78 + s56;
+        cy[e] += d56 + d78;
+        cz[e] += d56 - d78;
+    }
+
+    const row0 = r0;
+    const row1 = r0 + 8;
+    const col0 = n_blk + n_warp + 2 * tid_g;
+    const col1 = col0 + 1;
+    const out_c = [4][4]f32{ cr, cx, cy, cz };
+    inline for (0..4) |p| {
+        const o0 = x_base + @as(usize, row0 * 4 + @as(u32, @intCast(p))) * n_u;
+        const o1 = x_base + @as(usize, row1 * 4 + @as(u32, @intCast(p))) * n_u;
+        if (col0 < N) {
+            Y_f32[o0 + @as(usize, col0)] = out_c[p][0];
+            Y_f32[o1 + @as(usize, col0)] = out_c[p][2];
+        }
+        if (col1 < N) {
+            Y_f32[o0 + @as(usize, col1)] = out_c[p][1];
+            Y_f32[o1 + @as(usize, col1)] = out_c[p][3];
+        }
     }
 }
 

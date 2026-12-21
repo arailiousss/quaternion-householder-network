@@ -59,7 +59,7 @@ qhn verify
 - `src/ckpt.zig` — 40-byte `RTRANCKP` v4 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
-- `src/kernels.zig` — `37` pure-Zig `nvptx64-cuda` kernels (`7` common, `6` `1D` Cayley, `7` `2D` Compact WY, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
+- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `6` `1D` Cayley, `8` `2D` Compact WY / Rank-8 `mma.sync`, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
 - `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + Exact Quaternion `RTRL`).
 - `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer`.
 - `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).
