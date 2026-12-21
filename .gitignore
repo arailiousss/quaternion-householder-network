@@ -1,0 +1,7 @@
+.zig-cache/
+zig-out/
+*.rckpt
+*.v6ckpt
+*.ptx
+*.cubin
+*.tsv

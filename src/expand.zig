@@ -1,0 +1,155 @@
+//! Lossless `4:1` block-diagonal dyadic expansion (`T_k -> T_{k+1}`, Theorem 7).
+//!
+//! Maps four tier-`k` checkpoints `(lo_a, lo_b, hi_a, hi_b)` at `(D, L, M)` into
+//! one tier-`(k+1)` checkpoint at `(2D, 2L, 2M)` with zero weight loss:
+//!   - `E = (1 / sqrt(2)) * [E_{lo_a} || E_{lo_b}]`
+//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b`
+//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out *= 1 / sqrt(2)`
+
+const std = @import("std");
+const cpu = @import("cpu.zig");
+
+const INV_SQRT2: f32 = 0.7071067811865475;
+
+fn writeBlockDiagLayer(
+    src_a: *const cpu.CpuModel,
+    src_b: *const cpu.CpuModel,
+    dst: *cpu.CpuModel,
+    sl: usize,
+    dl: usize,
+    wout_scale: f32,
+) void {
+    const ds = src_a.lay.D;
+    const db = dst.lay.D;
+    const ms = src_a.lay.M;
+    const mb = dst.lay.M;
+    const is_1d = src_a.lay.is1d(sl);
+    const a_win = src_a.lay.offWIn(sl);
+    const b_win = src_b.lay.offWIn(sl);
+    const d_win = dst.lay.offWIn(dl);
+    const d_rows = dst.lay.wInRows(dl);
+    @memset(dst.W[d_win .. d_win + d_rows * db], 0.0);
+
+    // W_u block diagonal [ds, ds] (+) [ds, ds]
+    for (0..ds) |r| {
+        for (0..ds) |c| {
+            dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];
+            dst.W[d_win + (ds + r) * db + (ds + c)] = src_b.W[b_win + r * ds + c];
+        }
+    }
+
+    if (is_1d) {
+        const qds = ds >> 2;
+        const qdb = db >> 2;
+        for (0..4) |part| {
+            for (0..qds) |k| {
+                const sr = ds + part * qds + k;
+                const dr_a = db + part * qdb + k;
+                const dr_b = db + part * qdb + qds + k;
+                for (0..ds) |c| {
+                    dst.W[d_win + dr_a * db + c] = src_a.W[a_win + sr * ds + c];
+                    dst.W[d_win + dr_b * db + (ds + c)] = src_b.W[b_win + sr * ds + c];
+                }
+                dst.W[dst.lay.offBG(dl) + part * qdb + k] = src_a.W[src_a.lay.offBG(sl) + part * qds + k];
+                dst.W[dst.lay.offBG(dl) + part * qdb + qds + k] = src_b.W[src_b.lay.offBG(sl) + part * qds + k];
+            }
+        }
+    } else {
+        for (0..ms) |mi| {
+            for (0..ds) |c| {
+                dst.W[d_win + (db + mi) * db + c] = src_a.W[a_win + (ds + mi) * ds + c];
+                dst.W[d_win + (db + ms + mi) * db + (ds + c)] = src_b.W[b_win + (ds + mi) * ds + c];
+                dst.W[d_win + (db + mb + mi) * db + c] = src_a.W[a_win + (ds + ms + mi) * ds + c];
+                dst.W[d_win + (db + mb + ms + mi) * db + (ds + c)] = src_b.W[b_win + (ds + ms + mi) * ds + c];
+            }
+        }
+        for (0..4) |qi| {
+            const sr = ds + 2 * ms + qi;
+            const dr = db + 2 * mb + qi;
+            for (0..ds) |c| {
+                dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
+                dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
+            }
+            dst.W[dst.lay.offBG(dl) + qi] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + qi] + src_b.W[src_b.lay.offBG(sl) + qi]);
+        }
+    }
+
+    const a_wout = src_a.lay.offWOut(sl);
+    const b_wout = src_b.lay.offWOut(sl);
+    const d_wout = dst.lay.offWOut(dl);
+    @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
+    for (0..ds) |r| {
+        for (0..ds) |c| {
+            dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
+            dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
+        }
+    }
+}
+
+pub fn expandBlockDiag2x(
+    src_a: *const cpu.CpuModel,
+    src_b: *const cpu.CpuModel,
+    dst: *cpu.CpuModel,
+    upper_wout_scale: f32,
+) void {
+    const ds = src_a.lay.D;
+    const ls = src_a.lay.L;
+    const ms = src_a.lay.M;
+    const db = dst.lay.D;
+    std.debug.assert(src_b.lay.D == ds and src_b.lay.L == ls and src_b.lay.M == ms);
+    std.debug.assert(db == 2 * ds and dst.lay.M == 2 * ms and dst.lay.L >= ls);
+
+    for (0..256) |v| {
+        for (0..ds) |c| {
+            dst.W[v * db + c] = src_a.W[v * ds + c] * INV_SQRT2;
+            dst.W[v * db + ds + c] = src_b.W[v * ds + c] * INV_SQRT2;
+        }
+    }
+    for (0..dst.lay.L) |l| {
+        if (l < ls) {
+            writeBlockDiagLayer(src_a, src_b, dst, l, l, 1.0);
+        } else if (upper_wout_scale != 1.0) {
+            const d_wout = dst.lay.offWOut(l);
+            for (dst.W[d_wout .. d_wout + db * db]) |*w| w.* *= upper_wout_scale;
+        }
+    }
+}
+
+pub fn expandBlockDiagVHInto(
+    lo_a: *const cpu.CpuModel,
+    lo_b: *const cpu.CpuModel,
+    hi_a: *const cpu.CpuModel,
+    hi_b: *const cpu.CpuModel,
+    dst: *cpu.CpuModel,
+) void {
+    const ds = hi_a.lay.D;
+    const ls = hi_a.lay.L;
+    const ms = hi_a.lay.M;
+    std.debug.assert(dst.lay.L == 2 * ls and dst.lay.D == 2 * ds and dst.lay.M == 2 * ms);
+    std.debug.assert(hi_b.lay.D == ds and hi_b.lay.L == ls and hi_b.lay.M == ms);
+    std.debug.assert((ls & 1) == 0);
+
+    expandBlockDiag2x(lo_a, lo_b, dst, 1.0);
+    for (0..ls) |sl| {
+        writeBlockDiagLayer(hi_a, hi_b, dst, sl, ls + sl, INV_SQRT2);
+    }
+}
+
+pub fn expandBlockDiagVH(
+    gpa: std.mem.Allocator,
+    lo_a: *const cpu.CpuModel,
+    lo_b: *const cpu.CpuModel,
+    hi_a: *const cpu.CpuModel,
+    hi_b: *const cpu.CpuModel,
+) !cpu.CpuModel {
+    const ckpt = @import("ckpt.zig");
+    const lay = ckpt.Layout.compute(2 * lo_a.lay.D, 2 * lo_a.lay.L, 2 * lo_a.lay.M);
+    const W = try gpa.alloc(f32, lay.n_total);
+    errdefer gpa.free(W);
+    const h_init = try gpa.alloc(f32, lay.stateFloats());
+    @memset(W, 0.0);
+    @memset(h_init, 0.0);
+    var dst = cpu.CpuModel{ .lay = lay, .opt_step = 0, .W = W, .h_init = h_init };
+    expandBlockDiagVHInto(lo_a, lo_b, hi_a, hi_b, &dst);
+    return dst;
+}

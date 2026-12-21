@@ -1,0 +1,65 @@
+# Quaternion Householder Network (`qhn`)
+
+Minimal standalone pure-Zig (`0.17.1`) implementation of the canonical **Quaternion Householder Network (`ℍ × ℍ`)** extracted from the training factory — `0` Python, `0` clamps, `0` MLP, `0` Attention, `0` dead ablations, and constant `O(1)` recurrent state.
+
+## Master Equation
+
+For unconstrained gate inputs $(g, \mathbf{w}) \in \mathbb{R} \times \mathbb{R}^3$, let $p = 1 + g^2$ and $z = g^2 + \mathbf{w} \in \mathbb{H}$:
+
+$$\mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \beta = 1 - \mu, \qquad |\mu|^2 = 1 - \frac{4g^2}{(1 + g^2)^2 + \|\mathbf{w}\|_2^2} \le 1$$
+
+$$H_t = \big(I_M - \beta_t a_t a_t^\top\big) H_{t-1} + \beta_t a_t u_t^\top, \qquad y_t = q_t^\top H_t$$
+
+- **Even layers (`1D`, $M = 1, a_t = q_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$).
+- **Odd layers (`2D`, $M = 32 \cdot 2^{k-1}$):** rank-1 contractive quaternion Householder slots ($\|a_t\|_2 = \|q_t\|_2 = 1$).
+- **Temporal credit assignment:** `WuOnly` `1D + 2D` rank-1 unitary `UORO` ($C = \infty$, on-device `d_uoro_step`) across `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
+- **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step quintic Newton-Schulz `(3.4445, -4.7750, 2.0315)` + `1:1` decoupled weight decay) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps).
+- **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
+
+| Tier | Shape `(D, L, M)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `T1` | `256 × L2 × M32` | `336` | `414,208` | `64 KiB` | Yes |
+| `T2` | `512 × L4 × M64` | `656` | `2,902,016` | `512 KiB` | Yes |
+| `T3` | `1024 × L8 × M128` | `1,296` | `22,355,968` | `4 MiB` | Yes |
+| `T4` | `2048 × L16 × M256` | `2,576` | `176,979,968` | `32 MiB` | Inference / small `B` |
+
+## Build & Verify
+
+`build.zig` auto-detects `ptxas` and `libcublas` (override with `-Dcuda-dir=...`, `-Dptxas=...`, `-Dcublas-dir=...`, `-Dcublas-so=...`).
+
+```bash
+# Blackwell (RTX 5090, sm_120a — default)
+zig build && zig build test --summary all && ./zig-out/bin/qhn verify
+
+# Ampere (RTX 3060 12 GB, sm_86)
+zig build -Dgpu-arch=sm_86 && zig build test -Dgpu-arch=sm_86 --summary all && ./zig-out/bin/qhn verify
+
+# Pure CPU (zero libc, zero CUDA)
+zig build -Dcuda=false && zig build test -Dcuda=false --summary all
+```
+
+## CLI (`zig-out/bin/qhn`)
+
+```bash
+qhn info   <ckpt.rckpt>
+qhn init   <out.rckpt> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
+qhn expand <lo_a> <lo_b> <hi_a> <hi_b> <out.rckpt>
+qhn eval   <ckpt.rckpt> <data_file> [--cpu]
+qhn gen    <ckpt.rckpt> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
+qhn train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--lr <f32>] [--wd <f32>]
+qhn verify
+```
+
+## Zig Module Map
+
+- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate, unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
+- `src/ckpt.zig` — 40-byte `RTRANCKP` v2 checkpoint header, `Layout`, `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
+- `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
+- `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
+- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `7` `1D` Cayley, `7` `2D` Compact WY, `6` `WuOnly` `UORO`, `11` `Muon NS-5` / `Resolvent Adam`).
+- `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + `WuOnly` `UORO`).
+- `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer`.
+- `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).
+- `src/bench.zig` — Self-contained 4-gate GPU validity suite (`qhn verify`).
+- `src/main.zig` — Minimal `qhn` CLI entrypoint.
+- `src/root.zig` — Public library root (`@import("qhn")`) and `15` unit/integration tests.

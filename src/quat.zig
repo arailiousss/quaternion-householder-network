@@ -1,0 +1,160 @@
+//! Core Quaternion (`H`) algebra, dissipative Cayley map, and unified `1D`/`2D` Householder operator.
+//!
+//! Master Equation (zero clamps, zero transcendental activations):
+//!   p = 1 + g^2,   z = g^2 + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu
+//!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + beta_t a_t u_t^T,   y_t = q_t^T H_t
+//!   - Even layers (1D, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
+//!   - Odd layers  (2D, M = 32 * 2^(k-1)):     rank-1 contractive quaternion Householder slots (`||a||_2 = ||q||_2 = 1`).
+
+pub const RMS_EPS: f32 = 1.0e-6;
+pub const L2_EPS: f32 = 1.0e-6;
+
+pub const Quat = struct {
+    r: f32,
+    x: f32,
+    y: f32,
+    z: f32,
+
+    pub inline fn conj(self: Quat) Quat {
+        return .{ .r = self.r, .x = -self.x, .y = -self.y, .z = -self.z };
+    }
+
+    pub inline fn normSq(self: Quat) f32 {
+        return self.r * self.r + self.x * self.x + self.y * self.y + self.z * self.z;
+    }
+
+    pub inline fn norm(self: Quat) f32 {
+        return @sqrt(self.normSq());
+    }
+
+    pub inline fn add(a: Quat, b: Quat) Quat {
+        return .{ .r = a.r + b.r, .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
+    }
+
+    pub inline fn mul(a: Quat, b: Quat) Quat {
+        return .{
+            .r = a.r * b.r - a.x * b.x - a.y * b.y - a.z * b.z,
+            .x = a.r * b.x + a.x * b.r + a.y * b.z - a.z * b.y,
+            .y = a.r * b.y - a.x * b.z + a.y * b.r + a.z * b.x,
+            .z = a.r * b.z + a.x * b.y - a.y * b.x + a.z * b.r,
+        };
+    }
+
+    /// Adjoint of `c = mul(a, b)`: `da = mul(dc, conj(b))`, `db = mul(conj(a), dc)`.
+    pub inline fn mulBwd(a: Quat, b: Quat, dc: Quat) struct { da: Quat, db: Quat } {
+        return .{
+            .da = mul(dc, b.conj()),
+            .db = mul(a.conj(), dc),
+        };
+    }
+};
+
+pub const CayleyGate = struct {
+    mu: Quat,
+    beta: Quat,
+};
+
+/// Unconditionally contractive quaternion Cayley map: `|mu|^2 = 1 - 4g^2 / ((1+g^2)^2 + ||w||^2) <= 1`.
+pub inline fn cayley(g: f32, wx: f32, wy: f32, wz: f32) CayleyGate {
+    const p = 1.0 + g * g;
+    const inv = 1.0 / (p * p + wx * wx + wy * wy + wz * wz);
+    const mr = 2.0 * p * inv - 1.0;
+    const mx = -2.0 * wx * inv;
+    const my = -2.0 * wy * inv;
+    const mz = -2.0 * wz * inv;
+    return .{
+        .mu = .{ .r = mr, .x = mx, .y = my, .z = mz },
+        .beta = .{ .r = 1.0 - mr, .x = -mx, .y = -my, .z = -mz },
+    };
+}
+
+/// Even-layer `1D` recurrence: `h_t = mu * h_{t-1} + beta * u_t` (`M = 1` case of the Master Equation).
+pub inline fn step1d(h: Quat, u: Quat, gate: CayleyGate) Quat {
+    return Quat.add(Quat.mul(gate.mu, h), Quat.mul(gate.beta, u));
+}
+
+/// Odd-layer `2D` rank-1 Householder recurrence: `H += a * beta * (u - a^T H)`, `y = q^T H`.
+pub fn step2d(
+    H: []f32,
+    u: []const f32,
+    a: []const f32,
+    q: []const f32,
+    gate: CayleyGate,
+    kv: []f32,
+    dlt: []f32,
+    y: []f32,
+) void {
+    const M = a.len;
+    const D = u.len;
+    @memset(kv, 0.0);
+    for (0..M) |mi| {
+        const am = a[mi];
+        const row = H[mi * D ..][0..D];
+        for (0..D) |j| kv[j] = @mulAdd(f32, am, row[j], kv[j]);
+    }
+    const qd = D >> 2;
+    for (0..qd) |k| {
+        const err = Quat{
+            .r = u[4 * k] - kv[4 * k],
+            .x = u[4 * k + 1] - kv[4 * k + 1],
+            .y = u[4 * k + 2] - kv[4 * k + 2],
+            .z = u[4 * k + 3] - kv[4 * k + 3],
+        };
+        const qv = Quat.mul(gate.beta, err);
+        dlt[4 * k] = qv.r;
+        dlt[4 * k + 1] = qv.x;
+        dlt[4 * k + 2] = qv.y;
+        dlt[4 * k + 3] = qv.z;
+    }
+    @memset(y, 0.0);
+    for (0..M) |mi| {
+        const am = a[mi];
+        const qm = q[mi];
+        const row = H[mi * D ..][0..D];
+        for (0..D) |j| {
+            row[j] = @mulAdd(f32, am, dlt[j], row[j]);
+            y[j] = @mulAdd(f32, qm, row[j], y[j]);
+        }
+    }
+}
+
+pub inline fn dotSimd(a: []const f32, b: []const f32) f32 {
+    var acc: f32 = 0.0;
+    var i: usize = 0;
+    if (a.len >= 8) {
+        var v_acc: @Vector(8, f32) = @splat(0.0);
+        while (i + 8 <= a.len) : (i += 8) {
+            const va: @Vector(8, f32) = a[i..][0..8].*;
+            const vb: @Vector(8, f32) = b[i..][0..8].*;
+            v_acc = @mulAdd(@Vector(8, f32), va, vb, v_acc);
+        }
+        acc = @reduce(.Add, v_acc);
+    }
+    while (i < a.len) : (i += 1) acc = @mulAdd(f32, a[i], b[i], acc);
+    return acc;
+}
+
+pub inline fn rmsNorm(src: []const f32, dst: []f32) f32 {
+    var sq: f32 = 0.0;
+    for (src) |v| sq = @mulAdd(f32, v, v, sq);
+    const inv_d = 1.0 / @as(f32, @floatFromInt(src.len));
+    const rstd = 1.0 / @sqrt(sq * inv_d + RMS_EPS);
+    for (src, dst) |v, *o| o.* = v * rstd;
+    return rstd;
+}
+
+pub inline fn rmsNormBwdAdd(x: []const f32, rstd: f32, d_xn: []const f32, d_x: []f32) void {
+    const inv_d = 1.0 / @as(f32, @floatFromInt(x.len));
+    var dot: f32 = 0.0;
+    for (x, d_xn) |xv, g| dot = @mulAdd(f32, xv, g, dot);
+    const coeff = dot * rstd * rstd * inv_d;
+    for (x, d_xn, d_x) |xv, g, *dx| dx.* += rstd * (g - xv * coeff);
+}
+
+pub inline fn l2Normalize(src: []const f32, dst: []f32) f32 {
+    var sq: f32 = 0.0;
+    for (src) |v| sq = @mulAdd(f32, v, v, sq);
+    const rstd = 1.0 / @sqrt(sq + L2_EPS);
+    for (src, dst) |v, *o| o.* = v * rstd;
+    return rstd;
+}
