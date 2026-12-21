@@ -129,7 +129,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const td_f32 = t_u * lay.D * @sizeOf(f32);
     const m4h = 4 * mh_u;
 
-    var bytes: usize = (lay.L + 1) * (td_f32 + t_u * lay.D * @sizeOf(u16) + t_u * @sizeOf(f32));
+    var bytes: usize = (lay.L + 1) * (td_f32 + t_u * lay.D * @sizeOf(u16) + t_u * @sizeOf(f32)) + lay.L * t_u * lay.D * @sizeOf(u16) + 3 * td_f32;
     bytes += n1d * (t_u * 2 * lay.D * @sizeOf(f32) + td_f32 + b_u * lay.D * @sizeOf(f32));
     bytes += n2d * (4 * td_f32 + 2 * th_u * mh_u * @sizeOf(f32) + 2 * th_u * 4 * @sizeOf(f32) + 2 * th_u * @sizeOf(f32));
     bytes += n2d * (nch_u * 4096 * @sizeOf(f32) + nch_u * mh_u * m4h * @sizeOf(f32) + 2 * nch_u * 1024 * @sizeOf(f32));
@@ -141,7 +141,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
         const rtrl_tmp1 = @max(t_u * lay.D, @max(bh_u * 128 * lay.D, b_u * 4 * mh_u * lay.D));
         const rtrl_tmp2 = @max(t_u * lay.D, bh_u * 128 * lay.D);
         const rtrl_work = (b_u * lay.D + rtrl_tmp1 + rtrl_tmp2) * @sizeOf(f32);
-        bytes += n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 2 * lay.D) * @sizeOf(u16) + 8 * td_f32 + rtrl_work;
+        bytes += n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 2 * lay.D) * @sizeOf(u16) + 8 * td_f32 + 2 * th_u * mh_u * @sizeOf(f32) + rtrl_work;
         const max_chunk: usize = if (lay.D >= 2048) 16 else 64;
         const max_mat: usize = @max(lay.D * lay.D, (lay.P - lay.D) * lay.D);
         const muon_work = max_chunk * max_mat * 18 + max_chunk * 64;
