@@ -36,6 +36,9 @@ zig build -Dgpu-arch=sm_86 && zig build test -Dgpu-arch=sm_86 --summary all && .
 
 # Pure CPU (zero libc, zero CUDA)
 zig build -Dcuda=false && zig build test -Dcuda=false --summary all
+
+# Enable Lean anti-bloat & multi-arch Git hooks (once per clone)
+git config core.hooksPath .githooks && git config merge.ff only
 ```
 
 ## CLI (`zig-out/bin/qhn`)
