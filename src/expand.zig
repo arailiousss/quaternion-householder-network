@@ -127,7 +127,7 @@ pub fn expandBlockDiagVHInto(
     const ms = hi_a.lay.M;
     std.debug.assert(dst.lay.L == 2 * ls and dst.lay.D == 2 * ds and dst.lay.M == 2 * ms);
     std.debug.assert(hi_b.lay.D == ds and hi_b.lay.L == ls and hi_b.lay.M == ms);
-    std.debug.assert((ls & 1) == 0);
+    std.debug.assert((ls & 3) == 0);
 
     expandBlockDiag2x(lo_a, lo_b, dst, 1.0);
     for (0..ls) |sl| {

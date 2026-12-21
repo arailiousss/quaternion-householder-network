@@ -3,8 +3,8 @@
 //! Master Equation (zero clamps, zero transcendental activations):
 //!   p = 1 + g^2,   z = g^2 + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu
 //!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + beta_t a_t u_t^T,   y_t = q_t^T H_t
-//!   - Even layers (1D, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
-//!   - Odd layers  (2D, M = 32 * 2^(k-1)):     rank-1 contractive quaternion Householder slots (`||a||_2 = ||q||_2 = 1`).
+//!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
+//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1)):         rank-1 contractive quaternion Householder slots (`||a||_2 = ||q||_2 = 1`).
 
 pub const RMS_EPS: f32 = 1.0e-6;
 pub const L2_EPS: f32 = 1.0e-6;

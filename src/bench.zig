@@ -282,7 +282,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
 
     // Gate 1/4: Compact WY parity (T1, T2) + Exact Zero-Noise 1D & 2D Quaternion RTRL cross-tile parity
     std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D Quaternion RTRL Parity ---\n", .{});
-    for ([_][3]usize{ .{ 256, 2, 32 }, .{ 512, 4, 64 } }) |cfg| {
+    for ([_][3]usize{ .{ 256, 4, 32 }, .{ 512, 8, 64 } }) |cfg| {
         const D = cfg[0];
         const L = cfg[1];
         const M = cfg[2];
@@ -323,10 +323,10 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         std.debug.print("  [WY]   {d}xL{d}xM{d} (B={d} C=32): grad_cos={d:.6}\n", .{ D, L, M, B, gcos });
         if (gcos <= 0.9994 or std.math.isNan(gcos)) return error.Gate1WyParityFailed;
     }
-    const r1d = try checkRtrlExactLayer(gpa, 64, 1, 16, 0, 4, 301);
-    const r2d = try checkRtrlExactLayer(gpa, 64, 2, 16, 1, 4, 302);
-    std.debug.print("  [RTRL] 1D L0 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r1d.cos, r1d.ratio });
-    std.debug.print("  [RTRL] 2D L1 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r2d.cos, r2d.ratio });
+    const r1d = try checkRtrlExactLayer(gpa, 64, 3, 16, 2, 4, 301);
+    const r2d = try checkRtrlExactLayer(gpa, 64, 4, 16, 3, 4, 302);
+    std.debug.print("  [RTRL] 1D L2 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r1d.cos, r1d.ratio });
+    std.debug.print("  [RTRL] 2D L3 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r2d.cos, r2d.ratio });
     if (r1d.cos <= 0.999 or r2d.cos <= 0.999 or @abs(r1d.ratio - 1.0) > 0.01 or @abs(r2d.ratio - 1.0) > 0.01) return error.Gate1RtrlFailed;
     std.debug.print("  [GATE 1 PASS]\n", .{});
 
@@ -334,7 +334,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 RTRL + Muon NS-5, 3x OOD) ---\n", .{});
     {
         const tab = S5Table.init();
-        const lay = ckpt.Layout.compute(256, 2, 32);
+        const lay = ckpt.Layout.compute(256, 4, 32);
         const B: u32 = 32;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -347,7 +347,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         _ = eng.pinPersistentInL2();
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
-        var lm: [2]f32 = undefined;
+        var lm: [4]f32 = undefined;
         _ = optim.computeDepthLrDecay(lay.L, &lm);
         try opt.setDepthLrDecay(gpa, &eng, 4.0, &lm);
 
@@ -393,7 +393,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         eng.sync();
         const id_acc = try evalS5(gpa, &tab, &mod, &eng, d_ev, d_sc, 18, 48, 0x99990001);
         const ood_acc = try evalS5(gpa, &tab, &mod, &eng, d_ev, d_sc, 54, 32, 0x99990002);
-        std.debug.print("  [S5]   T1 (256xL2xM32): ID={d:5.1}% | 3x-OOD={d:5.1}% (chance=0.83%, Abelian=31.1%/11.2%)\n", .{ id_acc * 100.0, ood_acc * 100.0 });
+        std.debug.print("  [S5]   T1 (256xL4xM32): ID={d:5.1}% | 3x-OOD={d:5.1}% (chance=0.83%, Abelian=31.1%/11.2%)\n", .{ id_acc * 100.0, ood_acc * 100.0 });
         if (id_acc < 0.78 or ood_acc < 0.25) return error.Gate2S5Failed;
         std.debug.print("  [GATE 2 PASS]\n", .{});
     }
@@ -401,7 +401,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     // Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability
     std.debug.print("\n--- Gate 3/4: Cross-Tile C=32 RTRL MQAR & 64 KiB O(1) Stability ---\n", .{});
     {
-        const lay = ckpt.Layout.compute(256, 2, 32);
+        const lay = ckpt.Layout.compute(256, 4, 32);
         const B: u32 = 32;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -414,7 +414,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         _ = eng.pinPersistentInL2();
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
-        var lm: [2]f32 = undefined;
+        var lm: [4]f32 = undefined;
         _ = optim.computeDepthLrDecay(lay.L, &lm);
         try opt.setDepthLrDecay(gpa, &eng, 4.0, &lm);
 
@@ -580,7 +580,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         const split = (EMBEDDED_CORPUS.len * 85) / 100;
         const tr = EMBEDDED_CORPUS[0..split];
         const va = EMBEDDED_CORPUS[split..];
-        const lay = ckpt.Layout.compute(256, 2, 32);
+        const lay = ckpt.Layout.compute(256, 4, 32);
         const B: u32 = 16;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -631,7 +631,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         const t2_bpb = mod2.evalBytesBpb(&eng2, va[0..@min(va.len, 2048)]);
 
         std.debug.print("  [MUON] T1 val_BPB: {d:.4} -> {d:.4} (delta={d:.4}) | W_out stable_rank/D={d:.3}\n", .{ init_bpb, val_bpb, val_bpb - init_bpb, sr });
-        std.debug.print("  [4:1]  T2 (512xL4xM64, {d} params) Step-0 BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
+        std.debug.print("  [4:1]  T2 (512xL8xM64, {d} params) Step-0 BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
         if (val_bpb >= init_bpb - 1.5 or sr <= 0.15 or !std.math.isFinite(t2_bpb)) return error.Gate4MuonExpandFailed;
         std.debug.print("  [GATE 4 PASS]\n", .{});
     }

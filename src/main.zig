@@ -52,7 +52,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, cmd, "init")) {
         const out_path = args_it.next() orelse return error.MissingArgument;
         var D: usize = 256;
-        var L: usize = 2;
+        var L: usize = 4;
         var M: usize = 32;
         var seed: u64 = 2026;
         while (args_it.next()) |flag| {

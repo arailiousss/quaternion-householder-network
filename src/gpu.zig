@@ -105,8 +105,8 @@ pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const state_bytes_1 = lay.stateFloats() * @sizeOf(f32);
     const param_bytes = lay.n_total * 2 * @sizeOf(f32) + lay.n_decay * @sizeOf(u16);
     const muon_bytes = lay.n_total * @sizeOf(f32) + (256 + lay.D + lay.L * lay.D + 64) * @sizeOf(f32) + b_u * 4096 * 12;
-    const n1d: usize = (lay.L + 1) / 2;
-    const n2d: usize = @max(@as(usize, 1), lay.L / 2);
+    const n1d: usize = lay.n1d();
+    const n2d: usize = lay.n2d();
     const rtrl_bytes = (n1d * lay.D + n2d * 4 * lay.M) * b_u * lay.D * @sizeOf(f32) + 512;
     return param_bytes + muon_bytes + rtrl_bytes + state_bytes_1 * (b_u + extra_states) + 48 * 1024 * 1024;
 }
@@ -117,8 +117,8 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const t_u: usize = b_u * c_u;
     const n_ch: usize = @max(@as(usize, 1), c_u / C_CHUNK);
     const nc_u: usize = b_u * n_ch;
-    const n1d: usize = if (for_training) (lay.L + 1) / 2 else 1;
-    const n2d: usize = if (for_training) @max(@as(usize, 1), lay.L / 2) else 1;
+    const n1d: usize = if (for_training) lay.n1d() else 1;
+    const n2d: usize = if (for_training) lay.n2d() else 1;
     const td_f32 = t_u * lay.D * @sizeOf(f32);
     const m4 = 4 * lay.M;
 
@@ -395,8 +395,8 @@ pub const GpuModel = struct {
             return;
         }
         const b_u: usize = B;
-        const n1d: usize = (self.lay.L + 1) / 2;
-        const n2d: usize = @max(@as(usize, 1), self.lay.L / 2);
+        const n1d: usize = self.lay.n1d();
+        const n2d: usize = self.lay.n2d();
         self.d_rtrl_z1d = eng.perm_arena.alloc(n1d * b_u * self.lay.D * self.lay.D * @sizeOf(f32));
         self.d_rtrl_z2d = eng.perm_arena.alloc(n2d * b_u * 4 * self.lay.M * self.lay.D * @sizeOf(f32));
         self.rtrl_b_cap = B;
@@ -408,8 +408,8 @@ pub const GpuModel = struct {
     pub fn zeroRtrlState(self: *const GpuModel, eng: *const GpuEngine) void {
         if (!self.use_rtrl) return;
         const b_u: usize = self.rtrl_b_cap;
-        const n1d: usize = (self.lay.L + 1) / 2;
-        const n2d: usize = @max(@as(usize, 1), self.lay.L / 2);
+        const n1d: usize = self.lay.n1d();
+        const n2d: usize = self.lay.n2d();
         cu.checkCu(cu.cuMemsetD32Async(self.d_rtrl_z1d, 0, n1d * b_u * self.lay.D * self.lay.D, eng.stream), "z rtrl1d");
         cu.checkCu(cu.cuMemsetD32Async(self.d_rtrl_z2d, 0, n2d * b_u * 4 * self.lay.M * self.lay.D, eng.stream), "z rtrl2d");
     }
@@ -505,8 +505,8 @@ pub const GpuModel = struct {
         const t_u: usize = T;
         const b_u: usize = B;
         const nc_u: usize = NC;
-        const n1d: usize = if (do_backward) (l_u + 1) / 2 else 1;
-        const n2d: usize = if (do_backward) @max(@as(usize, 1), l_u / 2) else 1;
+        const n1d: usize = if (do_backward) self.lay.n1d() else 1;
+        const n2d: usize = if (do_backward) self.lay.n2d() else 1;
 
         const td_f32 = t_u * d_u * @sizeOf(f32);
         const td_bf16 = t_u * d_u * @sizeOf(u16);
@@ -599,7 +599,7 @@ pub const GpuModel = struct {
             const d_st_l = d_batch_state + l * b_u * md_bytes;
 
             if (self.lay.is1d(l)) {
-                const idx1: usize = if (do_backward) (l >> 1) else 0;
+                const idx1: usize = if (do_backward) self.lay.idx1d(l) else 0;
                 const d_UG_l = d_UG_1d + idx1 * t_u * 2 * d_u * @sizeOf(f32);
                 const d_H1_l = d_H1d_f32 + idx1 * td_f32;
                 const d_hi_l = d_h1d_init + idx1 * bd_bytes;
@@ -666,7 +666,7 @@ pub const GpuModel = struct {
                     cu.checkCu(cu.cuLaunchKernel(eng.k.q1d_pack_unpack_row0, (B * D + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "q1d_upk0");
                 }
             } else {
-                const idx2: usize = if (do_backward) (l >> 1) else 0;
+                const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;
                 const d_U_l = d_U + idx2 * td_f32;
                 const d_A_l = d_A + idx2 * tm_f32;
                 const d_Q_l = d_Q + idx2 * tm_f32;
@@ -860,7 +860,7 @@ pub const GpuModel = struct {
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWOut(l_rev)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
 
             if (self.lay.is1d(l_rev)) {
-                const idx1: usize = l_rev >> 1;
+                const idx1: usize = self.lay.idx1d(l_rev);
                 const d_UG_l = d_UG_1d + idx1 * t_u * 2 * d_u * @sizeOf(f32);
                 const d_H1_l = d_H1d_f32 + idx1 * td_f32;
                 const d_hi_l = d_h1d_init + idx1 * bd_bytes;
@@ -957,7 +957,7 @@ pub const GpuModel = struct {
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 2 * D, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_l, cu.CUDA_R_16BF, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 2 * D, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_dXn, cu.CUDA_R_32F);
             } else {
-                const idx2: usize = l_rev >> 1;
+                const idx2: usize = self.lay.idx2d(l_rev);
                 const d_U_l = d_U + idx2 * td_f32;
                 const d_A_l = d_A + idx2 * tm_f32;
                 const d_Q_l = d_Q + idx2 * tm_f32;

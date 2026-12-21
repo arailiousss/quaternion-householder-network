@@ -36,10 +36,10 @@ pub const StepTelemetry = struct {
 /// Computes Golden-ratio depth-geometric LR decay `phi^(-age_l)` across `L` layers; returns `emb_mult`.
 pub fn computeDepthLrDecay(L: usize, out_layer_mults: []f32) f32 {
     std.debug.assert(out_layer_mults.len >= L);
-    const k_tiers: u32 = if (L > 2) @intCast(@ctz(L) - 1) else 0;
+    const k_tiers: u32 = if (L > 4 and (L & 3) == 0) @intCast(@ctz(L) - 2) else 0;
     const emb_mult: f32 = @floatCast(std.math.pow(f64, PHI_INV, @floatFromInt(k_tiers)));
     for (0..L) |li| {
-        const age: u32 = if (li < 2) k_tiers else (k_tiers - @min(k_tiers, 31 - @clz(@as(u32, @intCast(li)))));
+        const age: u32 = if (li < 4) k_tiers else (k_tiers - @min(k_tiers, (31 - @clz(@as(u32, @intCast(li)))) - 1));
         out_layer_mults[li] = @floatCast(std.math.pow(f64, PHI_INV, @floatFromInt(age)));
     }
     return emb_mult;

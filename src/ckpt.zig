@@ -1,10 +1,10 @@
-//! Zero-dependency `RTRANCKP` v2 checkpoint header, layout, and `std.Io` reader/writer.
+//! Zero-dependency `RTRANCKP` v3 checkpoint header, `3:1` (`1D-1D-1D-2D`) layout, and `std.Io` reader/writer.
 //! Canonical extension is `.rckpt`; transparently falls back to legacy `.v6ckpt` on read.
 
 const std = @import("std");
 
 pub const MAGIC = "RTRANCKP";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const EXT = ".rckpt";
 pub const LEGACY_EXT = ".v6ckpt";
 
@@ -23,7 +23,7 @@ pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     const s = tier - 1;
     return .{
         .D = @as(usize, 256) << @intCast(s),
-        .L = @as(usize, 2) << @intCast(s),
+        .L = @as(usize, 4) << @intCast(s),
         .M = @as(usize, 32) << @intCast(s),
     };
 }
@@ -49,7 +49,7 @@ pub const Layout = struct {
         const P = if (tight_2d) p_tight else p_pad;
         var sum_win: usize = 0;
         for (0..L) |l| {
-            sum_win += (if ((l & 1) == 0) 2 * D else P) * D;
+            sum_win += (if ((l & 3) != 3) 2 * D else P) * D;
         }
         const base_W_in = len_E;
         const base_W_out = base_W_in + sum_win;
@@ -78,7 +78,35 @@ pub const Layout = struct {
     }
 
     pub inline fn is1d(_: Layout, l: usize) bool {
-        return (l & 1) == 0;
+        return (l & 3) != 3;
+    }
+    pub inline fn n1d(self: Layout) usize {
+        var c: usize = 0;
+        for (0..self.L) |i| if (self.is1d(i)) {
+            c += 1;
+        };
+        return @max(@as(usize, 1), c);
+    }
+    pub inline fn n2d(self: Layout) usize {
+        var c: usize = 0;
+        for (0..self.L) |i| if (!self.is1d(i)) {
+            c += 1;
+        };
+        return @max(@as(usize, 1), c);
+    }
+    pub inline fn idx1d(self: Layout, l: usize) usize {
+        var c: usize = 0;
+        for (0..l) |i| if (self.is1d(i)) {
+            c += 1;
+        };
+        return c;
+    }
+    pub inline fn idx2d(self: Layout, l: usize) usize {
+        var c: usize = 0;
+        for (0..l) |i| if (!self.is1d(i)) {
+            c += 1;
+        };
+        return c;
     }
     pub inline fn wInRows(self: Layout, l: usize) usize {
         return if (self.is1d(l)) 2 * self.D else self.P;
