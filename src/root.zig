@@ -536,6 +536,17 @@ test "Part 4A: depth-geometric LR decay phi^(-age_l) and stableRank invariants" 
         for (0..16) |c| r1[r * 16 + c] = @as(f32, @floatFromInt(r + 1)) * @as(f32, @floatFromInt(c + 1));
     }
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), optim.stableRank(&r1, 16, 16), 1.0e-2);
+
+    // Polar Express 5-step minimax spectral response across [1e-3, 1.0] (with 1.02 Frobenius pre-scale).
+    for (0..1000) |i| {
+        const frac = @as(f64, @floatFromInt(i)) / 999.0;
+        var x: f32 = @floatCast(1.0e-3 * std.math.pow(f64, 1000.0, frac) / 1.02);
+        for (optim.POLAR_EXPRESS_COEFFS) |pe| {
+            const x2 = x * x;
+            x = x * (pe[0] + x2 * (pe[1] + x2 * pe[2]));
+        }
+        try std.testing.expect(std.math.isFinite(x) and x > 0.84 and x < 1.15);
+    }
 }
 
 test "Part 4B: Resolvent Muon NS-5 + Exact RTRL zero-clamp training and CUDA Graph replay" {

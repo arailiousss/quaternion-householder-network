@@ -1765,7 +1765,7 @@ export fn muon_norm_to_bf16(
     var tot: f32 = 0.0;
     const pbase: usize = @as(usize, mat) * 16;
     inline for (0..16) |k| tot += part_sq[pbase + k];
-    const inv_n = rsqrtExactF32(tot + 1.0e-14);
+    const inv_n = rsqrtExactF32(tot * (1.02 * 1.02) + 1.0e-12);
     const base: usize = @as(usize, mat) * @as(usize, mat_elems);
     const stride: u32 = 16 * 256;
     var i: u32 = blk * 256 + tid;
@@ -1780,20 +1780,23 @@ export fn muon_ns_combine(
     A2_f32: [*]addrspace(.global) const f32,
     out_B_bf16: [*]addrspace(.global) u16,
     n_elems: u32,
+    b_coeff: f32,
+    c_coeff: f32,
 ) callconv(.nvptx_kernel) void {
     const idx = ctaidX() * 256 + tidX();
     if (idx >= n_elems) return;
-    out_B_bf16[idx] = f32ToBf16Bits(fmaF32(-4.7750, A_f32[idx], 2.0315 * A2_f32[idx]));
+    out_B_bf16[idx] = f32ToBf16Bits(fmaF32(b_coeff, A_f32[idx], c_coeff * A2_f32[idx]));
 }
 
 export fn muon_ns_step_bf16(
     X_bf16: [*]addrspace(.global) u16,
     XB_f32: [*]addrspace(.global) const f32,
     n_elems: u32,
+    a_coeff: f32,
 ) callconv(.nvptx_kernel) void {
     const idx = ctaidX() * 256 + tidX();
     if (idx >= n_elems) return;
-    X_bf16[idx] = f32ToBf16Bits(fmaF32(3.4445, bf16BitsToF32(X_bf16[idx]), XB_f32[idx]));
+    X_bf16[idx] = f32ToBf16Bits(fmaF32(a_coeff, bf16BitsToF32(X_bf16[idx]), XB_f32[idx]));
 }
 
 export fn muon_apply_update(

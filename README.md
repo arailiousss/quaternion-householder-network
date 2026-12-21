@@ -13,7 +13,7 @@ $$H_t = \big(I_M - \beta_t a_t a_t^\top\big) H_{t-1} + \beta_t a_t u_t^\top, \qq
 - **Even layers (`1D`, $M = 1, a_t = q_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$).
 - **Odd layers (`2D`, $M = 32 \cdot 2^{k-1}$):** rank-1 contractive quaternion Householder slots ($\|a_t\|_2 = \|q_t\|_2 = 1$).
 - **Temporal credit assignment:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{M\times D}$, $C = \infty$, zero PRNG) updated via `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
-- **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step quintic Newton-Schulz `(3.4445, -4.7750, 2.0315)` + `1:1` decoupled weight decay) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps).
+- **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step Polar Express Remez minimax quintic schedule with `1.02` Frobenius safety pre-scale + `1:1` decoupled weight decay) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps).
 - **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
 
 | Tier | Shape `(D, L, M)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |

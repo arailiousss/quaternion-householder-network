@@ -10,6 +10,14 @@ pub const PHI_INV: f64 = 0.6180339887498949;
 pub const CANONICAL_LR: f32 = 1.0e-3;
 pub const CANONICAL_WD: f32 = 0.05;
 pub const NS_STEPS: usize = 5;
+/// 5-step BF16-safe Polar Express Remez minimax quintic schedule (Amsel et al., 2025; `1.01` cushion + `1.02` Frobenius pre-scale).
+pub const POLAR_EXPRESS_COEFFS: [NS_STEPS][3]f32 = .{
+    .{ 8.156554524902461, -22.48329292557795, 15.878769915207462 },
+    .{ 4.042929935166739, -2.808917465908714, 0.5000178451051316 },
+    .{ 3.8916678022926607, -2.772484153217685, 0.5060648178503393 },
+    .{ 3.285753657755655, -2.3681294933425376, 0.46449024233003106 },
+    .{ 2.3465413258596377, -1.7097828382687081, 0.42323551169305323 },
+};
 
 pub const MuonConfig = struct {
     lr: f32 = CANONICAL_LR,
@@ -281,7 +289,10 @@ const GpuMuonOptimizer = struct {
             const st_a: usize = @as(usize, C) * @as(usize, C);
             const tot_a: u32 = n_mat * C * C;
             const blks_a: u32 = (tot_a + 255) / 256;
-            for (0..NS_STEPS) |_| {
+            for (POLAR_EXPRESS_COEFFS) |pe| {
+                var ca = pe[0];
+                var cb = pe[1];
+                var cc = pe[2];
                 cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, C, C, R, 1.0, d_X_bf16, cu.CUDA_R_16BF, st_x, d_X_bf16, cu.CUDA_R_16BF, st_x, 0.0, d_A_f32, cu.CUDA_R_32F, st_a, n_mat);
                 {
                     var psrc = d_A_f32;
@@ -296,7 +307,7 @@ const GpuMuonOptimizer = struct {
                     var pa2 = d_A2_f32;
                     var pb = d_B_bf16;
                     var pn = tot_a;
-                    var args = [_]*anyopaque{ @ptrCast(&pa), @ptrCast(&pa2), @ptrCast(&pb), @ptrCast(&pn) };
+                    var args = [_]*anyopaque{ @ptrCast(&pa), @ptrCast(&pa2), @ptrCast(&pb), @ptrCast(&pn), @ptrCast(&cb), @ptrCast(&cc) };
                     cu.checkCu(cu.cuLaunchKernel(eng.k.muon_ns_combine, blks_a, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "muon_comb");
                 }
                 cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, C, 1.0, d_X_bf16, cu.CUDA_R_16BF, st_x, d_B_bf16, cu.CUDA_R_16BF, st_a, 0.0, d_X_f32, cu.CUDA_R_32F, st_x, n_mat);
@@ -304,7 +315,7 @@ const GpuMuonOptimizer = struct {
                     var px = d_X_bf16;
                     var pxb = d_X_f32;
                     var pn = tot_mat_elems;
-                    var args = [_]*anyopaque{ @ptrCast(&px), @ptrCast(&pxb), @ptrCast(&pn) };
+                    var args = [_]*anyopaque{ @ptrCast(&px), @ptrCast(&pxb), @ptrCast(&pn), @ptrCast(&ca) };
                     cu.checkCu(cu.cuLaunchKernel(eng.k.muon_ns_step_bf16, blks_x, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "muon_step");
                 }
             }
@@ -312,7 +323,10 @@ const GpuMuonOptimizer = struct {
             const st_a: usize = @as(usize, R) * @as(usize, R);
             const tot_a: u32 = n_mat * R * R;
             const blks_a: u32 = (tot_a + 255) / 256;
-            for (0..NS_STEPS) |_| {
+            for (POLAR_EXPRESS_COEFFS) |pe| {
+                var ca = pe[0];
+                var cb = pe[1];
+                var cc = pe[2];
                 cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, R, R, C, 1.0, d_X_bf16, cu.CUDA_R_16BF, st_x, d_X_bf16, cu.CUDA_R_16BF, st_x, 0.0, d_A_f32, cu.CUDA_R_32F, st_a, n_mat);
                 {
                     var psrc = d_A_f32;
@@ -327,7 +341,7 @@ const GpuMuonOptimizer = struct {
                     var pa2 = d_A2_f32;
                     var pb = d_B_bf16;
                     var pn = tot_a;
-                    var args = [_]*anyopaque{ @ptrCast(&pa), @ptrCast(&pa2), @ptrCast(&pb), @ptrCast(&pn) };
+                    var args = [_]*anyopaque{ @ptrCast(&pa), @ptrCast(&pa2), @ptrCast(&pb), @ptrCast(&pn), @ptrCast(&cb), @ptrCast(&cc) };
                     cu.checkCu(cu.cuLaunchKernel(eng.k.muon_ns_combine, blks_a, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "muon_comb_w");
                 }
                 cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, R, 1.0, d_B_bf16, cu.CUDA_R_16BF, st_a, d_X_bf16, cu.CUDA_R_16BF, st_x, 0.0, d_X_f32, cu.CUDA_R_32F, st_x, n_mat);
@@ -335,7 +349,7 @@ const GpuMuonOptimizer = struct {
                     var px = d_X_bf16;
                     var pxb = d_X_f32;
                     var pn = tot_mat_elems;
-                    var args = [_]*anyopaque{ @ptrCast(&px), @ptrCast(&pxb), @ptrCast(&pn) };
+                    var args = [_]*anyopaque{ @ptrCast(&px), @ptrCast(&pxb), @ptrCast(&pn), @ptrCast(&ca) };
                     cu.checkCu(cu.cuLaunchKernel(eng.k.muon_ns_step_bf16, blks_x, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "muon_step_w");
                 }
             }
