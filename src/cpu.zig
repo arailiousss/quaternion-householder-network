@@ -62,9 +62,11 @@ pub const CpuModel = struct {
 
         var prng = std.Random.DefaultPrng.init(seed);
         const rng = prng.random();
+        const qd = D >> 2;
         const std_u = 1.0 / @sqrt(@as(f64, @floatFromInt(D)));
         const std_out = 1.0 / @sqrt(2.0 * @as(f64, @floatFromInt(L * D)));
-        const denom_d: f64 = @floatFromInt(@max(@as(usize, 1), D - 1));
+        const qd_f: f64 = @floatFromInt(qd);
+        const denom_qd: f64 = @floatFromInt(@max(@as(usize, 1), qd - 1));
 
         for (W[lay.offE() .. lay.offE() + 256 * D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
         for (0..L) |l| {
@@ -72,14 +74,14 @@ pub const CpuModel = struct {
             const wout = W[lay.offWOut(l) .. lay.offWOut(l) + D * D];
             const bg = W[lay.offBG(l) .. lay.offBG(l) + D];
             if (lay.is1d(l)) {
-                for (0..D) |d| {
-                    const frac = @as(f64, @floatFromInt(d)) / denom_d;
-                    bg[d] = @floatCast(0.02 * std.math.pow(f64, 100.0, frac));
+                for (0..qd) |k| {
+                    const frac = @as(f64, @floatFromInt(k)) / denom_qd;
+                    bg[k] = @floatCast(std.math.pow(f64, qd_f, -frac));
                 }
                 for (win[0 .. D * D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
-                for (0..D) |row| {
-                    const std_g = 0.25 * @as(f64, bg[row]) * std_u;
-                    for (win[(D + row) * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_g);
+                for (0..qd) |k| {
+                    const std_g = @as(f64, bg[k]) * std_u;
+                    for (win[(D + k) * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_g);
                 }
             } else {
                 const init_rows = D + 2 * M + 1;
