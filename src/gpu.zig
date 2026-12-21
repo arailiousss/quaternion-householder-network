@@ -993,7 +993,7 @@ pub const GpuModel = struct {
                         var args = [_]*anyopaque{ @ptrCast(&psrc), @ptrCast(&pdst), @ptrCast(&pn) };
                         cu.checkCu(cu.cuLaunchKernel(eng.k.bf16_to_f32, (pn + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "rtrl_xn_f32");
                     }
-                    cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, D, D, C, 1.0, d_rtrl_tmp1, cu.CUDA_R_32F, d_u * c_u, d_rtrl_tmp2, cu.CUDA_R_32F, c_u * d_u, 1.0, d_z1d_l, cu.CUDA_R_32F, d_u * d_u, B);
+                    cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, D, D, C, 1.0, d_rtrl_tmp1, d_u * c_u, d_rtrl_tmp2, c_u * d_u, 1.0, d_z1d_l, d_u * d_u, B);
                 }
                 {
                     var pp = d_db_part_1d;
@@ -1102,7 +1102,7 @@ pub const GpuModel = struct {
                         const ch_u32: u32 = @intCast(ch_i);
                         const d_A_ch = d_A_l + ch_i * st_32mh * @sizeOf(f32);
                         const d_TiL_ch = d_TiL_l + ch_i * st_ti * @sizeOf(f32);
-                        cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, 32, 4 * D, m_h, 1.0, d_A_ch, cu.CUDA_R_32F, n_ch_u * st_32mh, d_z2d_l, cu.CUDA_R_32F, st_z2d, 0.0, d_rtrl_tmp1, cu.CUDA_R_32F, st_128d, B_h);
+                        cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, 32, 4 * D, m_h, 1.0, d_A_ch, n_ch_u * st_32mh, d_z2d_l, st_z2d, 0.0, d_rtrl_tmp1, st_128d, B_h);
                         {
                             var pxn = d_Xn_l;
                             var paz = d_rtrl_tmp1;
@@ -1117,7 +1117,7 @@ pub const GpuModel = struct {
                             cu.checkCu(cu.cuLaunchKernel(eng.k.rtrl_q2d_beta_innov, (B_h * 32 * D + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "rtrl_q2d_innov");
                         }
                         launchTinvRank8(eng, d_TiL_ch, d_rtrl_tmp2, d_rtrl_tmp1, B_h, D, 0, n_ch, "q2d_r8_rtrl");
-                        cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, 4 * D, 32, 1.0, d_A_ch, cu.CUDA_R_32F, n_ch_u * st_32mh, d_rtrl_tmp1, cu.CUDA_R_32F, st_128d, 1.0, d_z2d_l, cu.CUDA_R_32F, st_z2d, B_h);
+                        cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, 4 * D, 32, 1.0, d_A_ch, n_ch_u * st_32mh, d_rtrl_tmp1, st_128d, 1.0, d_z2d_l, st_z2d, B_h);
                     }
                 }
 
