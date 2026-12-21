@@ -504,13 +504,13 @@ test "Part 2D: live T1 checkpoint GPU vs CPU evalBytesBpb parity" {
     } else |_| {}
 }
 
-test "Part 3: WuOnly 1D and 2D UORO cross-tile unbiasedness vs exact C=64 BPTT" {
+test "Part 3: Exact Zero-Noise 1D and 2D Quaternion RTRL cross-tile parity vs C=64 BPTT" {
     if (!build_options.enable_cuda) return;
     const gpa = std.testing.allocator;
-    const r1 = try bench.checkUoroUnbiasedLayer(gpa, 64, 1, 16, 0, 64, 48, 311);
-    const r2 = try bench.checkUoroUnbiasedLayer(gpa, 64, 2, 16, 1, 64, 48, 312);
-    try std.testing.expect(r1.cos > 0.96 and @abs(r1.ratio - 1.0) < 0.10);
-    try std.testing.expect(r2.cos > 0.96 and @abs(r2.ratio - 1.0) < 0.10);
+    const r1 = try bench.checkRtrlExactLayer(gpa, 64, 1, 16, 0, 4, 311);
+    const r2 = try bench.checkRtrlExactLayer(gpa, 64, 2, 16, 1, 4, 312);
+    try std.testing.expect(r1.cos > 0.999 and @abs(r1.ratio - 1.0) < 0.01);
+    try std.testing.expect(r2.cos > 0.999 and @abs(r2.ratio - 1.0) < 0.01);
 }
 
 test "Part 4A: depth-geometric LR decay phi^(-age_l) and stableRank invariants" {
@@ -538,7 +538,7 @@ test "Part 4A: depth-geometric LR decay phi^(-age_l) and stableRank invariants" 
     try std.testing.expectApproxEqAbs(@as(f64, 1.0), optim.stableRank(&r1, 16, 16), 1.0e-2);
 }
 
-test "Part 4B: Resolvent Muon NS-5 + UORO zero-clamp training and CUDA Graph replay" {
+test "Part 4B: Resolvent Muon NS-5 + Exact RTRL zero-clamp training and CUDA Graph replay" {
     if (!build_options.enable_cuda) return;
     const gpa = std.testing.allocator;
     const lay = ckpt.Layout.compute(64, 2, 16);
@@ -551,7 +551,7 @@ test "Part 4B: Resolvent Muon NS-5 + UORO zero-clamp training and CUDA Graph rep
     var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 1), gpu.estimateWorkBytes(lay, B, C, true));
     defer eng.deinit();
     var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-    mod.enableUoro(&eng, B);
+    mod.enableRtrl(&eng, B);
     var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
     defer opt.deinit();
 
@@ -573,7 +573,7 @@ test "Part 4B: Resolvent Muon NS-5 + UORO zero-clamp training and CUDA Graph rep
         if (s == 0) first_bpb = tel.step_bpb;
         if (s == 39) last_bpb = tel.step_bpb;
     }
-    try std.testing.expectEqual(@as(u32, 40), mod.readUoroStep(&eng));
+    try std.testing.expectEqual(@as(u64, 40), mod.opt_step);
     try std.testing.expect(std.math.isFinite(last_bpb) and last_bpb < first_bpb - 1.5);
     mod.downloadWeights(&eng, host_m.W);
     try std.testing.expect(optim.meanWOutStableRankRatio(host_m.W, lay) > 0.20);

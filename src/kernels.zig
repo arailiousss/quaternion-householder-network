@@ -1299,7 +1299,7 @@ export fn q2d_chunk_prep_bwd(
 }
 
 // =============================================================================
-// 4. Shared Helpers for UORO & Resolvent Muon / Adam
+// 4. Shared Helpers for Exact Quaternion RTRL & Resolvent Muon / Adam
 // =============================================================================
 
 inline fn gridDimX() u32 {
@@ -1311,476 +1311,227 @@ inline fn sqrtExactF32(x: f32) f32 {
 inline fn bf16BitsToF32(bits: u16) f32 {
     return @bitCast(@as(u32, bits) << 16);
 }
-inline fn qDot4(a: Quat, b: Quat) f32 {
-    return fmaF32(a.r, b.r, fmaF32(a.x, b.x, fmaF32(a.y, b.y, a.z * b.z)));
-}
 
-var sm_uoro_red: [8]f32 align(16) addrspace(.shared) = undefined;
-var sm_q2d_sc: [2 * 8]f32 align(16) addrspace(.shared) = undefined;
 var sm_rms_warps: [16]f32 align(16) addrspace(.shared) = undefined;
 var sm_radam_cols: [8 * 32]f32 align(16) addrspace(.shared) = undefined;
 var sm_muon_sq: [8]f32 align(16) addrspace(.shared) = undefined;
 
-inline fn blockSum256(val: f32) f32 {
-    const tid = tidX();
-    const lane = tid & 31;
-    const warp = tid >> 5;
-    const sm = smemPtrU32(&sm_uoro_red);
-    const ws = warpSumF32(val);
-    if (lane == 0) stSharedF32(sm, warp, ws);
-    barSync();
-    var tot: f32 = if (tid < 8) ldSharedF32(sm, tid) else 0.0;
-    tot = warpSumF32(tot);
-    if (tid == 0) stSharedF32(sm, 0, tot);
-    barSync();
-    const res = ldSharedF32(sm, 0);
-    barSync();
-    return res;
-}
-
-inline fn uoroSign(seed: u32, b: u32, t: u32) f32 {
-    var h: u32 = seed ^ (b *% 0x9e3779b1) ^ (t *% 0x85ebca77);
-    h ^= h >> 16;
-    h *%= 0x7feb352d;
-    h ^= h >> 15;
-    return if ((h & 1) == 0) 1.0 else -1.0;
-}
-
 // =============================================================================
-// 5. WuOnly 1D + 2D Rank-1 Unitary UORO (6 kernels — C = infinity)
+// 5. Exact Zero-Noise Quaternion RTRL (`Z_1D` + `Z_2D` Compact WY, C = infinity)
 // =============================================================================
 
-export fn uoro_q1d_advance(
-    Xn_bf16: [*]addrspace(.global) const u16,
+export fn bf16_to_f32(
+    src_bf16: [*]addrspace(.global) const u16,
+    dst_f32: [*]addrspace(.global) f32,
+    n: u32,
+) callconv(.nvptx_kernel) void {
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= n) return;
+    dst_f32[idx] = bf16BitsToF32(src_bf16[idx]);
+}
+
+/// Exact 1D cross-tile `W_u` gradient: `grad_wu[k, j] += sum_b conj(Z1d[b, k, j]) * dh0[b, k]`.
+export fn rtrl_q1d_grad_add(
+    dh0_f32: [*]addrspace(.global) const f32,
+    z1d_f32: [*]addrspace(.global) const f32,
+    grad_wu_f32: [*]addrspace(.global) f32,
+    B: u32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= qd * D) return;
+    const k: u32 = idx / D;
+    const j: u32 = idx - k * D;
+    const d_usz: usize = D;
+    const dd: usize = d_usz * d_usz;
+    const k4_d: usize = @as(usize, 4 * k) * d_usz + @as(usize, j);
+
+    var gr: f32 = 0.0;
+    var gx: f32 = 0.0;
+    var gy: f32 = 0.0;
+    var gz: f32 = 0.0;
+    var b: u32 = 0;
+    while (b < B) : (b += 1) {
+        const doff: usize = @as(usize, b) * d_usz + @as(usize, 4 * k);
+        const dr = dh0_f32[doff];
+        const dx = dh0_f32[doff + 1];
+        const dy = dh0_f32[doff + 2];
+        const dz = dh0_f32[doff + 3];
+        const zoff: usize = @as(usize, b) * dd + k4_d;
+        const zr = z1d_f32[zoff];
+        const zx = z1d_f32[zoff + d_usz];
+        const zy = z1d_f32[zoff + 2 * d_usz];
+        const zz = z1d_f32[zoff + 3 * d_usz];
+        gr = fmaF32(zr, dr, fmaF32(zx, dx, fmaF32(zy, dy, fmaF32(zz, dz, gr))));
+        gx = fmaF32(zr, dx, fmaF32(-zx, dr, fmaF32(-zy, dz, fmaF32(zz, dy, gx))));
+        gy = fmaF32(zr, dy, fmaF32(zx, dz, fmaF32(-zy, dr, fmaF32(-zz, dx, gy))));
+        gz = fmaF32(zr, dz, fmaF32(-zx, dy, fmaF32(zy, dx, fmaF32(-zz, dr, gz))));
+    }
+    grad_wu_f32[k4_d] += gr;
+    grad_wu_f32[k4_d + d_usz] += gx;
+    grad_wu_f32[k4_d + 2 * d_usz] += gy;
+    grad_wu_f32[k4_d + 3 * d_usz] += gz;
+}
+
+/// Backward suffix scan over `C` steps for exact 1D tile collapse: `P[b, k]`, `K[b, 4*k + c, t]`.
+export fn rtrl_q1d_prep_tile(
     UG_f32: [*]addrspace(.global) const f32,
     bg_f32: [*]addrspace(.global) const f32,
-    a_f32: [*]addrspace(.global) f32,
-    b_f32: [*]addrspace(.global) f32,
+    out_P_f32: [*]addrspace(.global) f32,
+    out_K_f32: [*]addrspace(.global) f32,
+    B: u32,
     C: u32,
     D: u32,
-    seed: u32,
-    step_ptr: [*]addrspace(.global) const u32,
 ) callconv(.nvptx_kernel) void {
-    const b = ctaidX();
-    const tid = tidX();
-    const qd = D >> 2;
-    const d_usz: usize = D;
-    const ab_base: usize = @as(usize, b) * d_usz;
-    const eff_seed: u32 = seed +% (step_ptr[0] *% 2654435761);
-
-    var t_loc: u32 = 0;
-    while (t_loc < C) : (t_loc += 1) {
-        const t = @as(usize, b) * @as(usize, C) + @as(usize, t_loc);
-        const nu = uoroSign(eff_seed, b, t_loc);
-
-        var na_s: f32 = 0.0;
-        var nk_s: f32 = 0.0;
-        var k: u32 = tid;
-        while (k < qd) : (k += 256) {
-            const ug = t * (2 * d_usz);
-            const m = quatCayleyMu(
-                UG_f32[ug + d_usz + k] + bg_f32[k],
-                UG_f32[ug + d_usz + qd + k] + bg_f32[qd + k],
-                UG_f32[ug + d_usz + 2 * qd + k] + bg_f32[2 * qd + k],
-                UG_f32[ug + d_usz + 3 * qd + k] + bg_f32[3 * qd + k],
-            );
-            const ak = Quat{
-                .r = a_f32[ab_base + 4 * k],
-                .x = a_f32[ab_base + 4 * k + 1],
-                .y = a_f32[ab_base + 4 * k + 2],
-                .z = a_f32[ab_base + 4 * k + 3],
-            };
-            const ma = qMul(m.mu, ak);
-            const om = Quat{ .r = 1.0 - m.mu.r, .x = -m.mu.x, .y = -m.mu.y, .z = -m.mu.z };
-            na_s += qDot4(ma, ma);
-            nk_s += qDot4(om, om);
-        }
-        var nb_s: f32 = 0.0;
-        var nx_s: f32 = 0.0;
-        var j: u32 = tid;
-        while (j < D) : (j += 256) {
-            const bv = b_f32[ab_base + j];
-            const xv = bf16BitsToF32(Xn_bf16[t * d_usz + j]);
-            nb_s = fmaF32(bv, bv, nb_s);
-            nx_s = fmaF32(xv, xv, nx_s);
-        }
-        const na_tot = blockSum256(na_s) + 1.0e-8;
-        const nk_tot = blockSum256(nk_s) + 1.0e-8;
-        const nb_tot = blockSum256(nb_s) + 1.0e-8;
-        const nx_tot = blockSum256(nx_s) + 1.0e-8;
-        const rho0 = @sqrt(@sqrt(nb_tot / na_tot));
-        const rho1 = @sqrt(@sqrt(nx_tot / nk_tot));
-        const ir0 = 1.0 / rho0;
-        const ir1 = 1.0 / rho1;
-
-        k = tid;
-        while (k < qd) : (k += 256) {
-            const ug = t * (2 * d_usz);
-            const m = quatCayleyMu(
-                UG_f32[ug + d_usz + k] + bg_f32[k],
-                UG_f32[ug + d_usz + qd + k] + bg_f32[qd + k],
-                UG_f32[ug + d_usz + 2 * qd + k] + bg_f32[2 * qd + k],
-                UG_f32[ug + d_usz + 3 * qd + k] + bg_f32[3 * qd + k],
-            );
-            const ak = Quat{
-                .r = a_f32[ab_base + 4 * k],
-                .x = a_f32[ab_base + 4 * k + 1],
-                .y = a_f32[ab_base + 4 * k + 2],
-                .z = a_f32[ab_base + 4 * k + 3],
-            };
-            const ma = qMul(m.mu, ak);
-            const r1nu = rho1 * nu;
-            a_f32[ab_base + 4 * k] = fmaF32(rho0, ma.r, r1nu * (1.0 - m.mu.r));
-            a_f32[ab_base + 4 * k + 1] = fmaF32(rho0, ma.x, -r1nu * m.mu.x);
-            a_f32[ab_base + 4 * k + 2] = fmaF32(rho0, ma.y, -r1nu * m.mu.y);
-            a_f32[ab_base + 4 * k + 3] = fmaF32(rho0, ma.z, -r1nu * m.mu.z);
-        }
-        j = tid;
-        while (j < D) : (j += 256) {
-            const xv = bf16BitsToF32(Xn_bf16[t * d_usz + j]);
-            b_f32[ab_base + j] = fmaF32(ir0, b_f32[ab_base + j], ir1 * nu * xv);
-        }
-        barSync();
-    }
-}
-
-export fn uoro_q1d_dot(
-    dh0_f32: [*]addrspace(.global) const f32,
-    a_pre_f32: [*]addrspace(.global) const f32,
-    out_s_f32: [*]addrspace(.global) f32,
-    B: u32,
-    D: u32,
-) callconv(.nvptx_kernel) void {
-    const qd = D >> 2;
+    const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();
     if (idx >= B * qd) return;
-    const off: usize = @as(usize, idx) * 4;
-    const d0 = dh0_f32[off];
-    const d1 = dh0_f32[off + 1];
-    const d2 = dh0_f32[off + 2];
-    const d3 = dh0_f32[off + 3];
-    const ar = a_pre_f32[off];
-    const ax = a_pre_f32[off + 1];
-    const ay = a_pre_f32[off + 2];
-    const az = a_pre_f32[off + 3];
-    out_s_f32[off] = d0 * ar + d1 * ax + d2 * ay + d3 * az;
-    out_s_f32[off + 1] = -d0 * ax + d1 * ar + d2 * az - d3 * ay;
-    out_s_f32[off + 2] = -d0 * ay - d1 * az + d2 * ar + d3 * ax;
-    out_s_f32[off + 3] = -d0 * az + d1 * ay - d2 * ax + d3 * ar;
-}
-
-export fn uoro_q2d_b_advance(
-    Xn_bf16: [*]addrspace(.global) const u16,
-    bt_f32: [*]addrspace(.global) const f32,
-    b2d_f32: [*]addrspace(.global) f32,
-    norm_a: [*]addrspace(.global) f32,
-    norm_b: [*]addrspace(.global) f32,
-    rho0_out: [*]addrspace(.global) f32,
-    C: u32,
-    D: u32,
-    seed: u32,
-    step_ptr: [*]addrspace(.global) const u32,
-) callconv(.nvptx_kernel) void {
-    const b = ctaidX();
-    const tid = tidX();
+    const b: u32 = idx / qd;
+    const k: u32 = idx - b * qd;
     const d_usz: usize = D;
-    const b2_base: usize = @as(usize, b) * d_usz;
-    const eff_seed: u32 = seed +% (step_ptr[0] *% 2654435761);
+    const c_usz: usize = C;
+    const qd_u: usize = qd;
 
-    const na_prev = norm_a[b];
-    const nb_prev = norm_b[b];
-    const rho0: f32 = if (na_prev > 1.0e-12 and nb_prev > 1.0e-12) @sqrt(@sqrt(nb_prev / na_prev)) else 1.0;
-    const ir0: f32 = 1.0 / rho0;
-    if (tid == 0) {
-        rho0_out[b] = rho0;
-        norm_a[b] = 0.0;
-    }
+    const bg_g = bg_f32[k];
+    const bg_x = bg_f32[qd_u + k];
+    const bg_y = bg_f32[2 * qd_u + k];
+    const bg_z = bg_f32[3 * qd_u + k];
+    const k_base: usize = (@as(usize, b) * d_usz + @as(usize, 4 * k)) * c_usz;
 
-    var j: u32 = tid;
-    while (j < D) : (j += 256) b2d_f32[b2_base + j] *= ir0;
-    var t_loc: u32 = 0;
-    while (t_loc < C) : (t_loc += 1) {
-        const t = @as(usize, b) * @as(usize, C) + @as(usize, t_loc);
-        const nu = uoroSign(eff_seed, b, t_loc);
-        const bt = Quat{ .r = bt_f32[t * 4], .x = bt_f32[t * 4 + 1], .y = bt_f32[t * 4 + 2], .z = bt_f32[t * 4 + 3] };
-        const rho1 = @sqrt(@sqrt(4.0 / (qDot4(bt, bt) + 1.0e-8)));
-        const ir1_nu = nu / rho1;
-        j = tid;
-        while (j < D) : (j += 256) {
-            const xv = bf16BitsToF32(Xn_bf16[t * d_usz + j]);
-            b2d_f32[b2_base + j] = fmaF32(ir1_nu, xv, b2d_f32[b2_base + j]);
-        }
-    }
-    var nb_s: f32 = 0.0;
-    j = tid;
-    while (j < D) : (j += 256) {
-        const bv = b2d_f32[b2_base + j];
-        nb_s = fmaF32(bv, bv, nb_s);
-    }
-    const nb_tot = blockSum256(nb_s);
-    if (tid == 0) norm_b[b] = nb_tot;
-}
-
-export fn uoro_q2d_advance_reg(
-    A_f32: [*]addrspace(.global) const f32,
-    bt_f32: [*]addrspace(.global) const f32,
-    a2d_f32: [*]addrspace(.global) f32,
-    rho0_in: [*]addrspace(.global) const f32,
-    norm_a_out: [*]addrspace(.global) f32,
-    C: u32,
-    D: u32,
-    M: u32,
-    seed: u32,
-    step_ptr: [*]addrspace(.global) const u32,
-) callconv(.nvptx_kernel) void {
-    const tid = tidX();
-    const grp = tid >> 6;
-    const m = tid & 63;
-    const half_w = m >> 5;
-    const lane = m & 31;
-    const k = ctaidX() * 2 + grp;
-    const qd = D >> 2;
-    if (k >= qd) return;
-    const b = ctaidY();
-    const d_usz: usize = D;
-    const m_usz: usize = M;
-    const a2_base: usize = @as(usize, b) * m_usz * d_usz;
-    const n_mb: u32 = (M + 63) >> 6;
-    const sm_sc = smemPtrU32(&sm_q2d_sc);
-    const eff_seed: u32 = seed +% (step_ptr[0] *% 2654435761);
-
-    const rho0 = rho0_in[b];
-    var na_s: f32 = 0.0;
-    if (M <= 256) {
-        var a: [4]Quat = undefined;
-        inline for (0..4) |mb| {
-            const slot = @as(u32, @intCast(mb)) * 64 + m;
-            if (slot < M) {
-                const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                a[mb] = .{ .r = a2d_f32[o] * rho0, .x = a2d_f32[o + 1] * rho0, .y = a2d_f32[o + 2] * rho0, .z = a2d_f32[o + 3] * rho0 };
-            } else {
-                a[mb] = .{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
-            }
-        }
-        var t_loc: u32 = 0;
-        while (t_loc < C) : (t_loc += 1) {
-            const t = @as(usize, b) * @as(usize, C) + @as(usize, t_loc);
-            const m_base = t * m_usz;
-            var am_v: [4]f32 = .{ 0.0, 0.0, 0.0, 0.0 };
-            var kr_s: f32 = 0.0;
-            var kx_s: f32 = 0.0;
-            var ky_s: f32 = 0.0;
-            var kz_s: f32 = 0.0;
-            inline for (0..4) |mb| {
-                if (@as(u32, @intCast(mb)) < n_mb) {
-                    const slot = @as(u32, @intCast(mb)) * 64 + m;
-                    if (slot < M) {
-                        const am = A_f32[m_base + slot];
-                        am_v[mb] = am;
-                        kr_s = fmaF32(am, a[mb].r, kr_s);
-                        kx_s = fmaF32(am, a[mb].x, kx_s);
-                        ky_s = fmaF32(am, a[mb].y, ky_s);
-                        kz_s = fmaF32(am, a[mb].z, kz_s);
-                    }
-                }
-            }
-            const kr_w = warpSumF32(kr_s);
-            const kx_w = warpSumF32(kx_s);
-            const ky_w = warpSumF32(ky_s);
-            const kz_w = warpSumF32(kz_s);
-            if (lane == 0) {
-                const sb = grp * 8 + half_w * 4;
-                stSharedF32(sm_sc, sb, kr_w);
-                stSharedF32(sm_sc, sb + 1, kx_w);
-                stSharedF32(sm_sc, sb + 2, ky_w);
-                stSharedF32(sm_sc, sb + 3, kz_w);
-            }
-            barSync();
-            const gb = grp * 8;
-            const kv = Quat{
-                .r = ldSharedF32(sm_sc, gb) + ldSharedF32(sm_sc, gb + 4),
-                .x = ldSharedF32(sm_sc, gb + 1) + ldSharedF32(sm_sc, gb + 5),
-                .y = ldSharedF32(sm_sc, gb + 2) + ldSharedF32(sm_sc, gb + 6),
-                .z = ldSharedF32(sm_sc, gb + 3) + ldSharedF32(sm_sc, gb + 7),
-            };
-            const t4 = t * 4;
-            const bt = Quat{ .r = bt_f32[t4], .x = bt_f32[t4 + 1], .y = bt_f32[t4 + 2], .z = bt_f32[t4 + 3] };
-            const nu = uoroSign(eff_seed, b, t_loc);
-            const rho1 = @sqrt(@sqrt(4.0 / (qDot4(bt, bt) + 1.0e-8)));
-            const r1_nu = rho1 * nu;
-            const ka = qMul(bt, kv);
-            const dlt = Quat{
-                .r = fmaF32(r1_nu, bt.r, -ka.r),
-                .x = fmaF32(r1_nu, bt.x, -ka.x),
-                .y = fmaF32(r1_nu, bt.y, -ka.y),
-                .z = fmaF32(r1_nu, bt.z, -ka.z),
-            };
-            inline for (0..4) |mb| {
-                if (@as(u32, @intCast(mb)) < n_mb) {
-                    const am = am_v[mb];
-                    a[mb].r = fmaF32(am, dlt.r, a[mb].r);
-                    a[mb].x = fmaF32(am, dlt.x, a[mb].x);
-                    a[mb].y = fmaF32(am, dlt.y, a[mb].y);
-                    a[mb].z = fmaF32(am, dlt.z, a[mb].z);
-                }
-            }
-            barSync();
-        }
-        inline for (0..4) |mb| {
-            const slot = @as(u32, @intCast(mb)) * 64 + m;
-            if (slot < M) {
-                const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                a2d_f32[o] = a[mb].r;
-                a2d_f32[o + 1] = a[mb].x;
-                a2d_f32[o + 2] = a[mb].y;
-                a2d_f32[o + 3] = a[mb].z;
-                na_s += qDot4(a[mb], a[mb]);
-            }
-        }
-    } else {
-        var mb: u32 = 0;
-        while (mb < n_mb) : (mb += 1) {
-            const slot = mb * 64 + m;
-            if (slot < M) {
-                const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                a2d_f32[o] *= rho0;
-                a2d_f32[o + 1] *= rho0;
-                a2d_f32[o + 2] *= rho0;
-                a2d_f32[o + 3] *= rho0;
-            }
-        }
-        var t_loc: u32 = 0;
-        while (t_loc < C) : (t_loc += 1) {
-            const t = @as(usize, b) * @as(usize, C) + @as(usize, t_loc);
-            const m_base = t * m_usz;
-            var kr_s: f32 = 0.0;
-            var kx_s: f32 = 0.0;
-            var ky_s: f32 = 0.0;
-            var kz_s: f32 = 0.0;
-            mb = 0;
-            while (mb < n_mb) : (mb += 1) {
-                const slot = mb * 64 + m;
-                if (slot < M) {
-                    const am = A_f32[m_base + slot];
-                    const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                    kr_s = fmaF32(am, a2d_f32[o], kr_s);
-                    kx_s = fmaF32(am, a2d_f32[o + 1], kx_s);
-                    ky_s = fmaF32(am, a2d_f32[o + 2], ky_s);
-                    kz_s = fmaF32(am, a2d_f32[o + 3], kz_s);
-                }
-            }
-            const kr_w = warpSumF32(kr_s);
-            const kx_w = warpSumF32(kx_s);
-            const ky_w = warpSumF32(ky_s);
-            const kz_w = warpSumF32(kz_s);
-            if (lane == 0) {
-                const sb = grp * 8 + half_w * 4;
-                stSharedF32(sm_sc, sb, kr_w);
-                stSharedF32(sm_sc, sb + 1, kx_w);
-                stSharedF32(sm_sc, sb + 2, ky_w);
-                stSharedF32(sm_sc, sb + 3, kz_w);
-            }
-            barSync();
-            const gb = grp * 8;
-            const kv = Quat{
-                .r = ldSharedF32(sm_sc, gb) + ldSharedF32(sm_sc, gb + 4),
-                .x = ldSharedF32(sm_sc, gb + 1) + ldSharedF32(sm_sc, gb + 5),
-                .y = ldSharedF32(sm_sc, gb + 2) + ldSharedF32(sm_sc, gb + 6),
-                .z = ldSharedF32(sm_sc, gb + 3) + ldSharedF32(sm_sc, gb + 7),
-            };
-            const t4 = t * 4;
-            const bt = Quat{ .r = bt_f32[t4], .x = bt_f32[t4 + 1], .y = bt_f32[t4 + 2], .z = bt_f32[t4 + 3] };
-            const nu = uoroSign(eff_seed, b, t_loc);
-            const rho1 = @sqrt(@sqrt(4.0 / (qDot4(bt, bt) + 1.0e-8)));
-            const r1_nu = rho1 * nu;
-            const ka = qMul(bt, kv);
-            const dlt = Quat{
-                .r = fmaF32(r1_nu, bt.r, -ka.r),
-                .x = fmaF32(r1_nu, bt.x, -ka.x),
-                .y = fmaF32(r1_nu, bt.y, -ka.y),
-                .z = fmaF32(r1_nu, bt.z, -ka.z),
-            };
-            mb = 0;
-            while (mb < n_mb) : (mb += 1) {
-                const slot = mb * 64 + m;
-                if (slot < M) {
-                    const am = A_f32[m_base + slot];
-                    const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                    a2d_f32[o] = fmaF32(am, dlt.r, a2d_f32[o]);
-                    a2d_f32[o + 1] = fmaF32(am, dlt.x, a2d_f32[o + 1]);
-                    a2d_f32[o + 2] = fmaF32(am, dlt.y, a2d_f32[o + 2]);
-                    a2d_f32[o + 3] = fmaF32(am, dlt.z, a2d_f32[o + 3]);
-                }
-            }
-            barSync();
-        }
-        mb = 0;
-        while (mb < n_mb) : (mb += 1) {
-            const slot = mb * 64 + m;
-            if (slot < M) {
-                const o = a2_base + @as(usize, slot) * d_usz + 4 * @as(usize, k);
-                const av = Quat{ .r = a2d_f32[o], .x = a2d_f32[o + 1], .y = a2d_f32[o + 2], .z = a2d_f32[o + 3] };
-                na_s += qDot4(av, av);
-            }
-        }
-    }
-    const na_w = warpSumF32(na_s);
-    if (lane == 0) {
-        const dst_ptr = @intFromPtr(&norm_a_out[b]);
-        asm volatile ("red.global.add.f32 [%[ptr]], %[val];"
-            :
-            : [ptr] "l" (dst_ptr),
-              [val] "f" (na_w),
-            : .{ .memory = true }
+    var s = Quat{ .r = 1.0, .x = 0.0, .y = 0.0, .z = 0.0 };
+    var t_loc: u32 = C;
+    while (t_loc > 0) {
+        t_loc -= 1;
+        const t: usize = @as(usize, b) * c_usz + @as(usize, t_loc);
+        const ug: usize = t * (2 * d_usz);
+        const m = quatCayleyMu(
+            UG_f32[ug + d_usz + k] + bg_g,
+            UG_f32[ug + d_usz + qd_u + k] + bg_x,
+            UG_f32[ug + d_usz + 2 * qd_u + k] + bg_y,
+            UG_f32[ug + d_usz + 3 * qd_u + k] + bg_z,
         );
+        const bt = Quat{ .r = 1.0 - m.mu.r, .x = -m.mu.x, .y = -m.mu.y, .z = -m.mu.z };
+        const kv = qMul(s, bt);
+        out_K_f32[k_base + @as(usize, t_loc)] = kv.r;
+        out_K_f32[k_base + c_usz + @as(usize, t_loc)] = kv.x;
+        out_K_f32[k_base + 2 * c_usz + @as(usize, t_loc)] = kv.y;
+        out_K_f32[k_base + 3 * c_usz + @as(usize, t_loc)] = kv.z;
+        s = qMul(s, m.mu);
     }
+    const p_off: usize = @as(usize, idx) * 4;
+    out_P_f32[p_off] = s.r;
+    out_P_f32[p_off + 1] = s.x;
+    out_P_f32[p_off + 2] = s.y;
+    out_P_f32[p_off + 3] = s.z;
 }
 
-export fn uoro_q2d_dot(
-    dH0_f32: [*]addrspace(.global) const f32,
-    a2d_pre_f32: [*]addrspace(.global) const f32,
-    out_s_f32: [*]addrspace(.global) f32,
+/// In-place left quaternion scale `Z1d[b, k, j] <- P[b, k] * Z1d[b, k, j]`.
+export fn rtrl_q1d_mul_P(
+    P_f32: [*]addrspace(.global) const f32,
+    z1d_f32: [*]addrspace(.global) f32,
     B: u32,
     D: u32,
-    M: u32,
 ) callconv(.nvptx_kernel) void {
-    const qd = D >> 2;
+    const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();
-    if (idx >= B * qd) return;
-    const b = idx / qd;
-    const k = idx - b * qd;
+    if (idx >= B * qd * D) return;
+    const bk: u32 = idx / D;
+    const j: u32 = idx - bk * D;
     const d_usz: usize = D;
-    const m_usz: usize = M;
-    const h_base: usize = @as(usize, b) * m_usz * d_usz;
-    var s0: f32 = 0.0;
-    var s1: f32 = 0.0;
-    var s2: f32 = 0.0;
-    var s3: f32 = 0.0;
-    var mi: u32 = 0;
-    while (mi < M) : (mi += 1) {
-        const o = h_base + @as(usize, mi) * d_usz + 4 * k;
-        const d0 = dH0_f32[o];
-        const d1 = dH0_f32[o + 1];
-        const d2 = dH0_f32[o + 2];
-        const d3 = dH0_f32[o + 3];
-        const ar = a2d_pre_f32[o];
-        const ax = a2d_pre_f32[o + 1];
-        const ay = a2d_pre_f32[o + 2];
-        const az = a2d_pre_f32[o + 3];
-        s0 += d0 * ar + d1 * ax + d2 * ay + d3 * az;
-        s1 += -d0 * ax + d1 * ar + d2 * az - d3 * ay;
-        s2 += -d0 * ay - d1 * az + d2 * ar + d3 * ax;
-        s3 += -d0 * az + d1 * ay - d2 * ax + d3 * ar;
-    }
-    const so: usize = @as(usize, idx) * 4;
-    out_s_f32[so] = s0;
-    out_s_f32[so + 1] = s1;
-    out_s_f32[so + 2] = s2;
-    out_s_f32[so + 3] = s3;
+    const p_off: usize = @as(usize, bk) * 4;
+    const p = Quat{ .r = P_f32[p_off], .x = P_f32[p_off + 1], .y = P_f32[p_off + 2], .z = P_f32[p_off + 3] };
+    const z_off: usize = @as(usize, bk) * 4 * d_usz + @as(usize, j);
+    const z = Quat{ .r = z1d_f32[z_off], .x = z1d_f32[z_off + d_usz], .y = z1d_f32[z_off + 2 * d_usz], .z = z1d_f32[z_off + 3 * d_usz] };
+    const r = qMul(p, z);
+    z1d_f32[z_off] = r.r;
+    z1d_f32[z_off + d_usz] = r.x;
+    z1d_f32[z_off + 2 * d_usz] = r.y;
+    z1d_f32[z_off + 3 * d_usz] = r.z;
 }
 
-export fn uoro_step_inc(step_ptr: [*]addrspace(.global) u32) callconv(.nvptx_kernel) void {
-    if (tidX() == 0) step_ptr[0] +%= 1;
+/// Packs planar tile-entry `dH0` (`dQ_mats` chunk 0) into `[4*B*M, D]` so `Dpack^T @ Z2d` accumulates `conj(Z2d) * dH0`.
+export fn rtrl_q2d_pack_dH0(
+    dQ_mats_f32: [*]addrspace(.global) const f32,
+    out_Dpack_f32: [*]addrspace(.global) f32,
+    B: u32,
+    n_ch: u32,
+    M: u32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= B * M * qd) return;
+    const n: u32 = idx / qd;
+    const k: u32 = idx - n * qd;
+    const b: u32 = n / M;
+    const m: u32 = n - b * M;
+    const d_usz: usize = D;
+    const qd_u: usize = qd;
+
+    const src: usize = (@as(usize, b) * @as(usize, n_ch) * @as(usize, M) + @as(usize, m)) * d_usz + @as(usize, k);
+    const dr = dQ_mats_f32[src];
+    const dx = dQ_mats_f32[src + qd_u];
+    const dy = dQ_mats_f32[src + 2 * qd_u];
+    const dz = dQ_mats_f32[src + 3 * qd_u];
+
+    const r0: usize = @as(usize, 4 * n) * d_usz + @as(usize, 4 * k);
+    out_Dpack_f32[r0] = dr;
+    out_Dpack_f32[r0 + 1] = dx;
+    out_Dpack_f32[r0 + 2] = dy;
+    out_Dpack_f32[r0 + 3] = dz;
+    const r1 = r0 + d_usz;
+    out_Dpack_f32[r1] = dx;
+    out_Dpack_f32[r1 + 1] = -dr;
+    out_Dpack_f32[r1 + 2] = dz;
+    out_Dpack_f32[r1 + 3] = -dy;
+    const r2 = r1 + d_usz;
+    out_Dpack_f32[r2] = dy;
+    out_Dpack_f32[r2 + 1] = -dz;
+    out_Dpack_f32[r2 + 2] = -dr;
+    out_Dpack_f32[r2 + 3] = dx;
+    const r3 = r2 + d_usz;
+    out_Dpack_f32[r3] = dz;
+    out_Dpack_f32[r3 + 1] = dy;
+    out_Dpack_f32[r3 + 2] = -dx;
+    out_Dpack_f32[r3 + 3] = -dr;
+}
+
+/// Computes `BZ = beta * (X_n - A * Z2d)` for one `C = 32` chunk (`ch_idx`) of exact 2D Compact WY RTRL advance.
+export fn rtrl_q2d_beta_innov(
+    Xn_bf16: [*]addrspace(.global) const u16,
+    AZ_f32: [*]addrspace(.global) const f32,
+    bt_f32: [*]addrspace(.global) const f32,
+    out_BZ_f32: [*]addrspace(.global) f32,
+    B: u32,
+    C: u32,
+    ch_idx: u32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= B * 32 * D) return;
+    const bt_idx: u32 = idx / D;
+    const j: u32 = idx - bt_idx * D;
+    const b: u32 = bt_idx >> 5;
+    const t_loc: u32 = bt_idx & 31;
+    const d_usz: usize = D;
+    const t_glob: usize = @as(usize, b) * @as(usize, C) + @as(usize, ch_idx) * 32 + @as(usize, t_loc);
+
+    const xv = bf16BitsToF32(Xn_bf16[t_glob * d_usz + @as(usize, j)]);
+    const az_base: usize = @as(usize, bt_idx) * 4 * d_usz + @as(usize, j);
+    const err = Quat{
+        .r = xv - AZ_f32[az_base],
+        .x = -AZ_f32[az_base + d_usz],
+        .y = -AZ_f32[az_base + 2 * d_usz],
+        .z = -AZ_f32[az_base + 3 * d_usz],
+    };
+    const t4: usize = t_glob * 4;
+    const bt = Quat{ .r = bt_f32[t4], .x = bt_f32[t4 + 1], .y = bt_f32[t4 + 2], .z = bt_f32[t4 + 3] };
+    const bz = qMul(bt, err);
+    out_BZ_f32[az_base] = bz.r;
+    out_BZ_f32[az_base + d_usz] = bz.x;
+    out_BZ_f32[az_base + 2 * d_usz] = bz.y;
+    out_BZ_f32[az_base + 3 * d_usz] = bz.z;
 }
 
 // =============================================================================

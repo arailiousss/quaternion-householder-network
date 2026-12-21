@@ -12,7 +12,7 @@ $$H_t = \big(I_M - \beta_t a_t a_t^\top\big) H_{t-1} + \beta_t a_t u_t^\top, \qq
 
 - **Even layers (`1D`, $M = 1, a_t = q_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$).
 - **Odd layers (`2D`, $M = 32 \cdot 2^{k-1}$):** rank-1 contractive quaternion Householder slots ($\|a_t\|_2 = \|q_t\|_2 = 1$).
-- **Temporal credit assignment:** `WuOnly` `1D + 2D` rank-1 unitary `UORO` ($C = \infty$, on-device `d_uoro_step`) across `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
+- **Temporal credit assignment:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{M\times D}$, $C = \infty$, zero PRNG) updated via `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
 - **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step quintic Newton-Schulz `(3.4445, -4.7750, 2.0315)` + `1:1` decoupled weight decay) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps).
 - **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
 
@@ -59,8 +59,8 @@ qhn verify
 - `src/ckpt.zig` — 40-byte `RTRANCKP` v2 checkpoint header, `Layout`, `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
-- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `7` `1D` Cayley, `7` `2D` Compact WY, `6` `WuOnly` `UORO`, `11` `Muon NS-5` / `Resolvent Adam`).
-- `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + `WuOnly` `UORO`).
+- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `7` `1D` Cayley, `7` `2D` Compact WY, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
+- `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + Exact Quaternion `RTRL`).
 - `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer`.
 - `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).
 - `src/bench.zig` — Self-contained 4-gate GPU validity suite (`qhn verify`).

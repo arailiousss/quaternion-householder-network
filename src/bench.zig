@@ -1,9 +1,9 @@
 //! 4-Gate GPU Architectural Validity Suite (`qhn verify`, `src/bench.zig`).
 //!
 //! Self-contained — embeds `src/kernels.zig` + `src/gpu.zig` as its raw UTF-8 corpus (0 external files).
-//!   Gate 1/4: C=32 Compact WY / Blelloch parity + WuOnly 1D & 2D UORO cross-tile unbiasedness.
-//!   Gate 2/4: Hurwitz Non-Abelian S_5 permutation tracking across C=32 UORO tiles & 3x OOD (Thm 3).
-//!   Gate 3/4: Cross-tile C=32 UORO MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability (Thms 1,2,4).
+//!   Gate 1/4: C=32 Compact WY / Blelloch parity + Exact Zero-Noise 1D & 2D Quaternion RTRL parity.
+//!   Gate 2/4: Hurwitz Non-Abelian S_5 permutation tracking across C=32 RTRL tiles & 3x OOD (Thm 3).
+//!   Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability (Thms 1,2,4).
 //!   Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 T1 -> T2 expansion (Thms 5,7).
 
 const std = @import("std");
@@ -62,14 +62,13 @@ fn activate2dRotors(m: *cpu.CpuModel) void {
     }
 }
 
-pub fn checkUoroUnbiasedLayer(
+pub fn checkRtrlExactLayer(
     gpa: std.mem.Allocator,
     D: usize,
     L: usize,
     M: usize,
     layer_idx: usize,
     B: u32,
-    n_rep: usize,
     seed: u64,
 ) !struct { cos: f64, ratio: f64 } {
     const C: u32 = gpu.C_CHUNK;
@@ -115,32 +114,24 @@ pub fn checkUoroUnbiasedLayer(
     defer gpa.free(g_exact);
     const g_t1 = try gpa.alloc(f32, wu_len);
     defer gpa.free(g_t1);
-    const g_mc = try gpa.alloc(f32, wu_len);
-    defer gpa.free(g_mc);
-    const g_mc_acc = try gpa.alloc(f64, wu_len);
-    defer gpa.free(g_mc_acc);
-    @memset(g_mc_acc, 0.0);
+    const g_rtrl = try gpa.alloc(f32, wu_len);
+    defer gpa.free(g_rtrl);
 
     var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b9);
     const rng = prng.random();
-    var ep0: [32]i16 = undefined;
-    var ep1: [32]i16 = undefined;
-    var ep_t1: [32]i32 = undefined;
-    for (0..32) |i| {
-        ep0[i] = @intCast(rng.intRangeLessThan(u8, 32, 126));
-        ep1[i] = @intCast(rng.intRangeLessThan(u8, 32, 126));
-        ep_t1[i] = @intCast(rng.intRangeLessThan(u8, 32, 126));
-    }
     for (0..b_u) |bi| {
         for (0..c_u) |ci| {
-            seq0[bi * c_u + ci] = ep0[ci];
-            seq1[bi * c_u + ci] = ep1[ci];
+            const s0: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+            const s1: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+            const t1: i32 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+            seq0[bi * c_u + ci] = s0;
+            seq1[bi * c_u + ci] = s1;
             tgt_mask[bi * c_u + ci] = -1;
-            tgt1[bi * c_u + ci] = ep_t1[ci];
-            seq_all[bi * 2 * c_u + ci] = ep0[ci];
-            seq_all[bi * 2 * c_u + c_u + ci] = ep1[ci];
+            tgt1[bi * c_u + ci] = t1;
+            seq_all[bi * 2 * c_u + ci] = s0;
+            seq_all[bi * 2 * c_u + c_u + ci] = s1;
             tgt_all[bi * 2 * c_u + ci] = -1;
-            tgt_all[bi * 2 * c_u + c_u + ci] = ep_t1[ci];
+            tgt_all[bi * 2 * c_u + c_u + ci] = t1;
         }
     }
 
@@ -160,23 +151,18 @@ pub fn checkUoroUnbiasedLayer(
     @memcpy(g_t1, grad_tmp[wu_off..][0..wu_len]);
     for (0..wu_len) |i| g_exact[i] -= g_t1[i];
 
-    // 3. Monte Carlo WuOnly UORO cross-tile estimator across n_rep * B trajectories
-    mod.enableUoro(&eng, B);
-    mod.zeroUoroState(&eng);
-    for (0..n_rep) |_| {
-        mod.zeroBatchState(&eng, d_st, B);
-        mod.zeroUoroTracesKeepStep(&eng);
-        mod.zeroGrad(&eng);
-        mod.forwardBackwardBatch(&eng, seq0, tgt_mask, d_st, B, C, true, loss_t);
-        mod.zeroGrad(&eng);
-        mod.forwardBackwardBatch(&eng, seq1, tgt1, d_st, B, C, true, loss_t);
-        mod.downloadGrad(&eng, grad_tmp);
-        for (0..wu_len) |i| g_mc_acc[i] += @as(f64, grad_tmp[wu_off + i]) - @as(f64, g_t1[i]);
-    }
-    const inv_r: f64 = 1.0 / @as(f64, @floatFromInt(n_rep));
-    for (0..wu_len) |i| g_mc[i] = @floatCast(g_mc_acc[i] * inv_r);
+    // 3. Single-pass deterministic Exact Quaternion RTRL cross-tile gradient (R = 1, zero noise)
+    mod.enableRtrl(&eng, B);
+    mod.zeroBatchState(&eng, d_st, B);
+    mod.zeroRtrlState(&eng);
+    mod.zeroGrad(&eng);
+    mod.forwardBackwardBatch(&eng, seq0, tgt_mask, d_st, B, C, true, loss_t);
+    mod.zeroGrad(&eng);
+    mod.forwardBackwardBatch(&eng, seq1, tgt1, d_st, B, C, true, loss_t);
+    mod.downloadGrad(&eng, grad_tmp);
+    for (0..wu_len) |i| g_rtrl[i] = grad_tmp[wu_off + i] - g_t1[i];
 
-    return .{ .cos = cosineSim(g_mc, g_exact), .ratio = normRatio(g_mc, g_exact) };
+    return .{ .cos = cosineSim(g_rtrl, g_exact), .ratio = normRatio(g_rtrl, g_exact) };
 }
 
 const S5Table = struct {
@@ -291,11 +277,11 @@ fn evalS5(
 pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
     std.debug.print("\n===========================================================================\n", .{});
-    std.debug.print("[QHN VERIFY] 4-Gate Canonical Validity Suite (C=32 WY + WuOnly UORO + Muon)\n", .{});
+    std.debug.print("[QHN VERIFY] 4-Gate Canonical Validity Suite (C=32 WY + Exact RTRL + Muon)\n", .{});
     std.debug.print("===========================================================================\n", .{});
 
-    // Gate 1/4: Compact WY parity (T1, T2) + WuOnly 1D & 2D UORO cross-tile unbiasedness
-    std.debug.print("\n--- Gate 1/4: WY Parity & WuOnly 1D/2D UORO Cross-Tile Unbiasedness ---\n", .{});
+    // Gate 1/4: Compact WY parity (T1, T2) + Exact Zero-Noise 1D & 2D Quaternion RTRL cross-tile parity
+    std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D Quaternion RTRL Parity ---\n", .{});
     for ([_][3]usize{ .{ 256, 2, 32 }, .{ 512, 4, 64 } }) |cfg| {
         const D = cfg[0];
         const L = cfg[1];
@@ -337,15 +323,15 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         std.debug.print("  [WY]   {d}xL{d}xM{d} (B={d} C=32): grad_cos={d:.6}\n", .{ D, L, M, B, gcos });
         if (gcos <= 0.9994 or std.math.isNan(gcos)) return error.Gate1WyParityFailed;
     }
-    const u1d = try checkUoroUnbiasedLayer(gpa, 64, 1, 16, 0, 64, 64, 301);
-    const u2d = try checkUoroUnbiasedLayer(gpa, 64, 2, 16, 1, 64, 64, 302);
-    std.debug.print("  [UORO] 1D L0 Wu (B=64, R=64): cos={d:.5} norm_ratio={d:.4}\n", .{ u1d.cos, u1d.ratio });
-    std.debug.print("  [UORO] 2D L1 Wu (B=64, R=64): cos={d:.5} norm_ratio={d:.4}\n", .{ u2d.cos, u2d.ratio });
-    if (u1d.cos <= 0.96 or u2d.cos <= 0.96 or @abs(u1d.ratio - 1.0) > 0.10 or @abs(u2d.ratio - 1.0) > 0.10) return error.Gate1UoroFailed;
+    const r1d = try checkRtrlExactLayer(gpa, 64, 1, 16, 0, 4, 301);
+    const r2d = try checkRtrlExactLayer(gpa, 64, 2, 16, 1, 4, 302);
+    std.debug.print("  [RTRL] 1D L0 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r1d.cos, r1d.ratio });
+    std.debug.print("  [RTRL] 2D L1 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r2d.cos, r2d.ratio });
+    if (r1d.cos <= 0.999 or r2d.cos <= 0.999 or @abs(r1d.ratio - 1.0) > 0.01 or @abs(r2d.ratio - 1.0) > 0.01) return error.Gate1RtrlFailed;
     std.debug.print("  [GATE 1 PASS]\n", .{});
 
-    // Gate 2/4: Hurwitz Non-Abelian S_5 across C=32 UORO tiles & 3x OOD (Theorem 3)
-    std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 UORO + Muon NS-5, 3x OOD) ---\n", .{});
+    // Gate 2/4: Hurwitz Non-Abelian S_5 across C=32 RTRL tiles & 3x OOD (Theorem 3)
+    std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 RTRL + Muon NS-5, 3x OOD) ---\n", .{});
     {
         const tab = S5Table.init();
         const lay = ckpt.Layout.compute(256, 2, 32);
@@ -357,7 +343,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, C, false)));
         defer eng.deinit();
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        mod.enableUoro(&eng, B);
+        mod.enableRtrl(&eng, B);
         _ = eng.pinPersistentInL2();
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
@@ -412,8 +398,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         std.debug.print("  [GATE 2 PASS]\n", .{});
     }
 
-    // Gate 3/4: Cross-tile C=32 UORO MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability
-    std.debug.print("\n--- Gate 3/4: Cross-Tile C=32 UORO MQAR & 64 KiB O(1) Stability ---\n", .{});
+    // Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability
+    std.debug.print("\n--- Gate 3/4: Cross-Tile C=32 RTRL MQAR & 64 KiB O(1) Stability ---\n", .{});
     {
         const lay = ckpt.Layout.compute(256, 2, 32);
         const B: u32 = 32;
@@ -424,7 +410,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, 4096, false)));
         defer eng.deinit();
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        mod.enableUoro(&eng, B);
+        mod.enableRtrl(&eng, B);
         _ = eng.pinPersistentInL2();
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
@@ -603,7 +589,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), gpu.estimateWorkBytes(lay, B, C, true));
         defer eng.deinit();
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        mod.enableUoro(&eng, B);
+        mod.enableRtrl(&eng, B);
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
 

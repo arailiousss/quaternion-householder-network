@@ -9,9 +9,9 @@ Apply these non-negotiable constraints whenever analyzing, modifying, benchmarki
 
 1. **One Canonical Mechanism on `main` (Zero Ablation Flags):**
    - Never add runtime mode flags (`if (mode == ...)`), CLI ablation toggles, alternative kernel variants, or one-off `bench-*` subcommands to `main`.
-   - Never add post-hoc clamps, gradient clipping, LR warmup, or stacked epicycles; preserve the clamp-free Quaternion Cayley–Householder Master Equation (`1D` Cayley + `2D` Householder, `C = 32` Compact WY, `WuOnly` Rank-1 Unitary `UORO`, `Resolvent Muon NS-5` + Spectral $\mu$P + $\varphi^{-\text{age}_l}$).
+   - Never add post-hoc clamps, gradient clipping, LR warmup, or stacked epicycles; preserve the clamp-free Quaternion Cayley–Householder Master Equation (`1D` Cayley + `2D` Householder, `C = 32` Compact WY, Exact Zero-Noise Quaternion `RTRL`, `Resolvent Muon NS-5` + Spectral $\mu$P + $\varphi^{-\text{age}_l}$).
 2. **Hard Complexity Ceiling (`<= 7,500` Zig LoC):**
-   - Total lines across `build.zig` and `src/*.zig` (baseline `7,244` LoC) must remain `<= 7,500`. To add a new mechanism that exceeds budget, delete an epicycle or simplify existing code.
+   - Total lines across `build.zig` and `src/*.zig` (currently `6,949` LoC) must remain `<= 7,500`. To add a new mechanism that exceeds budget, delete an epicycle or simplify existing code.
 3. **Git Objects Are the Experiment Ledger (`0` `.md`/`.tsv` Logs in `main`):**
    - Never commit `IMPROVEMENT_LOG.md`, `HYPOTHESES.md`, or `.tsv` ledgers to `main`.
    - Run all A/B experiments by comparing compiled binaries across an ephemeral `/tmp` `git worktree` using the `lean-git-hypothesis` skill (`object-format=sha256`).

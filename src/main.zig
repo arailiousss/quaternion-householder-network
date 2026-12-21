@@ -185,7 +185,7 @@ pub fn main(init: std.process.Init) !void {
         );
         defer eng.deinit();
         var mod = qhn.gpu.GpuModel.initFromCpu(&eng, &m);
-        mod.enableUoro(&eng, B);
+        mod.enableRtrl(&eng, B);
         _ = eng.pinPersistentInL2();
         var opt = try qhn.optim.MuonOptimizer.init(gpa, &eng, m.lay, T);
         defer opt.deinit();
