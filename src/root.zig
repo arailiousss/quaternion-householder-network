@@ -1,5 +1,5 @@
 //! Quaternion Householder Network (`qhn`) — canonical `3:1` (`1D-1D-1D-2D`) core architecture.
-//!   Part 1: Master Equation + CPU reference + `RTRANCKP` v3 (`quat`, `ckpt`, `cpu`).
+//!   Part 1: Master Equation + CPU reference + `RTRANCKP` v4 (`quat`, `ckpt`, `cpu`).
 //!   Part 2: Minimal CUDA engine + `C = 32` Compact WY / Blelloch scan (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
 //!   Part 4: `Resolvent Muon NS-5` + Spectral-uP + `phi^(-age_l)` (`optim`).
@@ -188,9 +188,9 @@ test "Theorem 7: dyadic parameter counts & 40-byte RTRANCKP header" {
     try std.testing.expectEqual(@as(usize, 807_936), ckpt.Layout.compute(t1.D, t1.L, t1.M).n_total);
     try std.testing.expectEqual(@as(usize, 6_049_792), ckpt.Layout.compute(t2.D, t2.L, t2.M).n_total);
     try std.testing.expectEqual(@as(usize, 47_529_984), ckpt.Layout.compute(t3.D, t3.L, t3.M).n_total);
-    try std.testing.expectEqual(@as(usize, 35_840), ckpt.Layout.compute(t1.D, t1.L, t1.M).stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 274_432), ckpt.Layout.compute(t2.D, t2.L, t2.M).stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 2_146_304), ckpt.Layout.compute(t3.D, t3.L, t3.M).stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 11_264), ckpt.Layout.compute(t1.D, t1.L, t1.M).stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 77_824), ckpt.Layout.compute(t2.D, t2.L, t2.M).stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 573_440), ckpt.Layout.compute(t3.D, t3.L, t3.M).stateFloats() * 4);
 }
 
 test "Zero-clamp Lyapunov boundedness: 64 KiB random stream with b_g = 0" {
@@ -222,7 +222,7 @@ test "Zero-clamp Lyapunov boundedness: 64 KiB random stream with b_g = 0" {
     }
 }
 
-test "RTRANCKP v3 round-trip checkpoint compatibility" {
+test "RTRANCKP v4 round-trip checkpoint compatibility" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var model = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 7);
@@ -244,19 +244,23 @@ test "RTRANCKP v3 round-trip checkpoint compatibility" {
 
 fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
     const D = m.lay.D;
-    const M = m.lay.M;
+    const H = ckpt.H_2D;
+    const hm = H * m.lay.mHead();
     const scale: f32 = 0.25 / @sqrt(@as(f32, @floatFromInt(D)));
     for (0..m.lay.L) |l| {
         if (m.lay.is1d(l)) continue;
         const bg = m.W[m.lay.offBG(l)..];
-        bg[1] = 0.35;
-        bg[2] = -0.25;
-        bg[3] = 0.20;
         const win = m.W[m.lay.offWIn(l)..];
-        for (0..3) |ri| {
-            const row = win[(D + 2 * M + 1 + ri) * D ..][0..D];
-            for (row, 0..) |*v, ci| {
-                v.* = if (((ri + ci) & 1) == 0) scale else -scale;
+        for (0..H) |h| {
+            const hf: f32 = @floatFromInt(h);
+            bg[4 * h + 1] = 0.35 - 0.05 * hf;
+            bg[4 * h + 2] = -0.25 + 0.04 * hf;
+            bg[4 * h + 3] = 0.20 + 0.03 * hf;
+            for (0..3) |ri| {
+                const row = win[(D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
+                for (row, 0..) |*v, ci| {
+                    v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
+                }
             }
         }
     }
@@ -266,7 +270,7 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const gpa = std.testing.allocator;
     const B = 2;
     const C = 6;
-    var model = try cpu.CpuModel.initRandom(gpa, 16, 4, 4, 12345);
+    var model = try cpu.CpuModel.initRandom(gpa, 16, 4, 8, 12345);
     defer model.deinit(gpa);
     activate2dRotorsForTest(&model);
 
@@ -291,6 +295,7 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     @memset(grad, 0.0);
     try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
 
+    const hm3 = ckpt.H_2D * model.lay.mHead();
     const probe_indices = [_]usize{
         @as(usize, 'i') * 16 + 3,
         model.lay.offWIn(0) + 5,
@@ -302,16 +307,20 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offWIn(2) + 16 * 16 + 2,
         model.lay.offWOut(2) + 5,
         model.lay.offWIn(3) + 7,
+        model.lay.offWIn(3) + 10 * 16 + 5,
         model.lay.offWIn(3) + 16 * 16 + 2,
-        model.lay.offWIn(3) + 20 * 16 + 3,
-        model.lay.offWIn(3) + 24 * 16 + 4,
-        model.lay.offWIn(3) + 25 * 16 + 2,
+        model.lay.offWIn(3) + (16 + hm3 / 2) * 16 + 3,
+        model.lay.offWIn(3) + (16 + hm3 + 1) * 16 + 4,
+        model.lay.offWIn(3) + (16 + 2 * hm3) * 16 + 2,
+        model.lay.offWIn(3) + (16 + 2 * hm3 + 13) * 16 + 1,
         model.lay.offWOut(3) + 9,
         model.lay.offBG(3) + 0,
         model.lay.offBG(3) + 2,
+        model.lay.offBG(3) + 8,
+        model.lay.offBG(3) + 14,
     };
 
-    const eps: f32 = 1.0e-2;
+    const eps: f32 = 2.0e-3;
     for (probe_indices) |idx| {
         const ana: f64 = grad[idx];
         const orig = model.W[idx];

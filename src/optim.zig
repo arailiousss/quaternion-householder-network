@@ -446,15 +446,18 @@ const GpuMuonOptimizer = struct {
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
         const max_chunk: u32 = if (D >= 2048) 16 else 64;
+        const r_aqb_u: usize = self.lay.P - self.lay.D;
         const max_sq_batch: usize = @min(@max(@as(usize, self.n_sq), @as(usize, 1)), @as(usize, max_chunk));
-        const max_elems: usize = max_sq_batch * self.lay.D * self.lay.D;
+        const max_rc_batch: usize = @min(@max(@as(usize, self.n_rc), @as(usize, 1)), @as(usize, max_chunk));
+        const max_elems: usize = @max(max_sq_batch * self.lay.D * self.lay.D, max_rc_batch * r_aqb_u * self.lay.D);
+        const max_a_elems: usize = @max(max_sq_batch, max_rc_batch) * self.lay.D * self.lay.D;
         const d_X_f32 = eng.work_arena.alloc(max_elems * @sizeOf(f32));
-        const d_A_f32 = eng.work_arena.alloc(max_elems * @sizeOf(f32));
-        const d_A2_f32 = eng.work_arena.alloc(max_elems * @sizeOf(f32));
+        const d_A_f32 = eng.work_arena.alloc(max_a_elems * @sizeOf(f32));
+        const d_A2_f32 = eng.work_arena.alloc(max_a_elems * @sizeOf(f32));
         const d_X_bf16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_A_bf16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_B_bf16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_psq = eng.work_arena.alloc(max_sq_batch * 16 * @sizeOf(f32));
+        const d_A_bf16 = eng.work_arena.alloc(max_a_elems * @sizeOf(u16));
+        const d_B_bf16 = eng.work_arena.alloc(max_a_elems * @sizeOf(u16));
+        const d_psq = eng.work_arena.alloc(@max(max_sq_batch, max_rc_batch) * 16 * @sizeOf(f32));
 
         var sq_i: u32 = 0;
         while (sq_i < self.n_sq) : (sq_i += max_chunk) {

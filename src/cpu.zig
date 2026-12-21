@@ -84,9 +84,15 @@ pub const CpuModel = struct {
                     for (win[(D + k) * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_g);
                 }
             } else {
-                const init_rows = D + 2 * M + 1;
-                for (win[0 .. init_rows * D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
-                bg[0] = 1.0;
+                const H = ckpt.H_2D;
+                const m_h = lay.mHead();
+                const hm = H * m_h;
+                for (win[0 .. (D + 2 * hm) * D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
+                for (0..H) |h| {
+                    const g_row = D + 2 * hm + 4 * h;
+                    for (win[g_row * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
+                    bg[4 * h] = 1.0;
+                }
             }
             for (wout) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_out);
         }
@@ -116,8 +122,11 @@ pub const CpuModel = struct {
     /// Zero-allocation single-byte forward step on tight `h_state[lay.stateFloats()]`, writing `logits_out[256]`.
     pub fn stepByte(self: *const CpuModel, s: *Scratch, h_state: []f32, byte: u8, logits_out: *[256]f32) void {
         const D = self.lay.D;
-        const M = self.lay.M;
         const qd = D >> 2;
+        const H = ckpt.H_2D;
+        const m_h = self.lay.mHead();
+        const d_h = self.lay.dHead();
+        const hm = H * m_h;
 
         @memcpy(s.x, self.W[@as(usize, byte) * D ..][0..D]);
         for (0..self.lay.L) |l| {
@@ -151,18 +160,22 @@ pub const CpuModel = struct {
                     s.y[4 * k + 3] = h_next.z;
                 }
             } else {
-                const H_l = h_state[self.lay.offState(l)..][0 .. M * D];
+                const base_st = self.lay.offState(l);
                 const rows_act = self.lay.activeWInRows(l);
                 for (0..rows_act) |r| s.ug[r] = quat.dotSimd(W_in[r * D ..][0..D], s.x_n);
-                _ = quat.l2Normalize(s.ug[D .. D + M], s.a);
-                _ = quat.l2Normalize(s.ug[D + M .. D + 2 * M], s.q);
-                const gate = quat.cayley(
-                    s.ug[D + 2 * M] + bg[0],
-                    s.ug[D + 2 * M + 1] + bg[1],
-                    s.ug[D + 2 * M + 2] + bg[2],
-                    s.ug[D + 2 * M + 3] + bg[3],
-                );
-                quat.step2d(H_l, s.ug[0..D], s.a, s.q, gate, s.kv, s.dlt, s.y);
+                for (0..H) |h| {
+                    const H_lh = h_state[base_st + h * m_h * d_h ..][0 .. m_h * d_h];
+                    _ = quat.l2Normalize(s.ug[D + h * m_h ..][0..m_h], s.a[0..m_h]);
+                    _ = quat.l2Normalize(s.ug[D + hm + h * m_h ..][0..m_h], s.q[0..m_h]);
+                    const gw_off = D + 2 * hm + 4 * h;
+                    const gate = quat.cayley(
+                        s.ug[gw_off] + bg[4 * h],
+                        s.ug[gw_off + 1] + bg[4 * h + 1],
+                        s.ug[gw_off + 2] + bg[4 * h + 2],
+                        s.ug[gw_off + 3] + bg[4 * h + 3],
+                    );
+                    quat.step2d(H_lh, s.ug[h * d_h ..][0..d_h], s.a[0..m_h], s.q[0..m_h], gate, s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h]);
+                }
             }
             for (0..D) |r| s.x[r] += quat.dotSimd(W_out[r * D ..][0..D], s.y);
         }
@@ -261,8 +274,14 @@ pub const CpuModel = struct {
     ) !void {
         const D = self.lay.D;
         const L = self.lay.L;
-        const M = self.lay.M;
+        const H = ckpt.H_2D;
+        const m_h = self.lay.mHead();
+        const d_h = self.lay.dHead();
+        const hm = H * m_h;
+        const mhdh = m_h * d_h;
+        const st2d = H * mhdh;
         const qd = D >> 2;
+        const qd_h = d_h >> 2;
         const P_max = @max(2 * D, self.lay.P);
         const n1d = self.lay.n1d();
         const n2d = self.lay.n2d();
@@ -284,26 +303,26 @@ pub const CpuModel = struct {
         defer gpa.free(ys);
         const h1d_prev = try gpa.alloc(f32, C * n1d * D);
         defer gpa.free(h1d_prev);
-        const a_all = try gpa.alloc(f32, C * n2d * M);
+        const a_all = try gpa.alloc(f32, C * n2d * hm);
         defer gpa.free(a_all);
-        const q_all = try gpa.alloc(f32, C * n2d * M);
+        const q_all = try gpa.alloc(f32, C * n2d * hm);
         defer gpa.free(q_all);
-        const a_rs_all = try gpa.alloc(f32, C * n2d);
+        const a_rs_all = try gpa.alloc(f32, C * n2d * H);
         defer gpa.free(a_rs_all);
-        const q_rs_all = try gpa.alloc(f32, C * n2d);
+        const q_rs_all = try gpa.alloc(f32, C * n2d * H);
         defer gpa.free(q_rs_all);
         const kv_all = try gpa.alloc(f32, C * n2d * D);
         defer gpa.free(kv_all);
-        const H2d_prev = try gpa.alloc(f32, C * n2d * M * D);
+        const H2d_prev = try gpa.alloc(f32, C * n2d * st2d);
         defer gpa.free(H2d_prev);
-        const H2d_post = try gpa.alloc(f32, C * n2d * M * D);
+        const H2d_post = try gpa.alloc(f32, C * n2d * st2d);
         defer gpa.free(H2d_post);
         const d_logits = try gpa.alloc(f32, C * 256);
         defer gpa.free(d_logits);
 
         const dh_1d = try gpa.alloc(f32, n1d * D);
         defer gpa.free(dh_1d);
-        const dH_2d = try gpa.alloc(f32, n2d * M * D);
+        const dH_2d = try gpa.alloc(f32, n2d * st2d);
         defer gpa.free(dH_2d);
         const d_x = try gpa.alloc(f32, D);
         defer gpa.free(d_x);
@@ -313,13 +332,13 @@ pub const CpuModel = struct {
         defer gpa.free(d_y);
         const d_ug = try gpa.alloc(f32, P_max);
         defer gpa.free(d_ug);
-        const d_dlt = try gpa.alloc(f32, D);
+        const d_dlt = try gpa.alloc(f32, d_h);
         defer gpa.free(d_dlt);
-        const d_kv = try gpa.alloc(f32, D);
+        const d_kv = try gpa.alloc(f32, d_h);
         defer gpa.free(d_kv);
-        const d_a = try gpa.alloc(f32, M);
+        const d_a = try gpa.alloc(f32, m_h);
         defer gpa.free(d_a);
-        const d_q = try gpa.alloc(f32, M);
+        const d_q = try gpa.alloc(f32, m_h);
         defer gpa.free(d_q);
 
         for (0..B) |b| {
@@ -344,11 +363,11 @@ pub const CpuModel = struct {
                     const bg = self.W[self.lay.offBG(l) .. self.lay.offBG(l) + D];
                     const ug = ugs[(t * L + l) * P_max ..][0..P_max];
                     const y = ys[(t * L + l) * D ..][0..D];
-                    const st_off = self.lay.offState(l) * B + b * self.lay.layerStateFloats(l);
+                    const base_st = self.lay.offState(l) * B;
 
                     if (self.lay.is1d(l)) {
                         const idx1 = self.lay.idx1d(l);
-                        const h_l = h_batch[st_off..][0..D];
+                        const h_l = h_batch[base_st + b * D ..][0..D];
                         @memcpy(h1d_prev[(t * n1d + idx1) * D ..][0..D], h_l);
                         for (0..2 * D) |r| ug[r] = quat.dotSimd(W_in[r * D ..][0..D], xn);
                         for (0..qd) |k| {
@@ -374,23 +393,27 @@ pub const CpuModel = struct {
                         }
                     } else {
                         const idx2 = self.lay.idx2d(l);
-                        const H_l = h_batch[st_off..][0 .. M * D];
-                        @memcpy(H2d_prev[(t * n2d + idx2) * M * D ..][0 .. M * D], H_l);
                         const rows_act = self.lay.activeWInRows(l);
                         for (0..rows_act) |r| ug[r] = quat.dotSimd(W_in[r * D ..][0..D], xn);
-                        const a_buf = a_all[(t * n2d + idx2) * M ..][0..M];
-                        const q_buf = q_all[(t * n2d + idx2) * M ..][0..M];
-                        a_rs_all[t * n2d + idx2] = quat.l2Normalize(ug[D .. D + M], a_buf);
-                        q_rs_all[t * n2d + idx2] = quat.l2Normalize(ug[D + M .. D + 2 * M], q_buf);
-                        const gate = quat.cayley(
-                            ug[D + 2 * M] + bg[0],
-                            ug[D + 2 * M + 1] + bg[1],
-                            ug[D + 2 * M + 2] + bg[2],
-                            ug[D + 2 * M + 3] + bg[3],
-                        );
-                        const kv = kv_all[(t * n2d + idx2) * D ..][0..D];
-                        quat.step2d(H_l, ug[0..D], a_buf, q_buf, gate, kv, d_dlt, y);
-                        @memcpy(H2d_post[(t * n2d + idx2) * M * D ..][0 .. M * D], H_l);
+                        const slot2 = t * n2d + idx2;
+                        for (0..H) |h| {
+                            const H_lh = h_batch[base_st + (h * B + b) * mhdh ..][0..mhdh];
+                            @memcpy(H2d_prev[slot2 * st2d + h * mhdh ..][0..mhdh], H_lh);
+                            const a_buf = a_all[slot2 * hm + h * m_h ..][0..m_h];
+                            const q_buf = q_all[slot2 * hm + h * m_h ..][0..m_h];
+                            a_rs_all[slot2 * H + h] = quat.l2Normalize(ug[D + h * m_h ..][0..m_h], a_buf);
+                            q_rs_all[slot2 * H + h] = quat.l2Normalize(ug[D + hm + h * m_h ..][0..m_h], q_buf);
+                            const gw_off = D + 2 * hm + 4 * h;
+                            const gate = quat.cayley(
+                                ug[gw_off] + bg[4 * h],
+                                ug[gw_off + 1] + bg[4 * h + 1],
+                                ug[gw_off + 2] + bg[4 * h + 2],
+                                ug[gw_off + 3] + bg[4 * h + 3],
+                            );
+                            const kv = kv_all[slot2 * D + h * d_h ..][0..d_h];
+                            quat.step2d(H_lh, ug[h * d_h ..][0..d_h], a_buf, q_buf, gate, kv, d_dlt, y[h * d_h ..][0..d_h]);
+                            @memcpy(H2d_post[slot2 * st2d + h * mhdh ..][0..mhdh], H_lh);
+                        }
                     }
                     const x_next = xs[(t * (L + 1) + l + 1) * D ..][0..D];
                     for (0..D) |r| x_next[r] = x_in[r] + quat.dotSimd(W_out[r * D ..][0..D], y);
@@ -543,123 +566,131 @@ pub const CpuModel = struct {
                         const rows_act = self.lay.activeWInRows(l);
                         @memset(d_ug[0..rows_act], 0.0);
                         const idx2 = self.lay.idx2d(l);
-                        const dH = dH_2d[idx2 * M * D ..][0 .. M * D];
-                        const Hp = H2d_prev[(t * n2d + idx2) * M * D ..][0 .. M * D];
-                        const Hpost = H2d_post[(t * n2d + idx2) * M * D ..][0 .. M * D];
-                        const a_buf = a_all[(t * n2d + idx2) * M ..][0..M];
-                        const q_buf = q_all[(t * n2d + idx2) * M ..][0..M];
-                        const kv = kv_all[(t * n2d + idx2) * D ..][0..D];
+                        const slot2 = t * n2d + idx2;
 
-                        for (0..M) |mi| {
-                            const hrow = Hpost[mi * D ..][0..D];
-                            const dhrow = dH[mi * D ..][0..D];
-                            const qm = q_buf[mi];
-                            var dq_acc: f32 = 0.0;
-                            for (0..D) |j| {
-                                dq_acc = @mulAdd(f32, hrow[j], d_y[j], dq_acc);
-                                dhrow[j] = @mulAdd(f32, qm, d_y[j], dhrow[j]);
+                        for (0..H) |h| {
+                            const dH = dH_2d[idx2 * st2d + h * mhdh ..][0..mhdh];
+                            const Hp = H2d_prev[slot2 * st2d + h * mhdh ..][0..mhdh];
+                            const Hpost = H2d_post[slot2 * st2d + h * mhdh ..][0..mhdh];
+                            const a_buf = a_all[slot2 * hm + h * m_h ..][0..m_h];
+                            const q_buf = q_all[slot2 * hm + h * m_h ..][0..m_h];
+                            const kv = kv_all[slot2 * D + h * d_h ..][0..d_h];
+                            const u_h = ug[h * d_h ..][0..d_h];
+                            const du_h = d_ug[h * d_h ..][0..d_h];
+                            const dy_h = d_y[h * d_h ..][0..d_h];
+
+                            for (0..m_h) |mi| {
+                                const hrow = Hpost[mi * d_h ..][0..d_h];
+                                const dhrow = dH[mi * d_h ..][0..d_h];
+                                const qm = q_buf[mi];
+                                var dq_acc: f32 = 0.0;
+                                for (0..d_h) |j| {
+                                    dq_acc = @mulAdd(f32, hrow[j], dy_h[j], dq_acc);
+                                    dhrow[j] = @mulAdd(f32, qm, dy_h[j], dhrow[j]);
+                                }
+                                d_q[mi] = dq_acc;
                             }
-                            d_q[mi] = dq_acc;
-                        }
 
-                        const g = ug[D + 2 * M] + bg[0];
-                        const wx = ug[D + 2 * M + 1] + bg[1];
-                        const wy = ug[D + 2 * M + 2] + bg[2];
-                        const wz = ug[D + 2 * M + 3] + bg[3];
-                        const p_v = 1.0 + g * g;
-                        const inv = 1.0 / (p_v * p_v + wx * wx + wy * wy + wz * wz);
-                        const beta = quat.cayley(g, wx, wy, wz).beta;
+                            const gw_off = D + 2 * hm + 4 * h;
+                            const g = ug[gw_off] + bg[4 * h];
+                            const wx = ug[gw_off + 1] + bg[4 * h + 1];
+                            const wy = ug[gw_off + 2] + bg[4 * h + 2];
+                            const wz = ug[gw_off + 3] + bg[4 * h + 3];
+                            const p_v = 1.0 + g * g;
+                            const inv = 1.0 / (p_v * p_v + wx * wx + wy * wy + wz * wz);
+                            const beta = quat.cayley(g, wx, wy, wz).beta;
 
-                        @memset(d_dlt, 0.0);
-                        for (0..qd) |k| {
-                            const err = quat.Quat{
-                                .r = ug[4 * k] - kv[4 * k],
-                                .x = ug[4 * k + 1] - kv[4 * k + 1],
-                                .y = ug[4 * k + 2] - kv[4 * k + 2],
-                                .z = ug[4 * k + 3] - kv[4 * k + 3],
-                            };
-                            const dq = quat.Quat.mul(beta, err);
-                            d_kv[4 * k] = dq.r;
-                            d_kv[4 * k + 1] = dq.x;
-                            d_kv[4 * k + 2] = dq.y;
-                            d_kv[4 * k + 3] = dq.z;
-                        }
-                        for (0..M) |mi| {
-                            const am = a_buf[mi];
-                            const dhrow = dH[mi * D ..][0..D];
-                            var da_acc: f32 = 0.0;
-                            for (0..D) |j| {
-                                da_acc = @mulAdd(f32, dhrow[j], d_kv[j], da_acc);
-                                d_dlt[j] = @mulAdd(f32, am, dhrow[j], d_dlt[j]);
+                            @memset(d_dlt, 0.0);
+                            for (0..qd_h) |k| {
+                                const err = quat.Quat{
+                                    .r = u_h[4 * k] - kv[4 * k],
+                                    .x = u_h[4 * k + 1] - kv[4 * k + 1],
+                                    .y = u_h[4 * k + 2] - kv[4 * k + 2],
+                                    .z = u_h[4 * k + 3] - kv[4 * k + 3],
+                                };
+                                const dq = quat.Quat.mul(beta, err);
+                                d_kv[4 * k] = dq.r;
+                                d_kv[4 * k + 1] = dq.x;
+                                d_kv[4 * k + 2] = dq.y;
+                                d_kv[4 * k + 3] = dq.z;
                             }
-                            d_a[mi] = da_acc;
-                        }
-
-                        var dbt = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
-                        for (0..qd) |k| {
-                            const err = quat.Quat{
-                                .r = ug[4 * k] - kv[4 * k],
-                                .x = ug[4 * k + 1] - kv[4 * k + 1],
-                                .y = ug[4 * k + 2] - kv[4 * k + 2],
-                                .z = ug[4 * k + 3] - kv[4 * k + 3],
-                            };
-                            const dd = quat.Quat{
-                                .r = d_dlt[4 * k],
-                                .x = d_dlt[4 * k + 1],
-                                .y = d_dlt[4 * k + 2],
-                                .z = d_dlt[4 * k + 3],
-                            };
-                            const bq = quat.Quat.mulBwd(beta, err, dd);
-                            dbt = quat.Quat.add(dbt, bq.da);
-                            d_ug[4 * k] = bq.db.r;
-                            d_ug[4 * k + 1] = bq.db.x;
-                            d_ug[4 * k + 2] = bq.db.y;
-                            d_ug[4 * k + 3] = bq.db.z;
-                            d_kv[4 * k] = -bq.db.r;
-                            d_kv[4 * k + 1] = -bq.db.x;
-                            d_kv[4 * k + 2] = -bq.db.y;
-                            d_kv[4 * k + 3] = -bq.db.z;
-                        }
-
-                        const d_inv = -2.0 * p_v * dbt.r + 2.0 * wx * dbt.x + 2.0 * wy * dbt.y + 2.0 * wz * dbt.z;
-                        const d_den = -d_inv * inv * inv;
-                        const d_p = -2.0 * inv * dbt.r + 2.0 * p_v * d_den;
-                        const dg = 2.0 * g * d_p;
-                        const dwx = 2.0 * inv * dbt.x + 2.0 * wx * d_den;
-                        const dwy = 2.0 * inv * dbt.y + 2.0 * wy * d_den;
-                        const dwz = 2.0 * inv * dbt.z + 2.0 * wz * d_den;
-                        d_ug[D + 2 * M] = dg;
-                        d_ug[D + 2 * M + 1] = dwx;
-                        d_ug[D + 2 * M + 2] = dwy;
-                        d_ug[D + 2 * M + 3] = dwz;
-                        gbg[0] += dg;
-                        gbg[1] += dwx;
-                        gbg[2] += dwy;
-                        gbg[3] += dwz;
-
-                        for (0..M) |mi| {
-                            const hprow = Hp[mi * D ..][0..D];
-                            const dhrow = dH[mi * D ..][0..D];
-                            const am = a_buf[mi];
-                            var da_kv: f32 = 0.0;
-                            for (0..D) |j| {
-                                da_kv = @mulAdd(f32, hprow[j], d_kv[j], da_kv);
-                                dhrow[j] = @mulAdd(f32, am, d_kv[j], dhrow[j]);
+                            for (0..m_h) |mi| {
+                                const am = a_buf[mi];
+                                const dhrow = dH[mi * d_h ..][0..d_h];
+                                var da_acc: f32 = 0.0;
+                                for (0..d_h) |j| {
+                                    da_acc = @mulAdd(f32, dhrow[j], d_kv[j], da_acc);
+                                    d_dlt[j] = @mulAdd(f32, am, dhrow[j], d_dlt[j]);
+                                }
+                                d_a[mi] = da_acc;
                             }
-                            d_a[mi] += da_kv;
-                        }
 
-                        var da_dot: f32 = 0.0;
-                        var dq_dot: f32 = 0.0;
-                        for (0..M) |mi| {
-                            da_dot += a_buf[mi] * d_a[mi];
-                            dq_dot += q_buf[mi] * d_q[mi];
-                        }
-                        const a_rs = a_rs_all[t * n2d + idx2];
-                        const q_rs = q_rs_all[t * n2d + idx2];
-                        for (0..M) |mi| {
-                            d_ug[D + mi] = a_rs * (d_a[mi] - a_buf[mi] * da_dot);
-                            d_ug[D + M + mi] = q_rs * (d_q[mi] - q_buf[mi] * dq_dot);
+                            var dbt = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
+                            for (0..qd_h) |k| {
+                                const err = quat.Quat{
+                                    .r = u_h[4 * k] - kv[4 * k],
+                                    .x = u_h[4 * k + 1] - kv[4 * k + 1],
+                                    .y = u_h[4 * k + 2] - kv[4 * k + 2],
+                                    .z = u_h[4 * k + 3] - kv[4 * k + 3],
+                                };
+                                const dd = quat.Quat{
+                                    .r = d_dlt[4 * k],
+                                    .x = d_dlt[4 * k + 1],
+                                    .y = d_dlt[4 * k + 2],
+                                    .z = d_dlt[4 * k + 3],
+                                };
+                                const bq = quat.Quat.mulBwd(beta, err, dd);
+                                dbt = quat.Quat.add(dbt, bq.da);
+                                du_h[4 * k] = bq.db.r;
+                                du_h[4 * k + 1] = bq.db.x;
+                                du_h[4 * k + 2] = bq.db.y;
+                                du_h[4 * k + 3] = bq.db.z;
+                                d_kv[4 * k] = -bq.db.r;
+                                d_kv[4 * k + 1] = -bq.db.x;
+                                d_kv[4 * k + 2] = -bq.db.y;
+                                d_kv[4 * k + 3] = -bq.db.z;
+                            }
+
+                            const d_inv = -2.0 * p_v * dbt.r + 2.0 * wx * dbt.x + 2.0 * wy * dbt.y + 2.0 * wz * dbt.z;
+                            const d_den = -d_inv * inv * inv;
+                            const d_p = -2.0 * inv * dbt.r + 2.0 * p_v * d_den;
+                            const dg = 2.0 * g * d_p;
+                            const dwx = 2.0 * inv * dbt.x + 2.0 * wx * d_den;
+                            const dwy = 2.0 * inv * dbt.y + 2.0 * wy * d_den;
+                            const dwz = 2.0 * inv * dbt.z + 2.0 * wz * d_den;
+                            d_ug[gw_off] = dg;
+                            d_ug[gw_off + 1] = dwx;
+                            d_ug[gw_off + 2] = dwy;
+                            d_ug[gw_off + 3] = dwz;
+                            gbg[4 * h] += dg;
+                            gbg[4 * h + 1] += dwx;
+                            gbg[4 * h + 2] += dwy;
+                            gbg[4 * h + 3] += dwz;
+
+                            for (0..m_h) |mi| {
+                                const hprow = Hp[mi * d_h ..][0..d_h];
+                                const dhrow = dH[mi * d_h ..][0..d_h];
+                                const am = a_buf[mi];
+                                var da_kv: f32 = 0.0;
+                                for (0..d_h) |j| {
+                                    da_kv = @mulAdd(f32, hprow[j], d_kv[j], da_kv);
+                                    dhrow[j] = @mulAdd(f32, am, d_kv[j], dhrow[j]);
+                                }
+                                d_a[mi] += da_kv;
+                            }
+
+                            var da_dot: f32 = 0.0;
+                            var dq_dot: f32 = 0.0;
+                            for (0..m_h) |mi| {
+                                da_dot += a_buf[mi] * d_a[mi];
+                                dq_dot += q_buf[mi] * d_q[mi];
+                            }
+                            const a_rs = a_rs_all[slot2 * H + h];
+                            const q_rs = q_rs_all[slot2 * H + h];
+                            for (0..m_h) |mi| {
+                                d_ug[D + h * m_h + mi] = a_rs * (d_a[mi] - a_buf[mi] * da_dot);
+                                d_ug[D + hm + h * m_h + mi] = q_rs * (d_q[mi] - q_buf[mi] * dq_dot);
+                            }
                         }
 
                         @memset(d_xn, 0.0);

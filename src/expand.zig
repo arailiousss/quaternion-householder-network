@@ -7,6 +7,7 @@
 //!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out *= 1 / sqrt(2)`
 
 const std = @import("std");
+const ckpt = @import("ckpt.zig");
 const cpu = @import("cpu.zig");
 
 const INV_SQRT2: f32 = 0.7071067811865475;
@@ -21,8 +22,6 @@ fn writeBlockDiagLayer(
 ) void {
     const ds = src_a.lay.D;
     const db = dst.lay.D;
-    const ms = src_a.lay.M;
-    const mb = dst.lay.M;
     const is_1d = src_a.lay.is1d(sl);
     const a_win = src_a.lay.offWIn(sl);
     const b_win = src_b.lay.offWIn(sl);
@@ -30,15 +29,21 @@ fn writeBlockDiagLayer(
     const d_rows = dst.lay.wInRows(dl);
     @memset(dst.W[d_win .. d_win + d_rows * db], 0.0);
 
-    // W_u block diagonal [ds, ds] (+) [ds, ds]
-    for (0..ds) |r| {
-        for (0..ds) |c| {
-            dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];
-            dst.W[d_win + (ds + r) * db + (ds + c)] = src_b.W[b_win + r * ds + c];
-        }
-    }
+    const a_wout = src_a.lay.offWOut(sl);
+    const b_wout = src_b.lay.offWOut(sl);
+    const d_wout = dst.lay.offWOut(dl);
+    @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
 
     if (is_1d) {
+        // W_u block diagonal [ds, ds] (+) [ds, ds]
+        for (0..ds) |r| {
+            for (0..ds) |c| {
+                dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];
+                dst.W[d_win + (ds + r) * db + (ds + c)] = src_b.W[b_win + r * ds + c];
+                dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
+                dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
+            }
+        }
         const qds = ds >> 2;
         const qdb = db >> 2;
         for (0..4) |part| {
@@ -55,33 +60,45 @@ fn writeBlockDiagLayer(
             }
         }
     } else {
-        for (0..ms) |mi| {
-            for (0..ds) |c| {
-                dst.W[d_win + (db + mi) * db + c] = src_a.W[a_win + (ds + mi) * ds + c];
-                dst.W[d_win + (db + ms + mi) * db + (ds + c)] = src_b.W[b_win + (ds + mi) * ds + c];
-                dst.W[d_win + (db + mb + mi) * db + c] = src_a.W[a_win + (ds + ms + mi) * ds + c];
-                dst.W[d_win + (db + mb + ms + mi) * db + (ds + c)] = src_b.W[b_win + (ds + ms + mi) * ds + c];
+        const H = ckpt.H_2D;
+        const d_hs = src_a.lay.dHead();
+        const d_hb = dst.lay.dHead();
+        const m_hs = src_a.lay.mHead();
+        const m_hb = dst.lay.mHead();
+        const hm_s = H * m_hs;
+        const hm_b = H * m_hb;
+        for (0..H) |h| {
+            for (0..d_hs) |j| {
+                for (0..ds) |c| {
+                    dst.W[d_win + (h * d_hb + j) * db + c] = src_a.W[a_win + (h * d_hs + j) * ds + c];
+                    dst.W[d_win + (h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (h * d_hs + j) * ds + c];
+                }
+            }
+            for (0..m_hs) |mi| {
+                for (0..ds) |c| {
+                    dst.W[d_win + (db + h * m_hb + mi) * db + c] = src_a.W[a_win + (ds + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (db + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (ds + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (ds + hm_s + h * m_hs + mi) * ds + c];
+                    dst.W[d_win + (db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (ds + hm_s + h * m_hs + mi) * ds + c];
+                }
+            }
+            for (0..4) |qi| {
+                const sr = ds + 2 * hm_s + 4 * h + qi;
+                const dr = db + 2 * hm_b + 4 * h + qi;
+                for (0..ds) |c| {
+                    dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
+                    dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
+                }
+                dst.W[dst.lay.offBG(dl) + 4 * h + qi] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + 4 * h + qi] + src_b.W[src_b.lay.offBG(sl) + 4 * h + qi]);
             }
         }
-        for (0..4) |qi| {
-            const sr = ds + 2 * ms + qi;
-            const dr = db + 2 * mb + qi;
-            for (0..ds) |c| {
-                dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
-                dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
+        for (0..ds) |r| {
+            for (0..H) |h| {
+                for (0..d_hs) |j| {
+                    dst.W[d_wout + r * db + (h * d_hb + j)] = src_a.W[a_wout + r * ds + (h * d_hs + j)] * wout_scale;
+                    dst.W[d_wout + (ds + r) * db + (h * d_hb + d_hs + j)] = src_b.W[b_wout + r * ds + (h * d_hs + j)] * wout_scale;
+                }
             }
-            dst.W[dst.lay.offBG(dl) + qi] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + qi] + src_b.W[src_b.lay.offBG(sl) + qi]);
-        }
-    }
-
-    const a_wout = src_a.lay.offWOut(sl);
-    const b_wout = src_b.lay.offWOut(sl);
-    const d_wout = dst.lay.offWOut(dl);
-    @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
-    for (0..ds) |r| {
-        for (0..ds) |c| {
-            dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
-            dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
         }
     }
 }
@@ -142,7 +159,6 @@ pub fn expandBlockDiagVH(
     hi_a: *const cpu.CpuModel,
     hi_b: *const cpu.CpuModel,
 ) !cpu.CpuModel {
-    const ckpt = @import("ckpt.zig");
     const lay = ckpt.Layout.compute(2 * lo_a.lay.D, 2 * lo_a.lay.L, 2 * lo_a.lay.M);
     const W = try gpa.alloc(f32, lay.n_total);
     errdefer gpa.free(W);

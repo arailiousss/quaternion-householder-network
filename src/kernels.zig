@@ -806,38 +806,54 @@ export fn q2d_prep_fwd_wy(
     out_beta: [*]addrspace(.global) f32,
     out_A_sc: [*]addrspace(.global) f32,
     out_U_sc: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-    M: u32,
+    B: u32,
+    C: u32,
+    H: u32,
+    D_h: u32,
+    M_h: u32,
     P_stride: u32,
 ) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const t = ctaidX() * 4 + warp;
-    if (t >= T) return;
+    const T_h: u32 = B * H * C;
+    const th = ctaidX() * 4 + warp;
+    if (th >= T_h) return;
 
-    const p_base: usize = @as(usize, t) * @as(usize, P_stride);
-    const u_base: usize = @as(usize, t) * @as(usize, D);
-    const m_base: usize = @as(usize, t) * @as(usize, M);
-    const qd: u32 = D >> 2;
-    const qd_u: usize = qd;
-    const m_u: usize = M;
+    const bh: u32 = th / C;
+    const c_loc: u32 = th - bh * C;
+    const h: u32 = bh / B;
+    const b: u32 = bh - h * B;
+    const t_tok: u32 = b * C + c_loc;
+    const D: u32 = H * D_h;
+    const hm: u32 = H * M_h;
 
-    const g = P_f32[p_base + D + 2 * M] + b_g_f32[0];
-    const wx = P_f32[p_base + D + 2 * M + 1] + b_g_f32[1];
-    const wy = P_f32[p_base + D + 2 * M + 2] + b_g_f32[2];
-    const wz = P_f32[p_base + D + 2 * M + 3] + b_g_f32[3];
+    const p_base: usize = @as(usize, t_tok) * @as(usize, P_stride);
+    const u_base: usize = @as(usize, th) * @as(usize, D_h);
+    const m_base: usize = @as(usize, th) * @as(usize, M_h);
+    const qd_h: u32 = D_h >> 2;
+    const qd_u: usize = qd_h;
+    const m_u: usize = M_h;
+    const h_u: usize = h;
+    const dh_off: usize = h_u * @as(usize, D_h);
+    const a_off: usize = @as(usize, D) + h_u * m_u;
+    const q_off: usize = @as(usize, D) + @as(usize, hm) + h_u * m_u;
+    const gw_off: usize = @as(usize, D) + 2 * @as(usize, hm) + 4 * h_u;
+
+    const g = P_f32[p_base + gw_off] + b_g_f32[4 * h_u];
+    const wx = P_f32[p_base + gw_off + 1] + b_g_f32[4 * h_u + 1];
+    const wy = P_f32[p_base + gw_off + 2] + b_g_f32[4 * h_u + 2];
+    const wz = P_f32[p_base + gw_off + 3] + b_g_f32[4 * h_u + 3];
     const qm = quatCayleyMu(g, wx, wy, wz);
     const bt = Quat{ .r = 1.0 - qm.mu.r, .x = -qm.mu.x, .y = -qm.mu.y, .z = -qm.mu.z };
 
     var k: u32 = lane;
-    while (k < qd) : (k += 32) {
+    while (k < qd_h) : (k += 32) {
         const u = Quat{
-            .r = P_f32[p_base + 4 * k],
-            .x = P_f32[p_base + 4 * k + 1],
-            .y = P_f32[p_base + 4 * k + 2],
-            .z = P_f32[p_base + 4 * k + 3],
+            .r = P_f32[p_base + dh_off + 4 * k],
+            .x = P_f32[p_base + dh_off + 4 * k + 1],
+            .y = P_f32[p_base + dh_off + 4 * k + 2],
+            .z = P_f32[p_base + dh_off + 4 * k + 3],
         };
         const bu = qMul(bt, u);
         out_U[u_base + k] = u.r;
@@ -853,20 +869,20 @@ export fn q2d_prep_fwd_wy(
     var a_sq: f32 = 0.0;
     var q_sq: f32 = 0.0;
     var m: u32 = lane;
-    while (m < M) : (m += 32) {
-        const av = P_f32[p_base + D + m];
-        const qv = P_f32[p_base + D + M + m];
+    while (m < M_h) : (m += 32) {
+        const av = P_f32[p_base + a_off + m];
+        const qv = P_f32[p_base + q_off + m];
         a_sq = fmaF32(av, av, a_sq);
         q_sq = fmaF32(qv, qv, q_sq);
     }
     const a_rstd = rsqrtExactF32(warpSumF32(a_sq) + L2_EPS);
     const q_rstd = rsqrtExactF32(warpSumF32(q_sq) + L2_EPS);
-    const asc_base: usize = @as(usize, t) * 4 * m_u;
+    const asc_base: usize = @as(usize, th) * 4 * m_u;
     m = lane;
-    while (m < M) : (m += 32) {
-        const an = P_f32[p_base + D + m] * a_rstd;
+    while (m < M_h) : (m += 32) {
+        const an = P_f32[p_base + a_off + m] * a_rstd;
         out_A[m_base + m] = an;
-        out_Q[m_base + m] = P_f32[p_base + D + M + m] * q_rstd;
+        out_Q[m_base + m] = P_f32[p_base + q_off + m] * q_rstd;
         out_A_sc[asc_base + m] = bt.r * an;
         out_A_sc[asc_base + m_u + m] = bt.x * an;
         out_A_sc[asc_base + 2 * m_u + m] = bt.y * an;
@@ -874,9 +890,9 @@ export fn q2d_prep_fwd_wy(
     }
 
     if (lane == 0) {
-        out_a_rstd[t] = a_rstd;
-        out_q_rstd[t] = q_rstd;
-        const t4 = @as(usize, t) * 4;
+        out_a_rstd[th] = a_rstd;
+        out_q_rstd[th] = q_rstd;
+        const t4 = @as(usize, th) * 4;
         out_gw[t4] = g;
         out_gw[t4 + 1] = wx;
         out_gw[t4 + 2] = wy;
@@ -1110,17 +1126,29 @@ export fn q2d_planar_interleave(
     dst_f32: [*]addrspace(.global) f32,
     dst_bf16: ?[*]addrspace(.global) u16,
     T: u32,
-    D: u32,
+    D_h: u32,
     to_interleaved: u32,
+    H: u32,
+    B: u32,
+    C: u32,
 ) callconv(.nvptx_kernel) void {
-    const qd: u32 = D >> 2;
+    const qd_h: u32 = D_h >> 2;
     const idx = ctaidX() * 256 + tidX();
-    if (idx >= T * qd) return;
-    const t = idx / qd;
-    const k = idx - t * qd;
-    const qd_u: usize = qd;
-    const p_base: usize = @as(usize, t) * @as(usize, D) + @as(usize, k);
-    const i_base: usize = @as(usize, t) * @as(usize, D) + 4 * @as(usize, k);
+    if (idx >= T * qd_h) return;
+    const th = idx / qd_h;
+    const k = idx - th * qd_h;
+    const qd_u: usize = qd_h;
+    const p_base: usize = @as(usize, th) * @as(usize, D_h) + @as(usize, k);
+    const i_base: usize = if (H == 1)
+        @as(usize, th) * @as(usize, D_h) + 4 * @as(usize, k)
+    else blk: {
+        const bh: u32 = th / C;
+        const c_loc: u32 = th - bh * C;
+        const h: u32 = bh / B;
+        const b: u32 = bh - h * B;
+        const t_tok: usize = @as(usize, b) * @as(usize, C) + @as(usize, c_loc);
+        break :blk t_tok * @as(usize, H * D_h) + @as(usize, h) * @as(usize, D_h) + 4 * @as(usize, k);
+    };
     if (to_interleaved != 0) {
         const r = src_f32[p_base];
         const x = src_f32[p_base + qd_u];
@@ -1188,31 +1216,48 @@ export fn q2d_chunk_prep_bwd(
     gw_f32: [*]addrspace(.global) const f32,
     out_dP_bf16: [*]addrspace(.global) u16,
     out_dgw: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-    M: u32,
+    B: u32,
+    C: u32,
+    H: u32,
+    D_h: u32,
+    M_h: u32,
     P_stride: u32,
 ) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const t = ctaidX() * 4 + warp;
-    if (t >= T) return;
+    const T_h: u32 = B * H * C;
+    const th = ctaidX() * 4 + warp;
+    if (th >= T_h) return;
 
-    const p_base: usize = @as(usize, t) * @as(usize, P_stride);
-    const u_base: usize = @as(usize, t) * @as(usize, D);
-    const m_base: usize = @as(usize, t) * @as(usize, M);
-    const qd: u32 = D >> 2;
-    const qd_u: usize = qd;
+    const bh: u32 = th / C;
+    const c_loc: u32 = th - bh * C;
+    const h: u32 = bh / B;
+    const b: u32 = bh - h * B;
+    const t_tok: u32 = b * C + c_loc;
+    const D: u32 = H * D_h;
+    const hm: u32 = H * M_h;
+    const h_u: usize = h;
+    const m_u: usize = M_h;
+    const dh_off: usize = h_u * @as(usize, D_h);
+    const a_off: usize = @as(usize, D) + h_u * m_u;
+    const q_off: usize = @as(usize, D) + @as(usize, hm) + h_u * m_u;
+    const gw_off: usize = @as(usize, D) + 2 * @as(usize, hm) + 4 * h_u;
+
+    const p_base: usize = @as(usize, t_tok) * @as(usize, P_stride);
+    const u_base: usize = @as(usize, th) * @as(usize, D_h);
+    const m_base: usize = @as(usize, th) * m_u;
+    const qd_h: u32 = D_h >> 2;
+    const qd_u: usize = qd_h;
 
     var acc = Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
     var k: u32 = lane;
-    while (k < qd) : (k += 32) {
+    while (k < qd_h) : (k += 32) {
         const po = u_base + k;
-        out_dP_bf16[p_base + 4 * k] = f32ToBf16Bits(dU_f32[po]);
-        out_dP_bf16[p_base + 4 * k + 1] = f32ToBf16Bits(dU_f32[po + qd_u]);
-        out_dP_bf16[p_base + 4 * k + 2] = f32ToBf16Bits(dU_f32[po + 2 * qd_u]);
-        out_dP_bf16[p_base + 4 * k + 3] = f32ToBf16Bits(dU_f32[po + 3 * qd_u]);
+        out_dP_bf16[p_base + dh_off + 4 * k] = f32ToBf16Bits(dU_f32[po]);
+        out_dP_bf16[p_base + dh_off + 4 * k + 1] = f32ToBf16Bits(dU_f32[po + qd_u]);
+        out_dP_bf16[p_base + dh_off + 4 * k + 2] = f32ToBf16Bits(dU_f32[po + 2 * qd_u]);
+        out_dP_bf16[p_base + dh_off + 4 * k + 3] = f32ToBf16Bits(dU_f32[po + 3 * qd_u]);
         const db = Quat{ .r = dB_f32[po], .x = dB_f32[po + qd_u], .y = dB_f32[po + 2 * qd_u], .z = dB_f32[po + 3 * qd_u] };
         const df = Quat{
             .r = U_f32[po] - saved_AH0_f32[po] - AAW_f32[po],
@@ -1222,27 +1267,29 @@ export fn q2d_chunk_prep_bwd(
         };
         acc = qAdd(acc, qMul(db, qConj(df)));
     }
-    var zp: u32 = D + 2 * M + lane;
-    while (zp < P_stride) : (zp += 32) out_dP_bf16[p_base + zp] = 0;
+    if (h == 0) {
+        var zp: u32 = D + 2 * hm + 4 * H + lane;
+        while (zp < P_stride) : (zp += 32) out_dP_bf16[p_base + zp] = 0;
+    }
 
     var dot_a_s: f32 = 0.0;
     var m_idx: u32 = lane;
-    while (m_idx < M) : (m_idx += 32) dot_a_s = fmaF32(dA_f32[m_base + m_idx], A_f32[m_base + m_idx], dot_a_s);
+    while (m_idx < M_h) : (m_idx += 32) dot_a_s = fmaF32(dA_f32[m_base + m_idx], A_f32[m_base + m_idx], dot_a_s);
     const dot_a = warpSumF32(dot_a_s);
-    const ars = a_rstd_f32[t];
+    const ars = a_rstd_f32[th];
     m_idx = lane;
-    while (m_idx < M) : (m_idx += 32) {
-        out_dP_bf16[p_base + D + m_idx] = f32ToBf16Bits(ars * fmaF32(-A_f32[m_base + m_idx], dot_a, dA_f32[m_base + m_idx]));
+    while (m_idx < M_h) : (m_idx += 32) {
+        out_dP_bf16[p_base + a_off + m_idx] = f32ToBf16Bits(ars * fmaF32(-A_f32[m_base + m_idx], dot_a, dA_f32[m_base + m_idx]));
     }
 
     var dot_q_s: f32 = 0.0;
     m_idx = lane;
-    while (m_idx < M) : (m_idx += 32) dot_q_s = fmaF32(dQ_f32[m_base + m_idx], Q_f32[m_base + m_idx], dot_q_s);
+    while (m_idx < M_h) : (m_idx += 32) dot_q_s = fmaF32(dQ_f32[m_base + m_idx], Q_f32[m_base + m_idx], dot_q_s);
     const dot_q = warpSumF32(dot_q_s);
-    const qrs = q_rstd_f32[t];
+    const qrs = q_rstd_f32[th];
     m_idx = lane;
-    while (m_idx < M) : (m_idx += 32) {
-        out_dP_bf16[p_base + D + M + m_idx] = f32ToBf16Bits(qrs * fmaF32(-Q_f32[m_base + m_idx], dot_q, dQ_f32[m_base + m_idx]));
+    while (m_idx < M_h) : (m_idx += 32) {
+        out_dP_bf16[p_base + q_off + m_idx] = f32ToBf16Bits(qrs * fmaF32(-Q_f32[m_base + m_idx], dot_q, dQ_f32[m_base + m_idx]));
     }
 
     const dbr = warpSumF32(acc.r);
@@ -1250,7 +1297,7 @@ export fn q2d_chunk_prep_bwd(
     const dby = warpSumF32(acc.y);
     const dbz = warpSumF32(acc.z);
     if (lane == 0) {
-        const t4 = @as(usize, t) * 4;
+        const t4 = @as(usize, th) * 4;
         const g = gw_f32[t4];
         const wx = gw_f32[t4 + 1];
         const wy = gw_f32[t4 + 2];
@@ -1264,14 +1311,15 @@ export fn q2d_chunk_prep_bwd(
         const dwx = fmaF32(-2.0 * qm.inv, dmu.x, 2.0 * wx * d_den);
         const dwy = fmaF32(-2.0 * qm.inv, dmu.y, 2.0 * wy * d_den);
         const dwz = fmaF32(-2.0 * qm.inv, dmu.z, 2.0 * wz * d_den);
-        out_dP_bf16[p_base + D + 2 * M] = f32ToBf16Bits(dg);
-        out_dP_bf16[p_base + D + 2 * M + 1] = f32ToBf16Bits(dwx);
-        out_dP_bf16[p_base + D + 2 * M + 2] = f32ToBf16Bits(dwy);
-        out_dP_bf16[p_base + D + 2 * M + 3] = f32ToBf16Bits(dwz);
-        out_dgw[t4] = dg;
-        out_dgw[t4 + 1] = dwx;
-        out_dgw[t4 + 2] = dwy;
-        out_dgw[t4 + 3] = dwz;
+        out_dP_bf16[p_base + gw_off] = f32ToBf16Bits(dg);
+        out_dP_bf16[p_base + gw_off + 1] = f32ToBf16Bits(dwx);
+        out_dP_bf16[p_base + gw_off + 2] = f32ToBf16Bits(dwy);
+        out_dP_bf16[p_base + gw_off + 3] = f32ToBf16Bits(dwz);
+        const dgw_base = @as(usize, t_tok) * @as(usize, 4 * H) + 4 * h_u;
+        out_dgw[dgw_base] = dg;
+        out_dgw[dgw_base + 1] = dwx;
+        out_dgw[dgw_base + 2] = dwy;
+        out_dgw[dgw_base + 3] = dwz;
     }
 }
 
@@ -1481,20 +1529,24 @@ export fn rtrl_q2d_beta_innov(
     bt_f32: [*]addrspace(.global) const f32,
     out_BZ_f32: [*]addrspace(.global) f32,
     B: u32,
+    H: u32,
     C: u32,
     ch_idx: u32,
     D: u32,
 ) callconv(.nvptx_kernel) void {
+    const B_h: u32 = B * H;
     const idx = ctaidX() * 256 + tidX();
-    if (idx >= B * 32 * D) return;
+    if (idx >= B_h * 32 * D) return;
     const bt_idx: u32 = idx / D;
     const j: u32 = idx - bt_idx * D;
-    const b: u32 = bt_idx >> 5;
+    const bh: u32 = bt_idx >> 5;
     const t_loc: u32 = bt_idx & 31;
+    const b: u32 = bh % B;
     const d_usz: usize = D;
-    const t_glob: usize = @as(usize, b) * @as(usize, C) + @as(usize, ch_idx) * 32 + @as(usize, t_loc);
+    const t_xn: usize = @as(usize, b) * @as(usize, C) + @as(usize, ch_idx) * 32 + @as(usize, t_loc);
+    const t_bt: usize = @as(usize, bh) * @as(usize, C) + @as(usize, ch_idx) * 32 + @as(usize, t_loc);
 
-    const xv = bf16BitsToF32(Xn_bf16[t_glob * d_usz + @as(usize, j)]);
+    const xv = bf16BitsToF32(Xn_bf16[t_xn * d_usz + @as(usize, j)]);
     const az_base: usize = @as(usize, bt_idx) * 4 * d_usz + @as(usize, j);
     const err = Quat{
         .r = xv - AZ_f32[az_base],
@@ -1502,7 +1554,7 @@ export fn rtrl_q2d_beta_innov(
         .y = -AZ_f32[az_base + 2 * d_usz],
         .z = -AZ_f32[az_base + 3 * d_usz],
     };
-    const t4: usize = t_glob * 4;
+    const t4: usize = t_bt * 4;
     const bt = Quat{ .r = bt_f32[t4], .x = bt_f32[t4 + 1], .y = bt_f32[t4 + 2], .z = bt_f32[t4 + 3] };
     const bz = qMul(bt, err);
     out_BZ_f32[az_base] = bz.r;

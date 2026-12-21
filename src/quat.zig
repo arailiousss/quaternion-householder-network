@@ -4,7 +4,7 @@
 //!   p = 1 + g^2,   z = g^2 + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu
 //!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + beta_t a_t u_t^T,   y_t = q_t^T H_t
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
-//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1)):         rank-1 contractive quaternion Householder slots (`||a||_2 = ||q||_2 = 1`).
+//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).
 
 pub const RMS_EPS: f32 = 1.0e-6;
 pub const L2_EPS: f32 = 1.0e-6;
@@ -73,7 +73,7 @@ pub inline fn step1d(h: Quat, u: Quat, gate: CayleyGate) Quat {
     return Quat.add(Quat.mul(gate.mu, h), Quat.mul(gate.beta, u));
 }
 
-/// Odd-layer `2D` rank-1 Householder recurrence: `H += a * beta * (u - a^T H)`, `y = q^T H`.
+/// Per-head `2D` rank-1 Householder recurrence: `H += a * beta * (u - a^T H)`, `y = q^T H`.
 pub fn step2d(
     H: []f32,
     u: []const f32,

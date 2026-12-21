@@ -8,20 +8,20 @@ For unconstrained gate inputs $(g, \mathbf{w}) \in \mathbb{R} \times \mathbb{R}^
 
 $$\mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \beta = 1 - \mu, \qquad |\mu|^2 = 1 - \frac{4g^2}{(1 + g^2)^2 + \|\mathbf{w}\|_2^2} \le 1$$
 
-$$H_t = \big(I_M - \beta_t a_t a_t^\top\big) H_{t-1} + \beta_t a_t u_t^\top, \qquad y_t = q_t^\top H_t$$
+$$H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big) H_{t-1}^{(h)} + \beta_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}, \qquad h \in \{0, 1, 2, 3\}$$
 
 - **`3:1` `1D` layers (`l mod 4 != 3`, $M = 1, a_t = q_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$; hierarchical non-Abelian state-transition & multi-scale synthesis).
-- **`2D` layers (`l mod 4 == 3`, $M = 32 \cdot 2^{k-1}$):** rank-1 contractive quaternion Householder slots ($\|a_t\|_2 = \|q_t\|_2 = 1$; content-addressed associative memory & $k$-hop retrieval across tiers).
-- **Temporal credit assignment:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{M\times D}$, $C = \infty$, zero PRNG) updated via `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
+- **`2D` layers (`l mod 4 == 3`, $H = 4, m_h = M/4, d_h = D/4$):** `4` parallel contractive quaternion Householder heads with conserved total slots $H m_h = M$ ($\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1$; rank-4 content-addressed associative memory & $k$-hop retrieval across tiers).
+- **Temporal credit assignment:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{(H \cdot m_h)\times D}$, $C = \infty$, zero PRNG) updated via `C = 32` Compact WY Tensor-Core tiles (with multi-chunk Blelloch tree scans reusing forward `A_tree` via `CUBLAS_OP_T`).
 - **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step Polar Express Remez minimax quintic schedule with `1.02` Frobenius safety pre-scale + `1:1` decoupled weight decay) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps).
 - **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
 
-| Tier | Shape `(D, L, M)` | `1D:2D` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
-| :--- | :--- | :---: | ---: | ---: | ---: | :--- |
-| `T1` | `256 × L4 × M32` | `3:1` | `336` | `807,936` | `35 KiB` | Yes |
-| `T2` | `512 × L8 × M64` | `6:2` | `656` | `6,049,792` | `268 KiB` | Yes |
-| `T3` | `1024 × L16 × M128` | `12:4` | `1,296` | `47,529,984` | `2.05 MiB` | Yes |
-| `T4` | `2048 × L32 × M256` | `24:8` | `2,576` | `378,314,752` | `16.19 MiB` | Inference / small `B` |
+| Tier | Shape `(D, L, M)` | `1D:2D` | `2D` Heads `(H × m_h × d_h)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
+| :--- | :--- | :---: | :---: | ---: | ---: | ---: | :--- |
+| `T1` | `256 × L4 × M32` | `3:1` | `4 × 8 × 64` | `336` | `807,936` | `11 KiB` | Yes |
+| `T2` | `512 × L8 × M64` | `6:2` | `4 × 16 × 128` | `656` | `6,049,792` | `76 KiB` | Yes |
+| `T3` | `1024 × L16 × M128` | `12:4` | `4 × 32 × 256` | `1,296` | `47,529,984` | `560 KiB` | Yes |
+| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `2,576` | `378,314,752` | `4.19 MiB` | Inference / small `B` |
 
 ## Build & Verify
 
@@ -56,7 +56,7 @@ qhn verify
 ## Zig Module Map
 
 - `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate, unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
-- `src/ckpt.zig` — 40-byte `RTRANCKP` v3 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`), `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
+- `src/ckpt.zig` — 40-byte `RTRANCKP` v4 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
 - `src/kernels.zig` — `37` pure-Zig `nvptx64-cuda` kernels (`7` common, `6` `1D` Cayley, `7` `2D` Compact WY, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).

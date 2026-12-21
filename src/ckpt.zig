@@ -1,10 +1,11 @@
-//! Zero-dependency `RTRANCKP` v3 checkpoint header, `3:1` (`1D-1D-1D-2D`) layout, and `std.Io` reader/writer.
+//! Zero-dependency `RTRANCKP` v4 checkpoint header, `3:1` (`1D-1D-1D-2D`, `H = 4` split-slot `2D`) layout, and `std.Io` reader/writer.
 //! Canonical extension is `.rckpt`; transparently falls back to legacy `.v6ckpt` on read.
 
 const std = @import("std");
 
 pub const MAGIC = "RTRANCKP";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
+pub const H_2D: usize = 4;
 pub const EXT = ".rckpt";
 pub const LEGACY_EXT = ".v6ckpt";
 
@@ -44,8 +45,10 @@ pub const Layout = struct {
 
     pub fn computeEx(D: usize, L: usize, M: usize, tight_2d: bool) Layout {
         const len_E = 256 * D;
-        const p_pad: usize = @max(2 * D, ((D + 2 * M + 8 + D - 1) / D) * D);
-        const p_tight: usize = D + ((2 * M + 4 + 15) / 16) * 16;
+        const m_h: usize = @max(@as(usize, 1), M / H_2D);
+        const rows_2d_act: usize = D + H_2D * (2 * m_h + 4);
+        const p_pad: usize = @max(2 * D, ((rows_2d_act + 4 + D - 1) / D) * D);
+        const p_tight: usize = D + ((H_2D * (2 * m_h + 4) + 15) / 16) * 16;
         const P = if (tight_2d) p_tight else p_pad;
         var sum_win: usize = 0;
         for (0..L) |l| {
@@ -108,11 +111,17 @@ pub const Layout = struct {
         };
         return c;
     }
+    pub inline fn mHead(self: Layout) usize {
+        return @max(@as(usize, 1), self.M / H_2D);
+    }
+    pub inline fn dHead(self: Layout) usize {
+        return self.D / H_2D;
+    }
     pub inline fn wInRows(self: Layout, l: usize) usize {
         return if (self.is1d(l)) 2 * self.D else self.P;
     }
     pub inline fn activeWInRows(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) 2 * self.D else self.D + 2 * self.M + 4;
+        return if (self.is1d(l)) 2 * self.D else self.D + H_2D * (2 * self.mHead() + 4);
     }
     pub inline fn offE(_: Layout) usize {
         return 0;
@@ -129,7 +138,7 @@ pub const Layout = struct {
         return self.n_decay + l * self.D;
     }
     pub inline fn layerStateFloats(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) self.D else self.M * self.D;
+        return if (self.is1d(l)) self.D else H_2D * self.mHead() * self.dHead();
     }
     pub inline fn offState(self: Layout, l: usize) usize {
         var off: usize = 0;

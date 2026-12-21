@@ -44,19 +44,23 @@ fn normRatio(a: []const f32, b: []const f32) f64 {
 
 fn activate2dRotors(m: *cpu.CpuModel) void {
     const D = m.lay.D;
-    const M = m.lay.M;
+    const H = ckpt.H_2D;
+    const hm = H * m.lay.mHead();
     const scale: f32 = 0.25 / @sqrt(@as(f32, @floatFromInt(D)));
     for (0..m.lay.L) |l| {
         if (m.lay.is1d(l)) continue;
         const bg = m.W[m.lay.offBG(l)..];
-        bg[1] = 0.35;
-        bg[2] = -0.25;
-        bg[3] = 0.20;
         const win = m.W[m.lay.offWIn(l)..];
-        for (0..3) |ri| {
-            const row = win[(D + 2 * M + 1 + ri) * D ..][0..D];
-            for (row, 0..) |*v, ci| {
-                v.* = if (((ri + ci) & 1) == 0) scale else -scale;
+        for (0..H) |h| {
+            const hf: f32 = @floatFromInt(h);
+            bg[4 * h + 1] = 0.35 - 0.05 * hf;
+            bg[4 * h + 2] = -0.25 + 0.04 * hf;
+            bg[4 * h + 3] = 0.20 + 0.03 * hf;
+            for (0..3) |ri| {
+                const row = win[(D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
+                for (row, 0..) |*v, ci| {
+                    v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
+                }
             }
         }
     }
