@@ -6,8 +6,11 @@
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
 //!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).
 
+const std = @import("std");
+
 pub const RMS_EPS: f32 = 1.0e-6;
 pub const L2_EPS: f32 = 1.0e-6;
+const SIMD_W: usize = std.simd.suggestVectorLength(f32) orelse 8;
 
 pub const Quat = struct {
     r: f32,
@@ -33,10 +36,10 @@ pub const Quat = struct {
 
     pub inline fn mul(a: Quat, b: Quat) Quat {
         return .{
-            .r = a.r * b.r - a.x * b.x - a.y * b.y - a.z * b.z,
-            .x = a.r * b.x + a.x * b.r + a.y * b.z - a.z * b.y,
-            .y = a.r * b.y - a.x * b.z + a.y * b.r + a.z * b.x,
-            .z = a.r * b.z + a.x * b.y - a.y * b.x + a.z * b.r,
+            .r = @mulAdd(f32, a.r, b.r, @mulAdd(f32, -a.x, b.x, @mulAdd(f32, -a.y, b.y, -(a.z * b.z)))),
+            .x = @mulAdd(f32, a.r, b.x, @mulAdd(f32, a.x, b.r, @mulAdd(f32, a.y, b.z, -(a.z * b.y)))),
+            .y = @mulAdd(f32, a.r, b.y, @mulAdd(f32, -a.x, b.z, @mulAdd(f32, a.y, b.r, a.z * b.x))),
+            .z = @mulAdd(f32, a.r, b.z, @mulAdd(f32, a.x, b.y, @mulAdd(f32, -a.y, b.x, a.z * b.r))),
         };
     }
 
@@ -121,12 +124,12 @@ pub fn step2d(
 pub inline fn dotSimd(a: []const f32, b: []const f32) f32 {
     var acc: f32 = 0.0;
     var i: usize = 0;
-    if (a.len >= 8) {
-        var v_acc: @Vector(8, f32) = @splat(0.0);
-        while (i + 8 <= a.len) : (i += 8) {
-            const va: @Vector(8, f32) = a[i..][0..8].*;
-            const vb: @Vector(8, f32) = b[i..][0..8].*;
-            v_acc = @mulAdd(@Vector(8, f32), va, vb, v_acc);
+    if (a.len >= SIMD_W) {
+        var v_acc: @Vector(SIMD_W, f32) = @splat(0.0);
+        while (i + SIMD_W <= a.len) : (i += SIMD_W) {
+            const va: @Vector(SIMD_W, f32) = a[i..][0..SIMD_W].*;
+            const vb: @Vector(SIMD_W, f32) = b[i..][0..SIMD_W].*;
+            v_acc = @mulAdd(@Vector(SIMD_W, f32), va, vb, v_acc);
         }
         acc = @reduce(.Add, v_acc);
     }
