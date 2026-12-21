@@ -25,7 +25,6 @@ pub const MuonConfig = struct {
     beta1: f32 = 0.9,
     beta2: f32 = 0.999,
     eps: f32 = 1.0e-8,
-    max_grad_norm: f32 = 0.0,
 };
 
 pub const StepTelemetry = struct {
@@ -504,9 +503,8 @@ const GpuMuonOptimizer = struct {
             var pnb = n_blk;
             var plt = t_u32;
             var pinv = inv_toks;
-            var pmgn = cfg.max_grad_norm;
-            var args = [_]*anyopaque{ @ptrCast(&psq), @ptrCast(&pls), @ptrCast(&psn), @ptrCast(&pnb), @ptrCast(&plt), @ptrCast(&pinv), @ptrCast(&pmgn) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.finalize_grad_clip, 1, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "gclip");
+            var args = [_]*anyopaque{ @ptrCast(&psq), @ptrCast(&pls), @ptrCast(&psn), @ptrCast(&pnb), @ptrCast(&plt), @ptrCast(&pinv) };
+            cu.checkCu(cu.cuLaunchKernel(eng.k.finalize_step_telemetry, 1, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "telem");
         }
         self.enqueueMuonUpdate(eng, model, cfg);
     }
@@ -531,7 +529,7 @@ const GpuMuonOptimizer = struct {
         model.opt_step += 1;
         const can_graph = (model.opt_step >= 2) and (C >= gpu.C_CHUNK) and ((C % gpu.C_CHUNK) == 0);
         if (can_graph) {
-            const cfg_match = (self.graph_cfg.lr == cfg.lr and self.graph_cfg.wd == cfg.wd and self.graph_cfg.beta1 == cfg.beta1 and self.graph_cfg.beta2 == cfg.beta2 and self.graph_cfg.eps == cfg.eps and self.graph_cfg.max_grad_norm == cfg.max_grad_norm);
+            const cfg_match = (self.graph_cfg.lr == cfg.lr and self.graph_cfg.wd == cfg.wd and self.graph_cfg.beta1 == cfg.beta1 and self.graph_cfg.beta2 == cfg.beta2 and self.graph_cfg.eps == cfg.eps);
             if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_state != d_batch_state or !cfg_match) {
                 cu.checkCu(cu.cuCtxSetCurrent(eng.ctx), "graph_ctx");
                 if (self.graph_exec != null) {

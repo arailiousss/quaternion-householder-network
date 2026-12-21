@@ -45,7 +45,7 @@ pub const KernelSuite = struct {
     rtrl_q2d_beta_innov: cu.CUfunction = null,
 
     grad_norm_partial_sq: cu.CUfunction = null,
-    finalize_grad_clip: cu.CUfunction = null,
+    finalize_step_telemetry: cu.CUfunction = null,
     resolvent_adam_row_stats: cu.CUfunction = null,
     resolvent_adam_col_stats: cu.CUfunction = null,
     resolvent_adam_col_mean: cu.CUfunction = null,
@@ -86,7 +86,7 @@ pub const KernelSuite = struct {
         cu.checkCu(cu.cuModuleGetFunction(&k.rtrl_q2d_pack_dH0, cmod, "rtrl_q2d_pack_dH0"), "rtrl_q2d_pack_dH0");
         cu.checkCu(cu.cuModuleGetFunction(&k.rtrl_q2d_beta_innov, cmod, "rtrl_q2d_beta_innov"), "rtrl_q2d_beta_innov");
         cu.checkCu(cu.cuModuleGetFunction(&k.grad_norm_partial_sq, cmod, "grad_norm_partial_sq"), "grad_norm_partial_sq");
-        cu.checkCu(cu.cuModuleGetFunction(&k.finalize_grad_clip, cmod, "finalize_grad_clip"), "finalize_grad_clip");
+        cu.checkCu(cu.cuModuleGetFunction(&k.finalize_step_telemetry, cmod, "finalize_step_telemetry"), "finalize_step_telemetry");
         cu.checkCu(cu.cuModuleGetFunction(&k.resolvent_adam_row_stats, cmod, "resolvent_adam_row_stats"), "resolvent_adam_row_stats");
         cu.checkCu(cu.cuModuleGetFunction(&k.resolvent_adam_col_stats, cmod, "resolvent_adam_col_stats"), "resolvent_adam_col_stats");
         cu.checkCu(cu.cuModuleGetFunction(&k.resolvent_adam_col_mean, cmod, "resolvent_adam_col_mean"), "resolvent_adam_col_mean");

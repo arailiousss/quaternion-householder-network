@@ -1567,14 +1567,13 @@ export fn grad_norm_partial_sq(
     }
 }
 
-export fn finalize_grad_clip(
+export fn finalize_step_telemetry(
     partial_sq_f32: [*]addrspace(.global) const f32,
     loss_nats_f32: ?[*]addrspace(.global) const f32,
     inout_scale_norm_bpb_f32: [*]addrspace(.global) f32,
     n_blocks: u32,
     loss_T: u32,
     inv_tokens: f32,
-    max_grad_norm: f32,
 ) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
@@ -1599,15 +1598,8 @@ export fn finalize_grad_clip(
         const tot_sq = warpSumF32(if (lane < 8) ldSharedF32(sm_ptr, lane) else 0.0);
         const tot_loss = warpSumF32(if (lane < 8) ldSharedF32(sm_ptr, 8 + lane) else 0.0);
         if (lane == 0) {
-            const gnorm = sqrtExactF32(tot_sq);
-            var clip_coef: f32 = 1.0;
-            if (max_grad_norm < 0.0) {
-                clip_coef = rsqrtExactF32(tot_sq + 1.0e-12);
-            } else if (max_grad_norm > 0.0 and gnorm > max_grad_norm) {
-                clip_coef = max_grad_norm * rsqrtExactF32(tot_sq + 1.0e-12);
-            }
-            inout_scale_norm_bpb_f32[0] = inv_tokens * clip_coef;
-            inout_scale_norm_bpb_f32[1] = gnorm;
+            inout_scale_norm_bpb_f32[0] = inv_tokens;
+            inout_scale_norm_bpb_f32[1] = sqrtExactF32(tot_sq);
             if (loss_T > 0) {
                 const step_bpb = (tot_loss * inv_tokens) * LOG2_E;
                 const prev_ema = inout_scale_norm_bpb_f32[3];
