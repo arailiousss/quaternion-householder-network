@@ -18,10 +18,10 @@ $$H_t = \big(I_M - \beta_t a_t a_t^\top\big) H_{t-1} + \beta_t a_t u_t^\top, \qq
 
 | Tier | Shape `(D, L, M)` | `1D:2D` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
 | :--- | :--- | :---: | ---: | ---: | ---: | :--- |
-| `T1` | `256 × L4 × M32` | `3:1` | `336` | `807,936` | `128 KiB` | Yes |
-| `T2` | `512 × L8 × M64` | `6:2` | `656` | `6,049,792` | `1 MiB` | Yes |
-| `T3` | `1024 × L16 × M128` | `12:4` | `1,296` | `47,529,984` | `8 MiB` | Yes |
-| `T4` | `2048 × L32 × M256` | `24:8` | `2,576` | `378,314,752` | `64 MiB` | Inference / small `B` |
+| `T1` | `256 × L4 × M32` | `3:1` | `336` | `807,936` | `35 KiB` | Yes |
+| `T2` | `512 × L8 × M64` | `6:2` | `656` | `6,049,792` | `268 KiB` | Yes |
+| `T3` | `1024 × L16 × M128` | `12:4` | `1,296` | `47,529,984` | `2.05 MiB` | Yes |
+| `T4` | `2048 × L32 × M256` | `24:8` | `2,576` | `378,314,752` | `16.19 MiB` | Inference / small `B` |
 
 ## Build & Verify
 
@@ -59,7 +59,7 @@ qhn verify
 - `src/ckpt.zig` — 40-byte `RTRANCKP` v3 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`), `tierDims`, `.rckpt`/`.v6ckpt` `std.Io` reader & writer.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`VramArena`, L2 persistence, `gemmRowMajor`, strided batched GEMMs).
-- `src/kernels.zig` — `38` pure-Zig `nvptx64-cuda` kernels (`7` common, `7` `1D` Cayley, `7` `2D` Compact WY, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
+- `src/kernels.zig` — `37` pure-Zig `nvptx64-cuda` kernels (`7` common, `6` `1D` Cayley, `7` `2D` Compact WY, `6` Exact Quaternion `RTRL`, `11` `Muon NS-5` / `Resolvent Adam`).
 - `src/gpu.zig` — `GpuEngine`, `blellochScan2d`, `GpuModel` (`C = 32` Compact WY + Exact Quaternion `RTRL`).
 - `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer`.
 - `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).

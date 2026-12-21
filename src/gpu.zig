@@ -21,7 +21,6 @@ pub const KernelSuite = struct {
     reduce_rows_add_f32: cu.CUfunction = null,
     softmax_ce_fwd_bwd: cu.CUfunction = null,
 
-    q1d_pack_unpack_row0: cu.CUfunction = null,
     quat_1d_fwd_pass1: cu.CUfunction = null,
     quat_1d_fwd_interchunk: cu.CUfunction = null,
     quat_1d_fwd_emit: cu.CUfunction = null,
@@ -65,7 +64,6 @@ pub const KernelSuite = struct {
         cu.checkCu(cu.cuModuleGetFunction(&k.rms_norm_bwd_add_f32, cmod, "rms_norm_bwd_add_f32"), "rms_norm_bwd_add_f32");
         cu.checkCu(cu.cuModuleGetFunction(&k.reduce_rows_add_f32, cmod, "reduce_rows_add_f32"), "reduce_rows_add_f32");
         cu.checkCu(cu.cuModuleGetFunction(&k.softmax_ce_fwd_bwd, cmod, "softmax_ce_fwd_bwd"), "softmax_ce_fwd_bwd");
-        cu.checkCu(cu.cuModuleGetFunction(&k.q1d_pack_unpack_row0, cmod, "q1d_pack_unpack_row0"), "q1d_pack_unpack_row0");
         cu.checkCu(cu.cuModuleGetFunction(&k.quat_1d_fwd_pass1, cmod, "quat_1d_fwd_pass1"), "quat_1d_fwd_pass1");
         cu.checkCu(cu.cuModuleGetFunction(&k.quat_1d_fwd_interchunk, cmod, "quat_1d_fwd_interchunk"), "quat_1d_fwd_interchunk");
         cu.checkCu(cu.cuModuleGetFunction(&k.quat_1d_fwd_emit, cmod, "quat_1d_fwd_emit"), "quat_1d_fwd_emit");
@@ -419,7 +417,9 @@ pub const GpuModel = struct {
         const ln: usize = lane;
         const md = self.lay.M * self.lay.D;
         for (0..self.lay.L) |l| {
-            cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (l * b_u + ln) * md * @sizeOf(f32), 0, md, eng.stream), "rst st lane");
+            const lsf = self.lay.layerStateFloats(l);
+            const off = (self.lay.offState(l) * b_u + ln * lsf) * @sizeOf(f32);
+            cu.checkCu(cu.cuMemsetD32Async(d_batch_state + off, 0, lsf, eng.stream), "rst st lane");
         }
         if (self.use_rtrl and B == self.rtrl_b_cap) {
             const n1d: usize = (self.lay.L + 1) / 2;
@@ -547,7 +547,6 @@ pub const GpuModel = struct {
         const d_UG_1d = eng.work_arena.alloc(n1d * t_u * 2 * d_u * @sizeOf(f32));
         const d_H1d_f32 = eng.work_arena.alloc(n1d * td_f32);
         const d_h1d_init = eng.work_arena.alloc(n1d * bd_bytes);
-        const d_h1d_cur = eng.work_arena.alloc(bd_bytes);
         const c1d_buf_bytes = b_u * @as(usize, c1d_ntc) * d_u * @sizeOf(f32);
         const d_cA = if (c1d_ntc > 1) eng.work_arena.alloc(c1d_buf_bytes) else 0;
         const d_cB = if (c1d_ntc > 1) eng.work_arena.alloc(c1d_buf_bytes) else 0;
@@ -596,7 +595,7 @@ pub const GpuModel = struct {
             const d_Xn_next = d_Xn + (l + 1) * td_bf16;
             const d_rstd_next = d_rstd + (l + 1) * t_f32;
             const d_Yb_l = d_Y_bf16 + l * td_bf16;
-            const d_st_l = d_batch_state + l * b_u * md_bytes;
+            const d_st_l = d_batch_state + self.lay.offState(l) * b_u * @sizeOf(f32);
 
             if (self.lay.is1d(l)) {
                 const idx1: usize = if (do_backward) self.lay.idx1d(l) else 0;
@@ -605,16 +604,8 @@ pub const GpuModel = struct {
                 const d_hi_l = d_h1d_init + idx1 * bd_bytes;
                 const d_bg_l = self.ptrWF32(self.lay.offBG(l));
 
-                {
-                    var pst = d_st_l;
-                    var pcur = d_h1d_cur;
-                    var phi: cu.CUdeviceptr = if (do_backward) d_hi_l else 0;
-                    var pB = B;
-                    var pD = D;
-                    var pM = M;
-                    var pmode: u32 = 0;
-                    var args = [_]*anyopaque{ @ptrCast(&pst), @ptrCast(&pcur), @ptrCast(&phi), @ptrCast(&pB), @ptrCast(&pD), @ptrCast(&pM), @ptrCast(&pmode) };
-                    cu.checkCu(cu.cuLaunchKernel(eng.k.q1d_pack_unpack_row0, (B * D + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "q1d_pk0");
+                if (do_backward) {
+                    cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_hi_l, d_st_l, bd_bytes, eng.stream), "q1d_sv_hi");
                 }
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 2 * D, D, 1.0, d_Xn_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_UG_l, cu.CUDA_R_32F);
                 const q1d_blks: u32 = (qd + 63) / 64;
@@ -633,7 +624,7 @@ pub const GpuModel = struct {
                     {
                         var pca = d_cA;
                         var pcb = d_cB;
-                        var phs = d_h1d_cur;
+                        var phs = d_st_l;
                         var pcin = d_cIn;
                         var pd = D;
                         var pntc = c1d_ntc;
@@ -645,7 +636,7 @@ pub const GpuModel = struct {
                     var pug = d_UG_l;
                     var pbg = d_bg_l;
                     var pcin = d_cIn;
-                    var phs = d_h1d_cur;
+                    var phs = d_st_l;
                     var phf = d_H1_l;
                     var phb = d_Yb_l;
                     var pc = C;
@@ -653,17 +644,6 @@ pub const GpuModel = struct {
                     var pntc = c1d_ntc;
                     var args = [_]*anyopaque{ @ptrCast(&pug), @ptrCast(&pbg), @ptrCast(&pcin), @ptrCast(&phs), @ptrCast(&phf), @ptrCast(&phb), @ptrCast(&pc), @ptrCast(&pd), @ptrCast(&pntc) };
                     cu.checkCu(cu.cuLaunchKernel(eng.k.quat_1d_fwd_emit, q1d_blks, B, c1d_ntc, 64, 1, 1, 0, eng.stream, &args, null), "q1d_fem");
-                }
-                {
-                    var pst = d_st_l;
-                    var pcur = d_h1d_cur;
-                    var phi: cu.CUdeviceptr = 0;
-                    var pB = B;
-                    var pD = D;
-                    var pM = M;
-                    var pmode: u32 = 1;
-                    var args = [_]*anyopaque{ @ptrCast(&pst), @ptrCast(&pcur), @ptrCast(&phi), @ptrCast(&pB), @ptrCast(&pD), @ptrCast(&pM), @ptrCast(&pmode) };
-                    cu.checkCu(cu.cuLaunchKernel(eng.k.q1d_pack_unpack_row0, (B * D + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "q1d_upk0");
                 }
             } else {
                 const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;

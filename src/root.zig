@@ -188,6 +188,9 @@ test "Theorem 7: dyadic parameter counts & 40-byte RTRANCKP header" {
     try std.testing.expectEqual(@as(usize, 807_936), ckpt.Layout.compute(t1.D, t1.L, t1.M).n_total);
     try std.testing.expectEqual(@as(usize, 6_049_792), ckpt.Layout.compute(t2.D, t2.L, t2.M).n_total);
     try std.testing.expectEqual(@as(usize, 47_529_984), ckpt.Layout.compute(t3.D, t3.L, t3.M).n_total);
+    try std.testing.expectEqual(@as(usize, 35_840), ckpt.Layout.compute(t1.D, t1.L, t1.M).stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 274_432), ckpt.Layout.compute(t2.D, t2.L, t2.M).stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 2_146_304), ckpt.Layout.compute(t3.D, t3.L, t3.M).stateFloats() * 4);
 }
 
 test "Zero-clamp Lyapunov boundedness: 64 KiB random stream with b_g = 0" {
@@ -276,7 +279,7 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         '+', 'y', '=', '1', ';', '\n',
     };
 
-    const st = try gpa.alloc(f32, model.lay.L * B * model.lay.M * model.lay.D);
+    const st = try gpa.alloc(f32, model.lay.stateFloats() * B);
     defer gpa.free(st);
     const grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(grad);

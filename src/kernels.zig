@@ -460,31 +460,8 @@ export fn softmax_ce_fwd_bwd(
 }
 
 // =============================================================================
-// 2. 1D Quaternion Cayley Kernels (7) — `SU(2)` at `g = 0`
+// 2. 1D Quaternion Cayley Kernels (6) — `SU(2)` at `g = 0`
 // =============================================================================
-
-export fn q1d_pack_unpack_row0(
-    st_f32: [*]addrspace(.global) f32,
-    cur_f32: [*]addrspace(.global) f32,
-    hi_f32: ?[*]addrspace(.global) f32,
-    B: u32,
-    D: u32,
-    M: u32,
-    mode: u32,
-) callconv(.nvptx_kernel) void {
-    const idx = ctaidX() * 256 + tidX();
-    if (idx >= B * D) return;
-    const b = idx / D;
-    const d = idx - b * D;
-    const st_off = (@as(usize, b) * @as(usize, M) * @as(usize, D)) + @as(usize, d);
-    if (mode == 0) {
-        const v = st_f32[st_off];
-        cur_f32[idx] = v;
-        if (hi_f32) |hi| hi[idx] = v;
-    } else {
-        st_f32[st_off] = cur_f32[idx];
-    }
-}
 
 export fn quat_1d_fwd_pass1(
     UG_f32: [*]addrspace(.global) const f32,

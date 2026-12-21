@@ -128,8 +128,16 @@ pub const Layout = struct {
     pub inline fn offBG(self: Layout, l: usize) usize {
         return self.n_decay + l * self.D;
     }
+    pub inline fn layerStateFloats(self: Layout, l: usize) usize {
+        return if (self.is1d(l)) self.D else self.M * self.D;
+    }
+    pub inline fn offState(self: Layout, l: usize) usize {
+        var off: usize = 0;
+        for (0..l) |i| off += self.layerStateFloats(i);
+        return off;
+    }
     pub inline fn stateFloats(self: Layout) usize {
-        return self.L * self.M * self.D;
+        return self.offState(self.L);
     }
 };
 
