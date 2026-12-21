@@ -11,7 +11,7 @@ fn printUsage() void {
         \\  expand <lo_a> <lo_b> <hi_a> <hi_b> <out.rckpt>
         \\  eval   <ckpt.rckpt> <data_file> [--cpu]
         \\  gen    <ckpt.rckpt> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
-        \\  train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--lr <f32>] [--wd <f32>]
+        \\  train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--accum <K>] [--lr <f32>] [--wd <f32>]
         \\  verify
         \\
     , .{});
@@ -156,6 +156,7 @@ pub fn main(init: std.process.Init) !void {
         var out_path: []const u8 = ckpt_path;
         var steps: usize = 100;
         var B: u32 = 16;
+        var K: u32 = 1;
         var lr: f32 = qhn.optim.CANONICAL_LR;
         var wd: f32 = qhn.optim.CANONICAL_WD;
         while (args_it.next()) |flag| {
@@ -165,6 +166,9 @@ pub fn main(init: std.process.Init) !void {
                 steps = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
             } else if (std.mem.eql(u8, flag, "--batch")) {
                 B = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+            } else if (std.mem.eql(u8, flag, "--accum")) {
+                K = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                if (K == 0) return error.InvalidAccum;
             } else if (std.mem.eql(u8, flag, "--lr")) {
                 lr = try std.fmt.parseFloat(f32, args_it.next() orelse return error.MissingArgument);
             } else if (std.mem.eql(u8, flag, "--wd")) {
@@ -172,13 +176,15 @@ pub fn main(init: std.process.Init) !void {
             } else return error.UnknownFlag;
         }
         const C: u32 = qhn.gpu.C_CHUNK;
+        const KC: usize = @as(usize, K) * @as(usize, C);
         const data = try readFileAll(gpa, io, data_path);
         defer gpa.free(data);
-        if (data.len < C + 1) return error.CorpusTooSmall;
+        if (data.len < KC + 1) return error.CorpusTooSmall;
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
         defer m.deinit(gpa);
 
-        const T: usize = @as(usize, B) * @as(usize, C);
+        const tile_T: usize = @as(usize, B) * @as(usize, C);
+        const T: usize = tile_T * @as(usize, K);
         var eng = qhn.gpu.GpuEngine.init(
             qhn.gpu.estimatePermBytes(m.lay, B, 2),
             qhn.gpu.estimateWorkBytes(m.lay, B, C, true),
@@ -197,26 +203,30 @@ pub fn main(init: std.process.Init) !void {
         defer gpa.free(tgt);
         const lane_pos = try gpa.alloc(usize, B);
         defer gpa.free(lane_pos);
-        const stride = (data.len - C - 1) / B;
+        const stride = (data.len - KC - 1) / B;
         for (0..B) |bi| lane_pos[bi] = bi * stride;
 
         const cfg = qhn.optim.MuonConfig{ .lr = lr, .wd = wd };
         const log_every: usize = @max(@as(usize, 1), steps / 10);
         for (0..steps) |si| {
             for (0..B) |bi| {
-                if (lane_pos[bi] + C + 1 > data.len) {
+                if (lane_pos[bi] + KC + 1 > data.len) {
                     lane_pos[bi] = 0;
                     mod.resetLane(&eng, d_bst, B, @intCast(bi));
                 }
-                const off = lane_pos[bi];
-                for (0..C) |ci| {
-                    seq[bi * C + ci] = data[off + ci];
-                    tgt[bi * C + ci] = data[off + ci + 1];
+                const base = lane_pos[bi];
+                for (0..K) |ki| {
+                    const off = base + ki * C;
+                    const dst = ki * tile_T + bi * C;
+                    for (0..C) |ci| {
+                        seq[dst + ci] = data[off + ci];
+                        tgt[dst + ci] = data[off + ci + 1];
+                    }
                 }
-                lane_pos[bi] += C;
+                lane_pos[bi] += KC;
             }
             const want_log = (si == 0) or ((si + 1) % log_every == 0) or (si + 1 == steps);
-            const tel = opt.stepBatch(&eng, &mod, seq, tgt, d_bst, B, C, cfg, want_log);
+            const tel = opt.stepBatchTiles(&eng, &mod, seq, tgt, d_bst, B, C, K, cfg, want_log);
             if (want_log) {
                 std.debug.print("step {d}/{d} | bpb={d:.4} ema={d:.4} gnorm={d:.4}\n", .{ si + 1, steps, tel.step_bpb, tel.ema_bpb, tel.grad_norm });
             }

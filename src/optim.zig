@@ -120,6 +120,7 @@ const GpuMuonOptimizer = struct {
     graph_exec: cu.CUgraphExec = null,
     graph_B: u32 = 0,
     graph_C: u32 = 0,
+    graph_K: u32 = 0,
     graph_state: cu.CUdeviceptr = 0,
     graph_cfg: MuonConfig = .{},
 
@@ -482,15 +483,29 @@ const GpuMuonOptimizer = struct {
         d_loss: cu.CUdeviceptr,
         B: u32,
         C: u32,
+        K: u32,
         cfg: MuonConfig,
     ) void {
-        const t_u32: u32 = B * C;
+        const tile_toks: usize = @as(usize, B) * @as(usize, C);
+        const t_u32: u32 = B * C * K;
         const inv_toks: f32 = 1.0 / @as(f32, @floatFromInt(t_u32));
         const n_tot: u32 = @intCast(self.lay.n_total);
         const n_blk: u32 = @min(@as(u32, 256), (n_tot + 255) / 256);
 
         model.zeroGrad(eng);
-        model.enqueueForwardBackwardDevice(eng, d_seq, d_tgt, d_batch_state, B, C, true, d_loss);
+        for (0..K) |ki| {
+            const off = ki * tile_toks;
+            model.enqueueForwardBackwardDevice(
+                eng,
+                d_seq + off * @sizeOf(i16),
+                d_tgt + off * @sizeOf(i32),
+                d_batch_state,
+                B,
+                C,
+                true,
+                d_loss + off * @sizeOf(f32),
+            );
+        }
         {
             var pg = model.d_grad_f32;
             var psq = self.d_partial_sq;
@@ -524,7 +539,26 @@ const GpuMuonOptimizer = struct {
         cfg: MuonConfig,
         sync_telemetry: bool,
     ) StepTelemetry {
-        const t_u: usize = @as(usize, B) * @as(usize, C);
+        return self.stepBatchTiles(eng, model, seq, tgt, d_batch_state, B, C, 1, cfg, sync_telemetry);
+    }
+
+    /// Runs `K` consecutive streaming `C`-byte RTRL tiles (packed `[K, B, C]`) accumulating exact gradients
+    /// into `d_grad_f32` before applying a single full-rank Resolvent Muon update (all captured in 1 CUDA Graph).
+    pub fn stepBatchTiles(
+        self: *GpuMuonOptimizer,
+        eng: *gpu.GpuEngine,
+        model: *gpu.GpuModel,
+        seq: []const i16,
+        tgt: []const i32,
+        d_batch_state: cu.CUdeviceptr,
+        B: u32,
+        C: u32,
+        K: u32,
+        cfg: MuonConfig,
+        sync_telemetry: bool,
+    ) StepTelemetry {
+        std.debug.assert(K >= 1);
+        const t_u: usize = @as(usize, B) * @as(usize, C) * @as(usize, K);
         std.debug.assert(seq.len == t_u and tgt.len == t_u and t_u <= self.step_tok_cap);
         cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_seq, seq.ptr, t_u * @sizeOf(i16), eng.stream), "up step seq");
         cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_tgt, tgt.ptr, t_u * @sizeOf(i32), eng.stream), "up step tgt");
@@ -533,26 +567,27 @@ const GpuMuonOptimizer = struct {
         const can_graph = (model.opt_step >= 2) and (C >= gpu.C_CHUNK) and ((C % gpu.C_CHUNK) == 0);
         if (can_graph) {
             const cfg_match = (self.graph_cfg.lr == cfg.lr and self.graph_cfg.wd == cfg.wd and self.graph_cfg.beta1 == cfg.beta1 and self.graph_cfg.beta2 == cfg.beta2 and self.graph_cfg.eps == cfg.eps);
-            if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_state != d_batch_state or !cfg_match) {
+            if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_K != K or self.graph_state != d_batch_state or !cfg_match) {
                 cu.checkCu(cu.cuCtxSetCurrent(eng.ctx), "graph_ctx");
                 if (self.graph_exec != null) {
                     _ = cu.cuGraphExecDestroy(self.graph_exec);
                     self.graph_exec = null;
                 }
                 cu.checkCu(cu.cuStreamBeginCapture_v2(eng.stream, cu.CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "graph_beg");
-                self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, cfg);
+                self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, K, cfg);
                 var g: cu.CUgraph = null;
                 cu.checkCu(cu.cuStreamEndCapture(eng.stream, &g), "graph_end");
                 cu.checkCu(cu.cuGraphInstantiateWithFlags(&self.graph_exec, g, 0), "graph_inst");
                 _ = cu.cuGraphDestroy(g);
                 self.graph_B = B;
                 self.graph_C = C;
+                self.graph_K = K;
                 self.graph_state = d_batch_state;
                 self.graph_cfg = cfg;
             }
             cu.checkCu(cu.cuGraphLaunch(self.graph_exec, eng.stream), "graph_launch");
         } else {
-            self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, cfg);
+            self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, K, cfg);
         }
 
         if (sync_telemetry) {
