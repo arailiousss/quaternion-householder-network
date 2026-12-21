@@ -1738,7 +1738,7 @@ export fn muon_nesterov_sq(
         grad_f32[sidx] = 0.0;
         const m_new = fmaF32(beta1, m_f32[sidx], (1.0 - beta1) * g);
         m_f32[sidx] = m_new;
-        const b = fmaF32(beta1, m_new, g);
+        const b = fmaF32(beta1, m_new, (1.0 - beta1) * g);
         out_X_f32[didx] = b;
         acc = fmaF32(b, b, acc);
     }
