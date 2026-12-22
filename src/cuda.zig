@@ -30,9 +30,11 @@ pub const CU_ACCESS_PROPERTY_STREAMING: c_int = 1;
 pub const CU_ACCESS_PROPERTY_PERSISTING: c_int = 2;
 
 pub const CUDA_R_32F: c_int = 0;
+pub const CUDA_R_16F: c_int = 2;
 pub const CUDA_R_16BF: c_int = 14;
 pub const CUBLAS_OP_N: c_int = 0;
 pub const CUBLAS_OP_T: c_int = 1;
+pub const CUBLAS_COMPUTE_16F: c_int = 64;
 pub const CUBLAS_COMPUTE_32F: c_int = 68;
 pub const CUBLAS_COMPUTE_32F_FAST_16BF: c_int = 75;
 pub const CUBLAS_COMPUTE_32F_FAST_TF32: c_int = 77;
@@ -344,6 +346,56 @@ pub inline fn gemmStridedBatchedRowMajor(
         CUBLAS_GEMM_DEFAULT_TENSOR_OP,
     );
     checkCu(rc, "cublasGemmStridedBatchedEx");
+}
+
+pub inline fn gemmStridedBatchedRowMajorFP16(
+    blas: cublasHandle_t,
+    opA_row: c_int,
+    opB_row: c_int,
+    m: u32,
+    n: u32,
+    k: u32,
+    alpha: f32,
+    d_A: CUdeviceptr,
+    strideA: usize,
+    d_B: CUdeviceptr,
+    strideB: usize,
+    beta: f32,
+    d_C: CUdeviceptr,
+    strideC: usize,
+    batch_count: u32,
+) void {
+    var al: f16 = @floatCast(alpha);
+    var be: f16 = @floatCast(beta);
+    const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
+    const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
+    const ldc: c_int = @intCast(n);
+    const rc = cublasGemmStridedBatchedEx(
+        blas,
+        opB_row,
+        opA_row,
+        @intCast(n),
+        @intCast(m),
+        @intCast(k),
+        @ptrCast(&al),
+        d_B,
+        CUDA_R_16F,
+        ldb,
+        @intCast(strideB),
+        d_A,
+        CUDA_R_16F,
+        lda,
+        @intCast(strideA),
+        @ptrCast(&be),
+        d_C,
+        CUDA_R_16F,
+        ldc,
+        @intCast(strideC),
+        @intCast(batch_count),
+        CUBLAS_COMPUTE_16F,
+        CUBLAS_GEMM_DEFAULT_TENSOR_OP,
+    );
+    checkCu(rc, "cublasGemmStridedBatchedEx(FP16)");
 }
 
 pub inline fn gemmStridedBatchedRowMajorTF32(

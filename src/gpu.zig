@@ -41,10 +41,8 @@ pub const KernelSuite = struct {
     q2d_dalpha_scale_dAQ: cu.CUfunction = null,
     q2d_chunk_prep_bwd: cu.CUfunction = null,
 
-    bf16_to_f32: cu.CUfunction = null,
-    rtrl_q1d_grad_add: cu.CUfunction = null,
+    rtrl_q1d_grad_and_mul_P: cu.CUfunction = null,
     rtrl_q1d_prep_tile: cu.CUfunction = null,
-    rtrl_q1d_mul_P: cu.CUfunction = null,
     rtrl_q2d_pack_dH0: cu.CUfunction = null,
     rtrl_q2d_scale_G: cu.CUfunction = null,
     rtrl_q2d_beta_innov: cu.CUfunction = null,
@@ -55,9 +53,7 @@ pub const KernelSuite = struct {
     resolvent_adam_col_stats: cu.CUfunction = null,
     resolvent_adam_col_mean: cu.CUfunction = null,
     muon_nesterov_sq: cu.CUfunction = null,
-    muon_norm_to_bf16: cu.CUfunction = null,
-    muon_ns_combine: cu.CUfunction = null,
-    muon_ns_step_bf16: cu.CUfunction = null,
+    muon_norm_to_f16: cu.CUfunction = null,
     muon_apply_update: cu.CUfunction = null,
     muon_radam_emb_bias: cu.CUfunction = null,
 
@@ -79,7 +75,7 @@ pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const n2d: usize = lay.n2d();
     const h_u: usize = ckpt.H_2D;
     const mh_u: usize = lay.mHead();
-    const rtrl_bytes = (n1d * lay.D + n2d * h_u * 4 * mh_u) * b_u * lay.D * @sizeOf(f32) + 512;
+    const rtrl_bytes = n1d * b_u * lay.D * lay.D * @sizeOf(u16) + n2d * h_u * 4 * mh_u * b_u * lay.D * @sizeOf(f32) + 512;
     return param_bytes + muon_bytes + rtrl_bytes + state_bytes_1 * (b_u + extra_states) + 48 * 1024 * 1024;
 }
 
@@ -108,13 +104,13 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     bytes += t_u * lay.P * @sizeOf(f32) + t_u * 256 * @sizeOf(f32);
     if (for_training) {
         const n_ech: usize = (t_u + 127) / 128;
-        const rtrl_tmp1 = @max(t_u * lay.D, @max(bh_u * 128 * lay.D, b_u * 4 * mh_u * lay.D));
-        const rtrl_tmp2 = @max(t_u * lay.D, bh_u * 128 * lay.D);
-        const rtrl_work = (b_u * lay.D + rtrl_tmp1 + rtrl_tmp2) * @sizeOf(f32);
+        const rtrl_tmp1 = @max((t_u * lay.D + 1) / 2, @max(bh_u * 128 * lay.D, b_u * 4 * mh_u * lay.D));
+        const rtrl_tmp2 = bh_u * 128 * lay.D;
+        const rtrl_work = (2 * b_u * lay.D + rtrl_tmp1 + rtrl_tmp2) * @sizeOf(f32);
         bytes += n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 3 * lay.D) * @sizeOf(u16) + 8 * td_f32 + 3 * th_u * mh_u * @sizeOf(f32) + rtrl_work;
         const max_chunk: usize = if (lay.D >= 2048) 16 else 64;
         const max_mat: usize = @max(lay.D * lay.D, (lay.P - 2 * lay.D) * lay.D);
-        const muon_work = max_chunk * max_mat * 18 + max_chunk * 64;
+        const muon_work = max_chunk * max_mat * 8 + max_chunk * 64 + 1024;
         bytes = @max(bytes, muon_work);
     }
     return bytes + 48 * 1024 * 1024;
@@ -369,7 +365,7 @@ pub const GpuModel = struct {
         const n2d: usize = self.lay.n2d();
         const h_u: usize = ckpt.H_2D;
         const mh_u: usize = self.lay.mHead();
-        self.d_rtrl_z1d = eng.perm_arena.alloc(n1d * b_u * self.lay.D * self.lay.D * @sizeOf(f32));
+        self.d_rtrl_z1d = eng.perm_arena.alloc(n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16));
         self.d_rtrl_z2d = eng.perm_arena.alloc(n2d * h_u * b_u * 4 * mh_u * self.lay.D * @sizeOf(f32));
         self.rtrl_b_cap = B;
         self.use_rtrl = true;
@@ -384,7 +380,7 @@ pub const GpuModel = struct {
         const n2d: usize = self.lay.n2d();
         const h_u: usize = ckpt.H_2D;
         const mh_u: usize = self.lay.mHead();
-        cu.checkCu(cu.cuMemsetD32Async(self.d_rtrl_z1d, 0, n1d * b_u * self.lay.D * self.lay.D, eng.stream), "z rtrl1d");
+        cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d, 0, n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16), eng.stream), "z rtrl1d");
         cu.checkCu(cu.cuMemsetD32Async(self.d_rtrl_z2d, 0, n2d * h_u * b_u * 4 * mh_u * self.lay.D, eng.stream), "z rtrl2d");
     }
 
@@ -413,7 +409,7 @@ pub const GpuModel = struct {
             const dd = self.lay.D * self.lay.D;
             const z2_one = 4 * mh_u * self.lay.D;
             for (0..n1d) |i| {
-                cu.checkCu(cu.cuMemsetD32Async(self.d_rtrl_z1d + (i * b_u + ln) * dd * @sizeOf(f32), 0, dd, eng.stream), "rst z1d");
+                cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d + (i * b_u + ln) * dd * @sizeOf(u16), 0, dd * @sizeOf(u16), eng.stream), "rst z1d");
             }
             for (0..n2d) |i| {
                 for (0..h_u) |h| {
@@ -709,9 +705,10 @@ pub const GpuModel = struct {
         const n_ech: u32 = (T + e_chunk - 1) / e_chunk;
         const d_de_part = eng.work_arena.alloc(@as(usize, n_ech) * 256 * d_u * @sizeOf(f32));
         const do_rtrl = self.use_rtrl and do_backward and (B == self.rtrl_b_cap);
-        const rtrl_t1_elems: usize = @max(t_u * d_u, @max(bh_u * 128 * d_u, b_u * 4 * mh_u * d_u));
-        const rtrl_t2_elems: usize = @max(t_u * d_u, bh_u * 128 * d_u);
+        const rtrl_t1_elems: usize = @max((t_u * d_u + 1) / 2, @max(bh_u * 128 * d_u, b_u * 4 * mh_u * d_u));
+        const rtrl_t2_elems: usize = bh_u * 128 * d_u;
         const d_rtrl_dh0 = if (do_rtrl) eng.work_arena.alloc(bd_bytes) else 0;
+        const d_rtrl_P = if (do_rtrl) eng.work_arena.alloc(bd_bytes) else 0;
         const d_rtrl_tmp1 = if (do_rtrl) eng.work_arena.alloc(rtrl_t1_elems * @sizeOf(f32)) else 0;
         const d_rtrl_tmp2 = if (do_rtrl) eng.work_arena.alloc(rtrl_t2_elems * @sizeOf(f32)) else 0;
 
@@ -745,13 +742,11 @@ pub const GpuModel = struct {
                 }
                 cu.launch(eng.k.quat_1d_bwd_emit, .{ q1d_blks, B, c1d_ntc }, 64, eng.stream, .{ d_UG_l, d_bg_l, d_H1_l, d_hi_l, d_dY, d_cIn, d_dP_bf16, d_db_part_1d, d_dh0_l, C, D, c1d_ntc }, "q1d_bem");
                 if (do_rtrl) {
-                    const d_z1d_l = self.d_rtrl_z1d + idx1 * b_u * d_u * d_u * @sizeOf(f32);
+                    const d_z1d_l = self.d_rtrl_z1d + idx1 * b_u * d_u * d_u * @sizeOf(u16);
                     const c_u: usize = C;
-                    cu.launch(eng.k.rtrl_q1d_grad_add, .{ (qd * D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_rtrl_dh0, d_z1d_l, self.ptrGradF32(self.lay.offWIn(l_rev)), B, D }, "rtrl_q1d_grad");
-                    cu.launch(eng.k.rtrl_q1d_prep_tile, .{ (B * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_UG_l, d_bg_l, d_rtrl_dh0, d_rtrl_tmp1, B, C, D }, "rtrl_q1d_prep");
-                    cu.launch(eng.k.rtrl_q1d_mul_P, .{ (B * qd * D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_rtrl_dh0, d_z1d_l, B, D }, "rtrl_q1d_mulp");
-                    cu.launch(eng.k.bf16_to_f32, .{ (T * D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_Xn_l, d_rtrl_tmp2, T * D }, "rtrl_xn_f32");
-                    cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, D, D, C, 1.0, d_rtrl_tmp1, d_u * c_u, d_rtrl_tmp2, c_u * d_u, 1.0, d_z1d_l, d_u * d_u, B);
+                    cu.launch(eng.k.rtrl_q1d_prep_tile, .{ (B * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_UG_l, d_bg_l, d_rtrl_P, d_rtrl_tmp1, B, C, D }, "rtrl_q1d_prep");
+                    cu.launch(eng.k.rtrl_q1d_grad_and_mul_P, .{ (qd * D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_rtrl_dh0, d_rtrl_P, d_z1d_l, self.ptrGradF32(self.lay.offWIn(l_rev)), B, D }, "rtrl_q1d_gm");
+                    cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, D, D, C, 1.0, d_rtrl_tmp1, cu.CUDA_R_16BF, d_u * c_u, d_Xn_l, cu.CUDA_R_16BF, c_u * d_u, 1.0, d_z1d_l, cu.CUDA_R_16BF, d_u * d_u, B);
                 }
                 cu.launch(eng.k.reduce_rows_add_f32, .{ (D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_db_part_1d, self.ptrGradF32(self.lay.offBG(l_rev)), B * c1d_ntc, D }, "q1d_red_bg");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 3 * D, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_l, cu.CUDA_R_16BF, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
