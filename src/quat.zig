@@ -1,8 +1,8 @@
 //! Core Quaternion (`H`) algebra, dissipative Cayley map, and unified `1D`/`2D` Householder operator.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
-//!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu)
-//!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
+//!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)
+//!   H_t = (I_M - beta_t a_t a_t^T) Diag(alpha_t) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
 //!   z_hat_t = (1 + W_z x_n) / sqrt(1 + |1 + W_z x_n|^2),   y_out_t = y_t *_{H} z_hat_t  (SU(2)_L x SU(2)_R = SO(4))
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
 //!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).

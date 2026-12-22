@@ -51,7 +51,7 @@ inline fn stSharedF32(base: u32, idx: u32, val: f32) void {
     asm volatile ("st.shared.f32 [%[addr]], %[v];" :: [addr] "r" (base + (idx << 2)), [v] "f" (val));
 }
 inline fn shflXorF32(val: f32, mask: u32) f32 {
-    return asm ("shfl.sync.bfly.b32 %[ret], %[v], %[m], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [m] "r" (mask));
+    return asm volatile ("shfl.sync.bfly.b32 %[ret], %[v], %[m], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [m] "r" (mask));
 }
 inline fn fmaF32(a: f32, b: f32, c: f32) f32 {
     return @mulAdd(f32, a, b, c);
@@ -1761,7 +1761,7 @@ inline fn sqrtExactF32(x: f32) f32 {
     return asm ("sqrt.rn.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x));
 }
 inline fn shflIdxF32(val: f32, src_lane: u32) f32 {
-    return asm ("shfl.sync.idx.b32 %[ret], %[v], %[s], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [s] "r" (src_lane));
+    return asm volatile ("shfl.sync.idx.b32 %[ret], %[v], %[s], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [s] "r" (src_lane));
 }
 inline fn f32ToF16Bits(x: f32) u16 {
     return asm ("cvt.rn.f16.f32 %[ret], %[x];" : [ret] "=h" (-> u16) : [x] "f" (x));
