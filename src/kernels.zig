@@ -156,7 +156,7 @@ inline fn quatCayleyMu(g: f32, wx: f32, wy: f32, wz: f32) struct { mu: Quat, gam
 }
 
 // =============================================================================
-// 1. Common Kernels (7)
+// 1. Common Kernels (9 + fused 2D readout-bwd-to-planar)
 // =============================================================================
 
 export fn f32_to_bf16(
@@ -871,7 +871,7 @@ export fn quat_1d_bwd_emit(
 }
 
 // =============================================================================
-// 3. 2D Quaternion Householder Compact WY (`C = 32`) Kernels (7)
+// 3. 2D Quaternion Householder Compact WY (`C = 32`) Kernels (8 + 1 above = 9)
 // =============================================================================
 
 var sm_q2d_ti: [8256]f32 align(16) addrspace(.shared) = undefined;
@@ -1378,7 +1378,6 @@ export fn q2d_expand_M_to_A256(
     G_end_f32: [*]addrspace(.global) const f32,
     out_A256: [*]addrspace(.global) f32,
     NC: u32,
-    is_bwd: u32,
     M: u32,
 ) callconv(.nvptx_kernel) void {
     const m_sq: u32 = M * M;
@@ -1394,22 +1393,12 @@ export fn q2d_expand_M_to_A256(
     const m4: usize = 4 * m_usz;
     const m_base: usize = @as(usize, ch) * m4 * m_usz + @as(usize, r) * m4 + @as(usize, c);
     var qr = M_mats_f32[m_base];
-    var qx = M_mats_f32[m_base + m_usz];
-    var qy = M_mats_f32[m_base + 2 * m_usz];
-    var qz = M_mats_f32[m_base + 3 * m_usz];
+    const qx = M_mats_f32[m_base + m_usz];
+    const qy = M_mats_f32[m_base + 2 * m_usz];
+    const qz = M_mats_f32[m_base + 3 * m_usz];
     if (r == c) qr += G_end_f32[@as(usize, ch) * m_usz + @as(usize, r)];
 
-    var br: u32 = r;
-    var bc: u32 = c;
-    if (is_bwd != 0) {
-        br = c;
-        bc = r;
-        qx = -qx;
-        qy = -qy;
-        qz = -qz;
-    }
-
-    const a_base: usize = @as(usize, ch) * m4 * m4 + @as(usize, 4 * br) * m4 + @as(usize, 4 * bc);
+    const a_base: usize = @as(usize, ch) * m4 * m4 + @as(usize, 4 * r) * m4 + @as(usize, 4 * c);
     stQuat(out_A256, a_base, .{ .r = qr, .x = -qx, .y = -qy, .z = -qz });
     stQuat(out_A256, a_base + m4, .{ .r = qx, .x = qr, .y = -qz, .z = qy });
     stQuat(out_A256, a_base + 2 * m4, .{ .r = qy, .x = qz, .y = qr, .z = -qx });
@@ -1621,7 +1610,6 @@ export fn q2d_bwd_slot_decay(
 }
 
 export fn q2d_chunk_prep_bwd(
-    dU_f32: [*]addrspace(.global) const f32,
     dA_f32: [*]addrspace(.global) const f32,
     dQ_f32: [*]addrspace(.global) const f32,
     dB_f32: [*]addrspace(.global) const f32,
@@ -1679,7 +1667,6 @@ export fn q2d_chunk_prep_bwd(
     var k: u32 = lane;
     while (k < qd_h) : (k += 32) {
         const po = u_base + k;
-        _ = dU_f32;
         const db = Quat{ .r = dB_f32[po], .x = dB_f32[po + qd_u], .y = dB_f32[po + 2 * qd_u], .z = dB_f32[po + 3 * qd_u] };
         stQuatBf16(out_dP_bf16, p_base + dh_off + 4 * k, qMul(conj_gm, db));
         const uq = Quat{ .r = U_f32[po], .x = U_f32[po + qd_u], .y = U_f32[po + 2 * qd_u], .z = U_f32[po + 3 * qd_u] };

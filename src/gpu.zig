@@ -208,7 +208,7 @@ pub fn blellochScan2d(
 
     if (is_bwd == 0) {
         const blocks_per_ch: u32 = (M * M + 255) / 256;
-        cu.launch(fn_expand, .{ NC * blocks_per_ch, 1, 1 }, 256, stream, .{ d_Mm, d_G_end, d_A_tree, NC, @as(u32, 0), M }, "q2d_expand_M_to_A256");
+        cu.launch(fn_expand, .{ NC * blocks_per_ch, 1, 1 }, 256, stream, .{ d_Mm, d_G_end, d_A_tree, NC, M }, "q2d_expand_M_to_A256");
     }
 
     const K: u32 = @ctz(n_ch);
@@ -828,7 +828,7 @@ pub const GpuModel = struct {
                 cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 32, m_h, d_h, -1.0, d_dU, st_32dh, d_Hh_l, st_mhdh, 0.0, d_dA_init, st_32mh, NC_h);
                 cu.launch(eng.k.q2d_bwd_slot_decay, .{ NC_h, 1, 1 }, 256, eng.stream, .{ d_dQA, d_dAA, d_dQ, d_dA, d_dA_init, d_A_l, d_Q_l, d_Hh_l, d_dH_hist, d_d_l, d_dd_2d, NC_h, m_h, d_h }, "q2d_bwd_slot");
                 cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, 32, d_h, 32, 1.0, d_AA_l, st_3232, d_W_l, st_32dh, 0.0, d_AAW, st_32dh, NC_h);
-                cu.launch(eng.k.q2d_chunk_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dU, d_dA, d_dQ, d_dB, d_U_l, d_ks_l, d_AAW, d_A_l, d_Q_l, d_ars_l, d_qrs_l, d_gw_l, d_dd_2d, d_dP_bf16, d_dgw, B, C, H, d_h, m_h, P }, "q2d_chunk_prep_bwd");
+                cu.launch(eng.k.q2d_chunk_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dA, d_dQ, d_dB, d_U_l, d_ks_l, d_AAW, d_A_l, d_Q_l, d_ars_l, d_qrs_l, d_gw_l, d_dd_2d, d_dP_bf16, d_dgw, B, C, H, d_h, m_h, P }, "q2d_chunk_prep_bwd");
                 const bg_cols_2d: u32 = 4 * H + H * m_h;
                 cu.launch(eng.k.reduce_rows_add_f32, .{ (bg_cols_2d + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dgw, self.ptrGradF32(self.lay.offBG(l_rev)), T, bg_cols_2d }, "q2d_red_bg");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, P, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_l, cu.CUDA_R_16BF, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
