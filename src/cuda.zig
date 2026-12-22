@@ -164,6 +164,26 @@ pub inline fn checkCu(rc: c_int, comptime label: []const u8) void {
     if (rc != 0) std.debug.panic("CUDA/cuBLAS error in {s}: rc={d}", .{ label, rc });
 }
 
+pub inline fn launch(
+    func: CUfunction,
+    grid: [3]u32,
+    block: u32,
+    stream: CUstream,
+    args_tuple: anytype,
+    comptime label: []const u8,
+) void {
+    const types = @typeInfo(@TypeOf(args_tuple)).@"struct".field_types;
+    var slots: [types.len]u64 = undefined;
+    var ptrs: [types.len]*anyopaque = undefined;
+    inline for (types, 0..) |T, i| {
+        if (T != u32 and T != i32 and T != f32 and T != u64) @compileError("cu.launch requires explicit u32/i32/f32/u64 args");
+        const dst: *T = @ptrCast(&slots[i]);
+        dst.* = args_tuple[i];
+        ptrs[i] = @ptrCast(dst);
+    }
+    checkCu(cuLaunchKernel(func, grid[0], grid[1], grid[2], block, 1, 1, 0, stream, &ptrs, null), label);
+}
+
 pub fn queryDeviceCaps(dev: CUdevice) struct { sm: i32, free_bytes: usize, total_bytes: usize } {
     var maj: c_int = 8;
     var min: c_int = 0;

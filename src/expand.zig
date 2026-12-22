@@ -95,6 +95,13 @@ fn writeBlockDiagLayer(
                 }
                 dst.W[dst.lay.offBG(dl) + 4 * h + qi] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + 4 * h + qi] + src_b.W[src_b.lay.offBG(sl) + 4 * h + qi]);
             }
+            const sr_d = 2 * ds + 2 * hm_s + 4 * H + h;
+            const dr_d = 2 * db + 2 * hm_b + 4 * H + h;
+            for (0..ds) |c| {
+                dst.W[d_win + dr_d * db + c] = 0.5 * src_a.W[a_win + sr_d * ds + c];
+                dst.W[d_win + dr_d * db + (ds + c)] = 0.5 * src_b.W[b_win + sr_d * ds + c];
+            }
+            dst.W[dst.lay.offBG(dl) + 4 * H + h] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + 4 * H + h] + src_b.W[src_b.lay.offBG(sl) + 4 * H + h]);
         }
         for (0..ds) |r| {
             for (0..H) |h| {
