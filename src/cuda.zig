@@ -9,7 +9,6 @@ pub const CUcontext = ?*anyopaque;
 pub const CUmodule = ?*anyopaque;
 pub const CUfunction = ?*anyopaque;
 pub const CUstream = ?*anyopaque;
-pub const CUevent = ?*anyopaque;
 pub const CUgraph = ?*anyopaque;
 pub const CUgraphExec = ?*anyopaque;
 pub const CUdeviceptr = u64;
@@ -17,8 +16,6 @@ pub const cublasHandle_t = ?*anyopaque;
 pub const cublasStatus_t = c_int;
 
 pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
-pub const CU_EVENT_DISABLE_TIMING: c_uint = 2;
-pub const CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE: c_int = 38;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
 pub const CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE: c_int = 108;
@@ -60,7 +57,6 @@ pub extern "c" fn cuDeviceGetAttribute(pi: *c_int, attrib: c_int, dev: CUdevice)
 pub extern "c" fn cuDevicePrimaryCtxRetain(pctx: *CUcontext, dev: CUdevice) CUresult;
 pub extern "c" fn cuCtxSetCurrent(ctx: CUcontext) CUresult;
 pub extern "c" fn cuCtxSetLimit(limit: c_int, value: usize) CUresult;
-pub extern "c" fn cuCtxSynchronize() CUresult;
 
 pub extern "c" fn cuMemAlloc_v2(dptr: *CUdeviceptr, bytesize: usize) CUresult;
 pub extern "c" fn cuMemFree_v2(dptr: CUdeviceptr) CUresult;
@@ -68,9 +64,6 @@ pub extern "c" fn cuMemGetInfo_v2(free: *usize, total: *usize) CUresult;
 pub extern "c" fn cuMemAllocHost_v2(pp: *?*anyopaque, bytesize: usize) CUresult;
 pub extern "c" fn cuMemFreeHost(p: ?*anyopaque) CUresult;
 
-pub extern "c" fn cuMemcpyHtoD_v2(dstDevice: CUdeviceptr, srcHost: *const anyopaque, ByteCount: usize) CUresult;
-pub extern "c" fn cuMemcpyDtoH_v2(dstHost: *anyopaque, srcDevice: CUdeviceptr, ByteCount: usize) CUresult;
-pub extern "c" fn cuMemcpyDtoD_v2(dstDevice: CUdeviceptr, srcDevice: CUdeviceptr, ByteCount: usize) CUresult;
 pub extern "c" fn cuMemcpyHtoDAsync_v2(dstDevice: CUdeviceptr, srcHost: *const anyopaque, ByteCount: usize, hStream: CUstream) CUresult;
 pub extern "c" fn cuMemcpyDtoHAsync_v2(dstHost: *anyopaque, srcDevice: CUdeviceptr, ByteCount: usize, hStream: CUstream) CUresult;
 pub extern "c" fn cuMemcpyDtoDAsync_v2(dstDevice: CUdeviceptr, srcDevice: CUdeviceptr, ByteCount: usize, hStream: CUstream) CUresult;
@@ -87,12 +80,6 @@ pub extern "c" fn cuStreamSynchronize(hStream: CUstream) CUresult;
 pub extern "c" fn cuStreamSetAttribute(hStream: CUstream, attr: c_int, value: *const CUstreamAttrValue) CUresult;
 pub extern "c" fn cuStreamBeginCapture_v2(hStream: CUstream, mode: c_int) CUresult;
 pub extern "c" fn cuStreamEndCapture(hStream: CUstream, phGraph: *CUgraph) CUresult;
-
-pub extern "c" fn cuEventCreate(phEvent: *CUevent, Flags: c_uint) CUresult;
-pub extern "c" fn cuEventDestroy_v2(hEvent: CUevent) CUresult;
-pub extern "c" fn cuEventRecord(hEvent: CUevent, hStream: CUstream) CUresult;
-pub extern "c" fn cuEventSynchronize(hEvent: CUevent) CUresult;
-pub extern "c" fn cuEventElapsedTime(pMilliseconds: *f32, hStart: CUevent, hEnd: CUevent) CUresult;
 
 pub extern "c" fn cuGraphInstantiateWithFlags(phGraphExec: *CUgraphExec, hGraph: CUgraph, flags: u64) CUresult;
 pub extern "c" fn cuGraphLaunch(hGraphExec: CUgraphExec, hStream: CUstream) CUresult;

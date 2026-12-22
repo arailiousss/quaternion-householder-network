@@ -1750,9 +1750,6 @@ inline fn sqrtExactF32(x: f32) f32 {
 inline fn shflIdxF32(val: f32, src_lane: u32) f32 {
     return asm volatile ("shfl.sync.idx.b32 %[ret], %[v], %[s], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [s] "r" (src_lane));
 }
-inline fn f32ToF16Bits(x: f32) u16 {
-    return asm ("cvt.rn.f16.f32 %[ret], %[x];" : [ret] "=h" (-> u16) : [x] "f" (x));
-}
 inline fn f16BitsToF32(bits: u16) f32 {
     return asm ("cvt.f32.f16 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "h" (bits));
 }
@@ -2345,24 +2342,20 @@ export fn resolvent_adam_col_stats(
     scale_and_norm_f32: [*]addrspace(.global) const f32,
     c_state: [*]addrspace(.global) f32,
     D: u32,
-    inv_D: f32,
     beta2: f32,
 ) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const k = ctaidX();
-    const j = ctaidY() * 32 + lane;
-    const row0: u32 = if (k == 0) 0 else 256 + (k - 1) * D;
-    const nr: u32 = if (k == 0) 256 else D;
+    const j = ctaidX() * 32 + lane;
     const s = scale_and_norm_f32[0];
     const d_usz: usize = D;
 
     var sq: f32 = 0.0;
     if (j < D) {
         var r: u32 = warp;
-        while (r < nr) : (r += 8) {
-            const g = grad_f32[@as(usize, row0 + r) * d_usz + @as(usize, j)] * s;
+        while (r < 256) : (r += 8) {
+            const g = grad_f32[@as(usize, r) * d_usz + @as(usize, j)] * s;
             sq = fmaF32(g, g, sq);
         }
     }
@@ -2372,9 +2365,7 @@ export fn resolvent_adam_col_stats(
     if (warp == 0 and j < D) {
         var tot: f32 = 0.0;
         inline for (0..8) |w| tot += ldSharedF32(sm_ptr, @as(u32, @intCast(w)) * 32 + lane);
-        const ms = tot * (if (k == 0) @as(f32, 1.0 / 256.0) else inv_D);
-        const ci: usize = @as(usize, k) * d_usz + @as(usize, j);
-        c_state[ci] = fmaF32(beta2, c_state[ci], (1.0 - beta2) * ms);
+        c_state[j] = fmaF32(beta2, c_state[j], (1.0 - beta2) * (tot * (1.0 / 256.0)));
     }
 }
 
@@ -2388,18 +2379,16 @@ export fn resolvent_adam_col_mean(
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const k = ctaidX();
-    const base: usize = @as(usize, k) * @as(usize, D);
     var acc: f32 = 0.0;
     var j: u32 = tid;
-    while (j < D) : (j += 256) acc += c_state[base + j];
+    while (j < D) : (j += 256) acc += c_state[j];
     const sm_ptr = smemPtrU32(&sm_rms_warps);
     const w_sum = warpSumF32(acc);
     if (lane == 0) stSharedF32(sm_ptr, warp, w_sum);
     barSync();
     if (warp == 0) {
         const tot = warpSumF32(if (lane < 8) ldSharedF32(sm_ptr, lane) else 0.0);
-        if (lane == 0) out_inv_mean_c[k] = rcpExactF32(fmaF32(tot, inv_D, sigma0_sq));
+        if (lane == 0) out_inv_mean_c[0] = rcpExactF32(fmaF32(tot, inv_D, sigma0_sq));
     }
 }
 

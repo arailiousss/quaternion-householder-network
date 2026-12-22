@@ -235,16 +235,8 @@ pub fn blellochScan2d(
         }
     }
 
-    // 2. Root & pre-populate `d_H_hist`
-    if (n_ch == 1) {
-        if (is_bwd == 0) {
-            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_H_hist, d_H, @as(usize, B) * q_bytes, stream), "bl_h0_1");
-            cu.gemmStridedBatchedRowMajorTF32(blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, m4, qd, m4, 1.0, d_A_tree, st_a, d_H, st_q, 1.0, d_Q, st_q, B);
-            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_H, d_Q, @as(usize, B) * q_bytes, stream), "bl_hf_1");
-        } else {
-            cu.checkCu(cu.cuMemsetD32Async(d_H_hist, 0, @intCast(@as(usize, B) * st_q), stream), "bl_dh0_1");
-        }
-    } else for (0..B) |b| {
+    // 2. Root & pre-populate `d_H_hist` (`n_ch = 2^K >= 2`)
+    for (0..B) |b| {
         const b_q = b * @as(usize, n_ch) * q_bytes;
         const b_h = b * q_bytes;
         if (is_bwd == 0) {
@@ -259,20 +251,18 @@ pub fn blellochScan2d(
     }
 
     // 3. Down-sweep
-    if (K > 0) {
-        var l_rev: u32 = if (is_bwd == 0) K else (K - 1);
-        while (l_rev > 0) {
-            l_rev -= 1;
-            const s: u32 = @as(u32, 1) << @intCast(l_rev);
-            const step: u32 = s << 1;
-            const cnt_all: u32 = NC >> @intCast(l_rev + 1);
-            const a_cur = d_A_tree + lvl_off[l_rev];
-            const st_q_step = @as(usize, step) * st_q;
-            if (is_bwd == 0) {
-                cu.gemmStridedBatchedRowMajorTF32(blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, m4, qd, m4, 1.0, a_cur, 2 * st_a, d_H_hist, st_q_step, 1.0, d_H_hist + @as(usize, s) * q_bytes, st_q_step, cnt_all);
-            } else {
-                cu.gemmStridedBatchedRowMajorTF32(blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m4, qd, m4, 1.0, a_cur + a_bytes, 2 * st_a, d_H_hist + @as(usize, step - 1) * q_bytes, st_q_step, 1.0, d_H_hist + @as(usize, s - 1) * q_bytes, st_q_step, cnt_all);
-            }
+    var l_rev: u32 = if (is_bwd == 0) K else (K - 1);
+    while (l_rev > 0) {
+        l_rev -= 1;
+        const s: u32 = @as(u32, 1) << @intCast(l_rev);
+        const step: u32 = s << 1;
+        const cnt_all: u32 = NC >> @intCast(l_rev + 1);
+        const a_cur = d_A_tree + lvl_off[l_rev];
+        const st_q_step = @as(usize, step) * st_q;
+        if (is_bwd == 0) {
+            cu.gemmStridedBatchedRowMajorTF32(blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, m4, qd, m4, 1.0, a_cur, 2 * st_a, d_H_hist, st_q_step, 1.0, d_H_hist + @as(usize, s) * q_bytes, st_q_step, cnt_all);
+        } else {
+            cu.gemmStridedBatchedRowMajorTF32(blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m4, qd, m4, 1.0, a_cur + a_bytes, 2 * st_a, d_H_hist + @as(usize, step - 1) * q_bytes, st_q_step, 1.0, d_H_hist + @as(usize, s - 1) * q_bytes, st_q_step, cnt_all);
         }
     }
 }
@@ -283,9 +273,6 @@ pub const GpuModel = struct {
     d_W_f32: cu.CUdeviceptr,
     d_W_bf16: cu.CUdeviceptr,
     d_grad_f32: cu.CUdeviceptr,
-    // Optional tile-entry boundary adjoints (`0` disables; used by external diagnostics).
-    d_dh0_1d: cu.CUdeviceptr = 0, // [n1d, B, D]
-    d_dH0_2d: cu.CUdeviceptr = 0, // [n2d, H, B, m_h, d_h]
     // Optional logits capture buffer (`T * 256 * f32`) for S_5 / MQAR evaluation.
     out_scores_capture: cu.CUdeviceptr = 0,
     // Exact Zero-Noise Quaternion RTRL (`Z_1D` [n1d, B, D, D] + `Z_2D` [n2d, H, B, 4*m_h, D], C = infinity).
@@ -733,7 +720,7 @@ pub const GpuModel = struct {
                 const d_H1_l = d_H1d_f32 + idx1 * td_f32;
                 const d_hi_l = d_h1d_init + idx1 * bd_bytes;
                 const d_bg_l = self.ptrWF32(self.lay.offBG(l_rev));
-                const d_dh0_l: cu.CUdeviceptr = if (do_rtrl) d_rtrl_dh0 else (if (self.d_dh0_1d != 0) self.d_dh0_1d + idx1 * bd_bytes else 0);
+                const d_dh0_l: cu.CUdeviceptr = if (do_rtrl) d_rtrl_dh0 else 0;
                 cu.launch(eng.k.quat_readout_bwd, .{ (T * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dY, d_H1_l, d_UG_l, d_dP_bf16, T, D, 3 * D, 2 * D, 3 * D, 2 * D }, "q1d_ro_bwd");
                 const q1d_blks: u32 = (qd + 63) / 64;
                 if (c1d_ntc > 1) {
@@ -779,18 +766,11 @@ pub const GpuModel = struct {
                 cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 32, d_h, 32, 1.0, d_QA_l, st_3232, d_U_sc, st_32dh, 0.0, d_dW, st_32dh, NC_h);
                 launchTinvRank8(eng, d_TiL_l, d_dW, d_dB, NC_h, qd_h, 1, 1, "q2d_r8_dB0");
                 cu.launch(eng.k.q2d_elem_op, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dB, d_dB, d_bt_l, d_dU, T_h, d_h, @as(u32, 1) }, "q2d_dU_base");
-                cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, d_h, 32, 1.0, d_Q_init_l, st_32mh, d_U_sc, st_32dh, 0.0, d_Q_mats, st_mhdh, NC_h);
-                cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, d_h, 32, -1.0, d_A_init_l, st_32mh, d_dU, st_32dh, 1.0, d_Q_mats, st_mhdh, NC_h);
-                if (n_ch > 1) {
-                    blellochScan2d(eng.blas, eng.stream, eng.k.q2d_expand_M_to_A256, d_Mm_l, d_G_end_l, d_Q_mats, d_A0_l, 0, d_dH_hist, B_h, n_ch, d_h, m_h, 1);
-                }
-
-                const d_target_dH0: cu.CUdeviceptr = if (self.d_dH0_2d != 0) self.d_dH0_2d + idx2 * bh_u * mhdh_bytes else 0;
-                if (d_target_dH0 != 0) {
-                    if (n_ch == 1) {
-                        cu.launch(eng.k.q2d_planar_interleave, .{ (B_h * m_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_Q_mats, d_target_dH0, @as(cu.CUdeviceptr, 0), @as(cu.CUdeviceptr, 0), B_h * m_h, d_h, @as(u32, 2), @as(u32, 1), @as(u32, 1), @as(u32, 1) }, "q2d_dH0_1");
-                    } else for (0..bh_u) |bhu| {
-                        cu.launch(eng.k.q2d_planar_interleave, .{ (m_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_Q_mats + bhu * n_ch_u * mhdh_bytes, d_target_dH0 + bhu * mhdh_bytes, @as(cu.CUdeviceptr, 0), @as(cu.CUdeviceptr, 0), m_h, d_h, @as(u32, 2), @as(u32, 1), @as(u32, 1), @as(u32, 1) }, "q2d_dH0");
+                if (n_ch > 1 or do_rtrl) {
+                    cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, d_h, 32, 1.0, d_Q_init_l, st_32mh, d_U_sc, st_32dh, 0.0, d_Q_mats, st_mhdh, NC_h);
+                    cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, m_h, d_h, 32, -1.0, d_A_init_l, st_32mh, d_dU, st_32dh, 1.0, d_Q_mats, st_mhdh, NC_h);
+                    if (n_ch > 1) {
+                        blellochScan2d(eng.blas, eng.stream, eng.k.q2d_expand_M_to_A256, d_Mm_l, d_G_end_l, d_Q_mats, d_A0_l, 0, d_dH_hist, B_h, n_ch, d_h, m_h, 1);
                     }
                 }
                 if (do_rtrl) {

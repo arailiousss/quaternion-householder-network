@@ -353,7 +353,7 @@ const GpuMuonOptimizer = struct {
 
         // 1. Factored Resolvent Adam on E[256, D] and b_g[L, D] (zero clamps)
         cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
-        cu.launch(eng.k.resolvent_adam_col_stats, .{ 1, (D + 31) / 32, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_c_state, D, inv_D, cfg.beta2 }, "radam_c");
+        cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_c_state, D, cfg.beta2 }, "radam_c");
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
