@@ -1,4 +1,4 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`38` kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`41` kernels — zero dead ablations).
 //!
 //!   - Common (9):     f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
 //!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
