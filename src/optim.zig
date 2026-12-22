@@ -90,9 +90,17 @@ pub fn meanWOutStableRankRatio(W: []const f32, lay: ckpt.Layout) f64 {
 
 pub const MuonOptimizer = if (build_options.enable_cuda) GpuMuonOptimizer else struct {};
 
+const MatGroup = struct {
+    R: u32 = 0,
+    n: u32 = 0,
+    d_offs: u64 = 0,
+    d_mults: u64 = 0,
+};
+
 const GpuMuonOptimizer = struct {
     const cu = @import("cuda.zig");
     const gpu = @import("gpu.zig");
+    const MAX_GROUPS: usize = 6;
 
     lay: ckpt.Layout,
     d_m_f32: cu.CUdeviceptr,
@@ -102,12 +110,8 @@ const GpuMuonOptimizer = struct {
     d_vb_state: cu.CUdeviceptr,
     d_partial_sq: cu.CUdeviceptr,
     d_scale_norm: cu.CUdeviceptr,
-    d_sq_offs: cu.CUdeviceptr,
-    d_sq_mults: cu.CUdeviceptr,
-    n_sq: u32,
-    d_rc_offs: cu.CUdeviceptr,
-    d_rc_mults: cu.CUdeviceptr,
-    n_rc: u32,
+    groups: [MAX_GROUPS]MatGroup = @splat(.{}),
+    n_groups: usize = 0,
     d_layer_mults: cu.CUdeviceptr,
     emb_lr_mult: f32 = 1.0,
 
@@ -124,34 +128,94 @@ const GpuMuonOptimizer = struct {
     graph_state: cu.CUdeviceptr = 0,
     graph_cfg: MuonConfig = .{},
 
-    pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
-        const cap_toks = @max(@as(usize, 1), max_batch_tokens);
-        const sq_offs = try gpa.alloc(u64, 4 * lay.L + 4);
-        defer gpa.free(sq_offs);
-        const rc_offs = try gpa.alloc(u64, lay.L + 2);
-        defer gpa.free(rc_offs);
-        var n_sq: u32 = 0;
-        var n_rc: u32 = 0;
-        const dd = lay.D * lay.D;
+    fn collectOps(lay: ckpt.Layout, op_R: []u32, op_off: []u64, op_layer: []usize) usize {
+        const D = lay.D;
+        const dd = D * D;
+        const qd = D >> 2;
+        const M = lay.M;
+        var k: usize = 0;
+        const push = struct {
+            fn go(r_buf: []u32, o_buf: []u64, l_buf: []usize, idx: *usize, R: usize, off: usize, l: usize) void {
+                r_buf[idx.*] = @intCast(R);
+                o_buf[idx.*] = @intCast(off);
+                l_buf[idx.*] = l;
+                idx.* += 1;
+            }
+        }.go;
         for (0..lay.L) |l| {
-            sq_offs[n_sq] = @intCast(lay.offWOut(l));
-            n_sq += 1;
+            push(op_R, op_off, op_layer, &k, D, lay.offWOut(l), l);
             const wo = lay.offWIn(l);
             if (lay.is1d(l)) {
-                sq_offs[n_sq] = @intCast(wo);
-                n_sq += 1;
-                sq_offs[n_sq] = @intCast(wo + dd);
-                n_sq += 1;
-                sq_offs[n_sq] = @intCast(wo + 2 * dd);
-                n_sq += 1;
+                push(op_R, op_off, op_layer, &k, D, wo, l);
+                for (0..4) |p| push(op_R, op_off, op_layer, &k, qd, wo + (D + p * qd) * D, l);
+                push(op_R, op_off, op_layer, &k, D, wo + 2 * dd, l);
             } else {
-                sq_offs[n_sq] = @intCast(wo);
-                n_sq += 1;
-                sq_offs[n_sq] = @intCast(wo + dd);
-                n_sq += 1;
-                rc_offs[n_rc] = @intCast(wo + 2 * dd);
-                n_rc += 1;
+                const H = ckpt.H_2D;
+                const d_h = lay.dHead();
+                const m_h = lay.mHead();
+                const split_m = (m_h >= 8 and (m_h & 7) == 0);
+                for (0..H) |h| push(op_R, op_off, op_layer, &k, d_h, wo + h * d_h * D, l);
+                push(op_R, op_off, op_layer, &k, D, wo + dd, l);
+                if (split_m) {
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + h * m_h) * D, l);
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + M + h * m_h) * D, l);
+                } else {
+                    push(op_R, op_off, op_layer, &k, M, wo + 2 * dd, l);
+                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + M) * D, l);
+                }
+                push(op_R, op_off, op_layer, &k, 4 * H, wo + (2 * D + 2 * M) * D, l);
+                if (split_m) {
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + 4 * H + h * m_h) * D, l);
+                } else {
+                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + 4 * H) * D, l);
+                }
             }
+        }
+        return k;
+    }
+
+    pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
+        const cap_toks = @max(@as(usize, 1), max_batch_tokens);
+        const max_ops = 20 * lay.L + 8;
+        const op_R = try gpa.alloc(u32, max_ops);
+        defer gpa.free(op_R);
+        const op_off = try gpa.alloc(u64, max_ops);
+        defer gpa.free(op_off);
+        const op_layer = try gpa.alloc(usize, max_ops);
+        defer gpa.free(op_layer);
+        const n_ops = collectOps(lay, op_R, op_off, op_layer);
+
+        var groups: [MAX_GROUPS]MatGroup = @splat(.{});
+        var n_groups: usize = 0;
+        for (0..n_ops) |i| {
+            var found: ?usize = null;
+            for (0..n_groups) |g| if (groups[g].R == op_R[i]) {
+                found = g;
+                break;
+            };
+            const gi = found orelse blk: {
+                const ng = n_groups;
+                groups[ng].R = op_R[i];
+                n_groups += 1;
+                break :blk ng;
+            };
+            groups[gi].n += 1;
+        }
+
+        const tmp_offs = try gpa.alloc(u64, n_ops);
+        defer gpa.free(tmp_offs);
+        for (0..n_groups) |g| {
+            const cnt: usize = groups[g].n;
+            groups[g].d_offs = eng.perm_arena.alloc(cnt * @sizeOf(u64));
+            groups[g].d_mults = eng.perm_arena.alloc(cnt * @sizeOf(f32));
+            var j: usize = 0;
+            for (0..n_ops) |i| {
+                if (op_R[i] == groups[g].R) {
+                    tmp_offs[j] = op_off[i];
+                    j += 1;
+                }
+            }
+            cu.checkCu(cu.cuMemcpyHtoDAsync_v2(groups[g].d_offs, tmp_offs.ptr, cnt * @sizeOf(u64), eng.stream), "up grp_offs");
         }
 
         var self = GpuMuonOptimizer{
@@ -163,12 +227,8 @@ const GpuMuonOptimizer = struct {
             .d_vb_state = eng.perm_arena.alloc(lay.L * lay.D * @sizeOf(f32)),
             .d_partial_sq = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_scale_norm = eng.perm_arena.alloc(8 * @sizeOf(f32)),
-            .d_sq_offs = eng.perm_arena.alloc(@max(@as(usize, 1), @as(usize, n_sq)) * @sizeOf(u64)),
-            .d_sq_mults = eng.perm_arena.alloc(@max(@as(usize, 1), @as(usize, n_sq)) * @sizeOf(f32)),
-            .n_sq = n_sq,
-            .d_rc_offs = eng.perm_arena.alloc(@max(@as(usize, 1), @as(usize, n_rc)) * @sizeOf(u64)),
-            .d_rc_mults = eng.perm_arena.alloc(@max(@as(usize, 1), @as(usize, n_rc)) * @sizeOf(f32)),
-            .n_rc = n_rc,
+            .groups = groups,
+            .n_groups = n_groups,
             .d_layer_mults = eng.perm_arena.alloc(lay.L * @sizeOf(f32)),
             .d_step_seq = eng.perm_arena.alloc(cap_toks * @sizeOf(i16)),
             .d_step_tgt = eng.perm_arena.alloc(cap_toks * @sizeOf(i32)),
@@ -176,8 +236,6 @@ const GpuMuonOptimizer = struct {
             .step_tok_cap = cap_toks,
         };
         cu.checkCu(cu.cuMemAllocHost_v2(&self.pinned_telem_raw, 8 * @sizeOf(f32)), "alloc muon telem");
-        if (n_sq > 0) cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_sq_offs, sq_offs.ptr, @as(usize, n_sq) * @sizeOf(u64), eng.stream), "up sq_offs");
-        if (n_rc > 0) cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_rc_offs, rc_offs.ptr, @as(usize, n_rc) * @sizeOf(u64), eng.stream), "up rc_offs");
         self.zeroState(eng);
         try self.applyCanonicalDepthLrDecay(gpa, eng);
         return self;
@@ -210,34 +268,26 @@ const GpuMuonOptimizer = struct {
             self.graph_exec = null;
         }
         self.emb_lr_mult = emb_mult;
-        const sq_m = try gpa.alloc(f32, @max(@as(usize, 1), @as(usize, self.n_sq)));
-        defer gpa.free(sq_m);
-        const rc_m = try gpa.alloc(f32, @max(@as(usize, 1), @as(usize, self.n_rc)));
-        defer gpa.free(rc_m);
-        var si: usize = 0;
-        var ri: usize = 0;
-        for (0..self.lay.L) |l| {
-            const lm = layer_mults[l];
-            sq_m[si] = lm;
-            si += 1;
-            if (self.lay.is1d(l)) {
-                sq_m[si] = lm;
-                si += 1;
-                sq_m[si] = lm;
-                si += 1;
-                sq_m[si] = lm;
-                si += 1;
-            } else {
-                sq_m[si] = lm;
-                si += 1;
-                sq_m[si] = lm;
-                si += 1;
-                rc_m[ri] = lm;
-                ri += 1;
+        const max_ops = 20 * self.lay.L + 8;
+        const op_R = try gpa.alloc(u32, max_ops);
+        defer gpa.free(op_R);
+        const op_off = try gpa.alloc(u64, max_ops);
+        defer gpa.free(op_off);
+        const op_layer = try gpa.alloc(usize, max_ops);
+        defer gpa.free(op_layer);
+        const n_ops = collectOps(self.lay, op_R, op_off, op_layer);
+        const tmp_m = try gpa.alloc(f32, n_ops);
+        defer gpa.free(tmp_m);
+        for (0..self.n_groups) |g| {
+            var j: usize = 0;
+            for (0..n_ops) |i| {
+                if (op_R[i] == self.groups[g].R) {
+                    tmp_m[j] = layer_mults[op_layer[i]];
+                    j += 1;
+                }
             }
+            cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.groups[g].d_mults, tmp_m.ptr, j * @sizeOf(f32), eng.stream), "up grp_m");
         }
-        if (si > 0) cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_sq_mults, sq_m.ptr, si * @sizeOf(f32), eng.stream), "up sq_m");
-        if (ri > 0) cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_rc_mults, rc_m.ptr, ri * @sizeOf(f32), eng.stream), "up rc_m");
         cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_layer_mults, layer_mults.ptr, self.lay.L * @sizeOf(f32), eng.stream), "up l_m");
         eng.sync();
     }
@@ -307,30 +357,31 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
-        // 2. Chunked NS-5 orthogonalization on all 2D operator matrices
+        // 2. Chunked NS-5 orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
         const max_chunk: u32 = if (D >= 2048) 16 else 64;
-        const r_aqb_u: usize = self.lay.P - 2 * self.lay.D;
-        const max_sq_batch: usize = @min(@max(@as(usize, self.n_sq), @as(usize, 1)), @as(usize, max_chunk));
-        const max_rc_batch: usize = @min(@max(@as(usize, self.n_rc), @as(usize, 1)), @as(usize, max_chunk));
-        const max_elems: usize = @max(max_sq_batch * self.lay.D * self.lay.D, max_rc_batch * r_aqb_u * self.lay.D);
-        const max_a_elems: usize = @max(max_sq_batch, max_rc_batch) * self.lay.D * self.lay.D;
+        var max_elems: usize = 1;
+        var max_a_elems: usize = 1;
+        var max_batch: usize = 1;
+        for (self.groups[0..self.n_groups]) |grp| {
+            const b_cnt: usize = @min(@as(usize, grp.n), @as(usize, max_chunk));
+            const r_u: usize = grp.R;
+            max_elems = @max(max_elems, b_cnt * r_u * self.lay.D);
+            max_a_elems = @max(max_a_elems, b_cnt * r_u * r_u);
+            max_batch = @max(max_batch, b_cnt);
+        }
         const d_scratch = eng.work_arena.alloc(@max(max_elems * @sizeOf(f32), max_a_elems * 2 * @sizeOf(u16) + 256));
         const d_X0_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
         const d_X1_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_psq = eng.work_arena.alloc(@max(max_sq_batch, max_rc_batch) * 16 * @sizeOf(f32));
+        const d_psq = eng.work_arena.alloc(max_batch * 16 * @sizeOf(f32));
 
-        var sq_i: u32 = 0;
-        while (sq_i < self.n_sq) : (sq_i += max_chunk) {
-            const cnt = @min(max_chunk, self.n_sq - sq_i);
-            self.runRectBatch(eng, model, self.d_sq_offs + @as(u64, sq_i) * @sizeOf(u64), self.d_sq_mults + @as(u64, sq_i) * @sizeOf(f32), cnt, D, D, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
-        }
-        const r_aqb: u32 = @intCast(self.lay.P - 2 * self.lay.D);
-        var rc_i: u32 = 0;
-        while (rc_i < self.n_rc) : (rc_i += max_chunk) {
-            const cnt = @min(max_chunk, self.n_rc - rc_i);
-            self.runRectBatch(eng, model, self.d_rc_offs + @as(u64, rc_i) * @sizeOf(u64), self.d_rc_mults + @as(u64, rc_i) * @sizeOf(f32), cnt, r_aqb, D, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
+        for (self.groups[0..self.n_groups]) |grp| {
+            var gi: u32 = 0;
+            while (gi < grp.n) : (gi += max_chunk) {
+                const cnt = @min(max_chunk, grp.n - gi);
+                self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * @sizeOf(u64), grp.d_mults + @as(u64, gi) * @sizeOf(f32), cnt, grp.R, D, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
+            }
         }
     }
 
