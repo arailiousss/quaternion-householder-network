@@ -35,6 +35,10 @@ pub const Quat = struct {
         return .{ .r = a.r + b.r, .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
     }
 
+    pub inline fn sub(a: Quat, b: Quat) Quat {
+        return .{ .r = a.r - b.r, .x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z };
+    }
+
     pub inline fn mul(a: Quat, b: Quat) Quat {
         return .{
             .r = @mulAdd(f32, a.r, b.r, @mulAdd(f32, -a.x, b.x, @mulAdd(f32, -a.y, b.y, -(a.z * b.z)))),
@@ -78,31 +82,31 @@ pub const Quat = struct {
     }
 };
 
-pub const CayleyGate = struct {
-    mu: Quat,
-    beta: Quat,
-};
+pub const CayleyGate = struct { mu: Quat, beta: Quat, gamma: Quat };
 
-/// Unconditionally contractive quaternion Cayley map: `|mu|^2 = 1 - 4g^2 / ((1+g^2)^2 + ||w||^2) <= 1`.
+/// Unconditionally contractive Cayley map + exact bilinear fluctuation-dissipation drive `gamma = 2g^2 / (1 + g^2 + w)`.
 pub inline fn cayley(g: f32, wx: f32, wy: f32, wz: f32) CayleyGate {
-    const p = 1.0 + g * g;
+    const r = g * g;
+    const p = 1.0 + r;
     const inv = 1.0 / (p * p + wx * wx + wy * wy + wz * wz);
-    const mr = 2.0 * p * inv - 1.0;
+    const opm_r = 2.0 * p * inv;
     const mx = -2.0 * wx * inv;
     const my = -2.0 * wy * inv;
     const mz = -2.0 * wz * inv;
+    const mr = opm_r - 1.0;
     return .{
         .mu = .{ .r = mr, .x = mx, .y = my, .z = mz },
         .beta = .{ .r = 1.0 - mr, .x = -mx, .y = -my, .z = -mz },
+        .gamma = .{ .r = r * opm_r, .x = r * mx, .y = r * my, .z = r * mz },
     };
 }
 
-/// Even-layer `1D` recurrence: `h_t = mu * h_{t-1} + beta * u_t` (`M = 1` case of the Master Equation).
+/// `1D` recurrence: `h_t = mu * h_{t-1} + gamma * u_t` (`M = 1` case of the Master Equation).
 pub inline fn step1d(h: Quat, u: Quat, gate: CayleyGate) Quat {
-    return Quat.add(Quat.mul(gate.mu, h), Quat.mul(gate.beta, u));
+    return Quat.add(Quat.mul(gate.mu, h), Quat.mul(gate.gamma, u));
 }
 
-/// Per-head `2D` rank-1 Householder recurrence: `H += a * beta * (u - a^T H)`, `y = q^T H`.
+/// Per-head `2D` rank-1 Householder recurrence: `H += a * (gamma * u - beta * a^T H)`, `y = q^T H`.
 pub fn step2d(
     H: []f32,
     u: []const f32,
@@ -123,13 +127,9 @@ pub fn step2d(
     }
     const qd = D >> 2;
     for (0..qd) |k| {
-        const err = Quat{
-            .r = u[4 * k] - kv[4 * k],
-            .x = u[4 * k + 1] - kv[4 * k + 1],
-            .y = u[4 * k + 2] - kv[4 * k + 2],
-            .z = u[4 * k + 3] - kv[4 * k + 3],
-        };
-        const qv = Quat.mul(gate.beta, err);
+        const uq = Quat{ .r = u[4 * k], .x = u[4 * k + 1], .y = u[4 * k + 2], .z = u[4 * k + 3] };
+        const kvq = Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
+        const qv = Quat.sub(Quat.mul(gate.gamma, uq), Quat.mul(gate.beta, kvq));
         dlt[4 * k] = qv.r;
         dlt[4 * k + 1] = qv.x;
         dlt[4 * k + 2] = qv.y;

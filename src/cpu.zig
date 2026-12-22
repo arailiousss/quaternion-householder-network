@@ -558,39 +558,33 @@ pub const CpuModel = struct {
                             const wx = ug[D + qd + k] + bg[qd + k];
                             const wy = ug[D + 2 * qd + k] + bg[2 * qd + k];
                             const wz = ug[D + 3 * qd + k] + bg[3 * qd + k];
-                            const p_v = 1.0 + g * g;
+                            const r_v = g * g;
+                            const p_v = 1.0 + r_v;
                             const inv = 1.0 / (p_v * p_v + wx * wx + wy * wy + wz * wz);
                             const gate = quat.cayley(g, wx, wy, wz);
 
-                            const d_tot = quat.Quat{
-                                .r = d_y[4 * k] + dh[4 * k],
-                                .x = d_y[4 * k + 1] + dh[4 * k + 1],
-                                .y = d_y[4 * k + 2] + dh[4 * k + 2],
-                                .z = d_y[4 * k + 3] + dh[4 * k + 3],
-                            };
-                            const diff = quat.Quat{
-                                .r = hp[4 * k] - ug[4 * k],
-                                .x = hp[4 * k + 1] - ug[4 * k + 1],
-                                .y = hp[4 * k + 2] - ug[4 * k + 2],
-                                .z = hp[4 * k + 3] - ug[4 * k + 3],
-                            };
-                            const b1 = quat.Quat.mulBwd(gate.mu, diff, d_tot);
-                            dh[4 * k] = b1.db.r;
-                            dh[4 * k + 1] = b1.db.x;
-                            dh[4 * k + 2] = b1.db.y;
-                            dh[4 * k + 3] = b1.db.z;
-                            d_ug[4 * k] = d_tot.r - b1.db.r;
-                            d_ug[4 * k + 1] = d_tot.x - b1.db.x;
-                            d_ug[4 * k + 2] = d_tot.y - b1.db.y;
-                            d_ug[4 * k + 3] = d_tot.z - b1.db.z;
+                            const d_tot = quat.Quat{ .r = d_y[4 * k] + dh[4 * k], .x = d_y[4 * k + 1] + dh[4 * k + 1], .y = d_y[4 * k + 2] + dh[4 * k + 2], .z = d_y[4 * k + 3] + dh[4 * k + 3] };
+                            const hp_q = quat.Quat{ .r = hp[4 * k], .x = hp[4 * k + 1], .y = hp[4 * k + 2], .z = hp[4 * k + 3] };
+                            const u_q = quat.Quat{ .r = ug[4 * k], .x = ug[4 * k + 1], .y = ug[4 * k + 2], .z = ug[4 * k + 3] };
+                            const bm = quat.Quat.mulBwd(gate.mu, hp_q, d_tot);
+                            const bgm = quat.Quat.mulBwd(gate.gamma, u_q, d_tot);
+                            dh[4 * k] = bm.db.r;
+                            dh[4 * k + 1] = bm.db.x;
+                            dh[4 * k + 2] = bm.db.y;
+                            dh[4 * k + 3] = bm.db.z;
+                            d_ug[4 * k] = bgm.db.r;
+                            d_ug[4 * k + 1] = bgm.db.x;
+                            d_ug[4 * k + 2] = bgm.db.y;
+                            d_ug[4 * k + 3] = bgm.db.z;
 
-                            const d_inv = 2.0 * (p_v * b1.da.r - wx * b1.da.x - wy * b1.da.y - wz * b1.da.z);
+                            const dmu = quat.Quat{ .r = bm.da.r + r_v * bgm.da.r, .x = bm.da.x + r_v * bgm.da.x, .y = bm.da.y + r_v * bgm.da.y, .z = bm.da.z + r_v * bgm.da.z };
+                            const dp_ex = bgm.da.r * (2.0 * p_v * inv) + bgm.da.x * gate.mu.x + bgm.da.y * gate.mu.y + bgm.da.z * gate.mu.z;
+                            const d_inv = 2.0 * (p_v * dmu.r - wx * dmu.x - wy * dmu.y - wz * dmu.z);
                             const d_den = -d_inv * inv * inv;
-                            const d_p = 2.0 * inv * b1.da.r + 2.0 * p_v * d_den;
-                            const dg = 2.0 * g * d_p;
-                            const dwx = -2.0 * inv * b1.da.x + 2.0 * wx * d_den;
-                            const dwy = -2.0 * inv * b1.da.y + 2.0 * wy * d_den;
-                            const dwz = -2.0 * inv * b1.da.z + 2.0 * wz * d_den;
+                            const dg = 2.0 * g * (2.0 * inv * dmu.r + 2.0 * p_v * d_den + dp_ex);
+                            const dwx = -2.0 * inv * dmu.x + 2.0 * wx * d_den;
+                            const dwy = -2.0 * inv * dmu.y + 2.0 * wy * d_den;
+                            const dwz = -2.0 * inv * dmu.z + 2.0 * wz * d_den;
 
                             d_ug[D + k] = dg;
                             d_ug[D + qd + k] = dwx;
@@ -644,19 +638,16 @@ pub const CpuModel = struct {
                             const wx = ug[gw_off + 1] + bg[4 * h + 1];
                             const wy = ug[gw_off + 2] + bg[4 * h + 2];
                             const wz = ug[gw_off + 3] + bg[4 * h + 3];
-                            const p_v = 1.0 + g * g;
+                            const r_v = g * g;
+                            const p_v = 1.0 + r_v;
                             const inv = 1.0 / (p_v * p_v + wx * wx + wy * wy + wz * wz);
-                            const beta = quat.cayley(g, wx, wy, wz).beta;
+                            const gate = quat.cayley(g, wx, wy, wz);
 
                             @memset(d_dlt, 0.0);
                             for (0..qd_h) |k| {
-                                const err = quat.Quat{
-                                    .r = u_h[4 * k] - kv[4 * k],
-                                    .x = u_h[4 * k + 1] - kv[4 * k + 1],
-                                    .y = u_h[4 * k + 2] - kv[4 * k + 2],
-                                    .z = u_h[4 * k + 3] - kv[4 * k + 3],
-                                };
-                                const dq = quat.Quat.mul(beta, err);
+                                const uq = quat.Quat{ .r = u_h[4 * k], .x = u_h[4 * k + 1], .y = u_h[4 * k + 2], .z = u_h[4 * k + 3] };
+                                const kvq = quat.Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
+                                const dq = quat.Quat.sub(quat.Quat.mul(gate.gamma, uq), quat.Quat.mul(gate.beta, kvq));
                                 d_kv[4 * k] = dq.r;
                                 d_kv[4 * k + 1] = dq.x;
                                 d_kv[4 * k + 2] = dq.y;
@@ -673,39 +664,34 @@ pub const CpuModel = struct {
                                 d_a[mi] = da_acc;
                             }
 
-                            var dbt = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
+                            var dmu0 = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
+                            var dgm = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
                             for (0..qd_h) |k| {
-                                const err = quat.Quat{
-                                    .r = u_h[4 * k] - kv[4 * k],
-                                    .x = u_h[4 * k + 1] - kv[4 * k + 1],
-                                    .y = u_h[4 * k + 2] - kv[4 * k + 2],
-                                    .z = u_h[4 * k + 3] - kv[4 * k + 3],
-                                };
-                                const dd = quat.Quat{
-                                    .r = d_dlt[4 * k],
-                                    .x = d_dlt[4 * k + 1],
-                                    .y = d_dlt[4 * k + 2],
-                                    .z = d_dlt[4 * k + 3],
-                                };
-                                const bq = quat.Quat.mulBwd(beta, err, dd);
-                                dbt = quat.Quat.add(dbt, bq.da);
-                                du_h[4 * k] = bq.db.r;
-                                du_h[4 * k + 1] = bq.db.x;
-                                du_h[4 * k + 2] = bq.db.y;
-                                du_h[4 * k + 3] = bq.db.z;
-                                d_kv[4 * k] = -bq.db.r;
-                                d_kv[4 * k + 1] = -bq.db.x;
-                                d_kv[4 * k + 2] = -bq.db.y;
-                                d_kv[4 * k + 3] = -bq.db.z;
+                                const uq = quat.Quat{ .r = u_h[4 * k], .x = u_h[4 * k + 1], .y = u_h[4 * k + 2], .z = u_h[4 * k + 3] };
+                                const kvq = quat.Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
+                                const dd = quat.Quat{ .r = d_dlt[4 * k], .x = d_dlt[4 * k + 1], .y = d_dlt[4 * k + 2], .z = d_dlt[4 * k + 3] };
+                                const bg_q = quat.Quat.mulBwd(gate.gamma, uq, dd);
+                                const bb_q = quat.Quat.mulBwd(gate.beta, kvq, dd);
+                                dgm = quat.Quat.add(dgm, bg_q.da);
+                                dmu0 = quat.Quat.add(dmu0, bb_q.da);
+                                du_h[4 * k] = bg_q.db.r;
+                                du_h[4 * k + 1] = bg_q.db.x;
+                                du_h[4 * k + 2] = bg_q.db.y;
+                                du_h[4 * k + 3] = bg_q.db.z;
+                                d_kv[4 * k] = -bb_q.db.r;
+                                d_kv[4 * k + 1] = -bb_q.db.x;
+                                d_kv[4 * k + 2] = -bb_q.db.y;
+                                d_kv[4 * k + 3] = -bb_q.db.z;
                             }
 
-                            const d_inv = -2.0 * p_v * dbt.r + 2.0 * wx * dbt.x + 2.0 * wy * dbt.y + 2.0 * wz * dbt.z;
+                            const dmu = quat.Quat{ .r = dmu0.r + r_v * dgm.r, .x = dmu0.x + r_v * dgm.x, .y = dmu0.y + r_v * dgm.y, .z = dmu0.z + r_v * dgm.z };
+                            const dp_ex = dgm.r * (2.0 * p_v * inv) + dgm.x * gate.mu.x + dgm.y * gate.mu.y + dgm.z * gate.mu.z;
+                            const d_inv = 2.0 * (p_v * dmu.r - wx * dmu.x - wy * dmu.y - wz * dmu.z);
                             const d_den = -d_inv * inv * inv;
-                            const d_p = -2.0 * inv * dbt.r + 2.0 * p_v * d_den;
-                            const dg = 2.0 * g * d_p;
-                            const dwx = 2.0 * inv * dbt.x + 2.0 * wx * d_den;
-                            const dwy = 2.0 * inv * dbt.y + 2.0 * wy * d_den;
-                            const dwz = 2.0 * inv * dbt.z + 2.0 * wz * d_den;
+                            const dg = 2.0 * g * (2.0 * inv * dmu.r + 2.0 * p_v * d_den + dp_ex);
+                            const dwx = -2.0 * inv * dmu.x + 2.0 * wx * d_den;
+                            const dwy = -2.0 * inv * dmu.y + 2.0 * wy * d_den;
+                            const dwz = -2.0 * inv * dmu.z + 2.0 * wz * d_den;
                             d_ug[gw_off] = dg;
                             d_ug[gw_off + 1] = dwx;
                             d_ug[gw_off + 2] = dwy;

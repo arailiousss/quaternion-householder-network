@@ -792,7 +792,7 @@ pub const GpuModel = struct {
                     var pa = d_U_l;
                     var pb = d_ks_l;
                     var pc = d_ks_l;
-                    var pbt = d_bt_l;
+                    var pbt = d_gw_l;
                     var po = d_U_sc;
                     var pT = T_h;
                     var pDh = d_h;
@@ -1110,7 +1110,7 @@ pub const GpuModel = struct {
                         {
                             var pxn = d_Xn_l;
                             var paz = d_rtrl_tmp1;
-                            var pbt = d_bt_l;
+                            var pbt = d_gw_l;
                             var pbz = d_rtrl_tmp2;
                             var pB = B;
                             var pH = H;

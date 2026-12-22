@@ -35,19 +35,21 @@ test "Theorem 1A: Cayley contractivity & SU(2) unitary limit" {
             try std.testing.expect(std.math.isFinite(n2));
             try std.testing.expect(n2 <= 1.0 + 1.0e-6);
 
-            const p = 1.0 + g * g;
-            const exact = 1.0 - (4.0 * g * g) / (p * p + w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-            try std.testing.expectApproxEqAbs(exact, n2, 1.0e-5);
-
+            const r = g * g;
+            const p = 1.0 + r;
+            const diss = (4.0 * r) / (p * p + w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+            try std.testing.expectApproxEqAbs(1.0 - diss, n2, 1.0e-5);
+            try std.testing.expectApproxEqAbs(r * diss, gate.gamma.normSq(), 1.0e-4 * @max(@as(f32, 1.0), gate.gamma.normSq()));
             if (g == 0.0) {
                 try std.testing.expectApproxEqAbs(@as(f32, 1.0), n2, 1.0e-5);
+                try std.testing.expectApproxEqAbs(u.normSq(), quat.step1d(u, u, gate).normSq(), 1.0e-4);
+            } else if (w[0] == 0.0 and w[1] == 0.0 and w[2] == 0.0) {
+                const fp = quat.step1d(u, u, gate);
+                try std.testing.expectApproxEqAbs(u.r, fp.r, 1.0e-5);
+                try std.testing.expectApproxEqAbs(u.x, fp.x, 1.0e-5);
+                try std.testing.expectApproxEqAbs(u.y, fp.y, 1.0e-5);
+                try std.testing.expectApproxEqAbs(u.z, fp.z, 1.0e-5);
             }
-            // Unit DC gain: constant input `u` is an exact fixed point.
-            const fp = quat.step1d(u, u, gate);
-            try std.testing.expectApproxEqAbs(u.r, fp.r, 1.0e-5);
-            try std.testing.expectApproxEqAbs(u.x, fp.x, 1.0e-5);
-            try std.testing.expectApproxEqAbs(u.y, fp.y, 1.0e-5);
-            try std.testing.expectApproxEqAbs(u.z, fp.z, 1.0e-5);
         }
     }
 }
