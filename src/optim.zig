@@ -264,31 +264,25 @@ const GpuMuonOptimizer = struct {
         d_X1_16: cu.CUdeviceptr,
         d_psq: cu.CUdeviceptr,
     ) void {
+        std.debug.assert(R <= C);
         const mat_elems: u32 = R * C;
-        const tot_mat_elems: usize = @as(usize, n_mat) * @as(usize, mat_elems);
         const mu_beta: f32 = 0.95;
         cu.launch(eng.k.muon_nesterov_sq, .{ n_mat, 16, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, self.d_scale_norm, d_mat_offs, d_scratch, d_psq, mat_elems, mu_beta }, "muon_nest");
         cu.launch(eng.k.muon_norm_to_f16, .{ n_mat, 16, 1 }, 256, eng.stream, .{ d_scratch, d_psq, d_X0_16, mat_elems }, "muon_norm");
 
         const st_x: usize = @as(usize, R) * @as(usize, C);
-        const tall = R >= C;
-        const S: u32 = if (tall) C else R;
-        const st_a: usize = @as(usize, S) * @as(usize, S);
+        const st_a: usize = @as(usize, R) * @as(usize, R);
         const tot_a: usize = @as(usize, n_mat) * st_a;
         const d_A_16 = d_scratch;
         const d_B_16 = d_scratch + ((tot_a * @sizeOf(u16) + 255) & ~@as(usize, 255));
+        const n_blk: u32 = (R + 127) >> 7;
+        const n_tri: u32 = n_blk * (n_blk + 1) / 2;
         var d_cur = d_X0_16;
         var d_nxt = d_X1_16;
         for (POLAR_EXPRESS_COEFFS) |pe| {
-            cu.gemmStridedBatchedRowMajorFP16(eng.blas, if (tall) cu.CUBLAS_OP_T else cu.CUBLAS_OP_N, if (tall) cu.CUBLAS_OP_N else cu.CUBLAS_OP_T, S, S, if (tall) R else C, 1.0, d_cur, st_x, d_cur, st_x, 0.0, d_A_16, st_a, n_mat);
-            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_B_16, d_A_16, tot_a * @sizeOf(u16), eng.stream), "muon_cp_a");
-            cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, S, S, S, pe[2], d_A_16, st_a, d_A_16, st_a, pe[1], d_B_16, st_a, n_mat);
-            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_nxt, d_cur, tot_mat_elems * @sizeOf(u16), eng.stream), "muon_cp_x");
-            if (tall) {
-                cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, C, 1.0, d_cur, st_x, d_B_16, st_a, pe[0], d_nxt, st_x, n_mat);
-            } else {
-                cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, R, 1.0, d_B_16, st_a, d_cur, st_x, pe[0], d_nxt, st_x, n_mat);
-            }
+            cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_A_16, R, C, @as(f32, 1.0), @as(f32, 0.0), @as(f32, 0.0) }, "muon_syrk_a");
+            cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_A_16, d_A_16, d_B_16, R, R, pe[2], pe[1], pe[0] }, "muon_syrk_b");
+            cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, R, 1.0, d_B_16, st_a, d_cur, st_x, 0.0, d_nxt, st_x, n_mat);
             std.mem.swap(cu.CUdeviceptr, &d_cur, &d_nxt);
         }
         const lr_muon: f32 = cfg.lr * @sqrt(@as(f32, @floatFromInt(R)) / @as(f32, @floatFromInt(C))) / @sqrt(@as(f32, @floatFromInt(self.lay.L)));
@@ -304,70 +298,14 @@ const GpuMuonOptimizer = struct {
         const n_emb: u32 = 256 * D;
         const n_dec: u32 = @intCast(self.lay.n_decay);
         const n_bias: u32 = @intCast(self.lay.n_total - self.lay.n_decay);
+        const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
+        const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
         // 1. Factored Resolvent Adam on E[256, D] and b_g[L, D] (zero clamps)
-        {
-            var pg = model.d_grad_f32;
-            var psn = self.d_scale_norm;
-            var pr = self.d_r_state;
-            var pnr: u32 = 256;
-            var pd = D;
-            var pid = inv_D;
-            var pb2 = cfg.beta2;
-            var args = [_]*anyopaque{ @ptrCast(&pg), @ptrCast(&psn), @ptrCast(&pr), @ptrCast(&pnr), @ptrCast(&pd), @ptrCast(&pid), @ptrCast(&pb2) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.resolvent_adam_row_stats, 64, 1, 1, 128, 1, 1, 0, eng.stream, &args, null), "radam_r");
-        }
-        {
-            var pg = model.d_grad_f32;
-            var psn = self.d_scale_norm;
-            var pc = self.d_c_state;
-            var pd = D;
-            var pid = inv_D;
-            var pb2 = cfg.beta2;
-            var args = [_]*anyopaque{ @ptrCast(&pg), @ptrCast(&psn), @ptrCast(&pc), @ptrCast(&pd), @ptrCast(&pid), @ptrCast(&pb2) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.resolvent_adam_col_stats, 1, (D + 31) / 32, 1, 256, 1, 1, 0, eng.stream, &args, null), "radam_c");
-        }
-        {
-            var pc = self.d_c_state;
-            var pim = self.d_inv_mean_c;
-            var pd = D;
-            var pid = inv_D;
-            var ps0 = sigma0_sq;
-            var args = [_]*anyopaque{ @ptrCast(&pc), @ptrCast(&pim), @ptrCast(&pd), @ptrCast(&pid), @ptrCast(&ps0) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.resolvent_adam_col_mean, 1, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "radam_cm");
-        }
-        {
-            var pwf = model.d_W_f32;
-            var pwb = model.d_W_bf16;
-            var pg = model.d_grad_f32;
-            var pm = self.d_m_f32;
-            var pr = self.d_r_state;
-            var pc = self.d_c_state;
-            var pim = self.d_inv_mean_c;
-            var pvb = self.d_vb_state;
-            var psn = self.d_scale_norm;
-            var pne = n_emb;
-            var pnd = n_dec;
-            var pnb = n_bias;
-            var pd = D;
-            var plr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
-            var plr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
-            var pb1 = cfg.beta1;
-            var pb2 = cfg.beta2;
-            var ps0 = sigma0_sq;
-            var pwd = cfg.wd;
-            var pem = self.emb_lr_mult;
-            var plm = self.d_layer_mults;
-            var args = [_]*anyopaque{
-                @ptrCast(&pwf),   @ptrCast(&pwb), @ptrCast(&pg),  @ptrCast(&pm),
-                @ptrCast(&pr),    @ptrCast(&pc),  @ptrCast(&pim), @ptrCast(&pvb),
-                @ptrCast(&psn),   @ptrCast(&pne), @ptrCast(&pnd), @ptrCast(&pnb),
-                @ptrCast(&pd),    @ptrCast(&plr_e), @ptrCast(&plr_b), @ptrCast(&pb1),
-                @ptrCast(&pb2),   @ptrCast(&ps0), @ptrCast(&pwd), @ptrCast(&pem),
-                @ptrCast(&plm),
-            };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.muon_radam_emb_bias, (n_emb + n_bias + 255) / 256, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "radam_upd");
-        }
+        cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
+        cu.launch(eng.k.resolvent_adam_col_stats, .{ 1, (D + 31) / 32, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_c_state, D, inv_D, cfg.beta2 }, "radam_c");
+        cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
+        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
         // 2. Chunked NS-5 orthogonalization on all 2D operator matrices
         const mark = eng.work_arena.mark();
@@ -429,24 +367,8 @@ const GpuMuonOptimizer = struct {
                 d_loss + off * @sizeOf(f32),
             );
         }
-        {
-            var pg = model.d_grad_f32;
-            var psq = self.d_partial_sq;
-            var pnt = n_tot;
-            var pinv = inv_toks;
-            var args = [_]*anyopaque{ @ptrCast(&pg), @ptrCast(&psq), @ptrCast(&pnt), @ptrCast(&pinv) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.grad_norm_partial_sq, n_blk, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "gnorm");
-        }
-        {
-            var psq = self.d_partial_sq;
-            var pls = d_loss;
-            var psn = self.d_scale_norm;
-            var pnb = n_blk;
-            var plt = t_u32;
-            var pinv = inv_toks;
-            var args = [_]*anyopaque{ @ptrCast(&psq), @ptrCast(&pls), @ptrCast(&psn), @ptrCast(&pnb), @ptrCast(&plt), @ptrCast(&pinv) };
-            cu.checkCu(cu.cuLaunchKernel(eng.k.finalize_step_telemetry, 1, 1, 1, 256, 1, 1, 0, eng.stream, &args, null), "telem");
-        }
+        cu.launch(eng.k.grad_norm_partial_sq, .{ n_blk, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_partial_sq, n_tot, inv_toks }, "gnorm");
+        cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, d_loss, self.d_scale_norm, n_blk, t_u32, inv_toks }, "telem");
         self.enqueueMuonUpdate(eng, model, cfg);
     }
 

@@ -79,19 +79,7 @@ pub extern "c" fn cuMemsetD32Async(dstDevice: CUdeviceptr, ui: u32, N: usize, hS
 
 pub extern "c" fn cuModuleLoadData(module: *CUmodule, image: *const anyopaque) CUresult;
 pub extern "c" fn cuModuleGetFunction(hfunc: *CUfunction, hmod: CUmodule, name: [*:0]const u8) CUresult;
-pub extern "c" fn cuLaunchKernel(
-    f: CUfunction,
-    gridDimX: c_uint,
-    gridDimY: c_uint,
-    gridDimZ: c_uint,
-    blockDimX: c_uint,
-    blockDimY: c_uint,
-    blockDimZ: c_uint,
-    sharedMemBytes: c_uint,
-    hStream: CUstream,
-    kernelParams: ?[*]*anyopaque,
-    extra: ?[*]*anyopaque,
-) CUresult;
+pub extern "c" fn cuLaunchKernel(f: CUfunction, gx: c_uint, gy: c_uint, gz: c_uint, bx: c_uint, by: c_uint, bz: c_uint, smem: c_uint, hStream: CUstream, params: ?[*]*anyopaque, extra: ?[*]*anyopaque) CUresult;
 
 pub extern "c" fn cuStreamCreate(phStream: *CUstream, Flags: c_uint) CUresult;
 pub extern "c" fn cuStreamDestroy_v2(hStream: CUstream) CUresult;
@@ -115,52 +103,8 @@ pub extern "c" fn cublasCreate_v2(handle: *cublasHandle_t) cublasStatus_t;
 pub extern "c" fn cublasDestroy_v2(handle: cublasHandle_t) cublasStatus_t;
 pub extern "c" fn cublasSetStream_v2(handle: cublasHandle_t, streamId: CUstream) cublasStatus_t;
 pub extern "c" fn cublasSetWorkspace_v2(handle: cublasHandle_t, workspace: ?*anyopaque, workspaceSizeInBytes: usize) cublasStatus_t;
-pub extern "c" fn cublasGemmEx(
-    handle: cublasHandle_t,
-    transa: c_int,
-    transb: c_int,
-    m: c_int,
-    n: c_int,
-    k: c_int,
-    alpha: *const anyopaque,
-    A: CUdeviceptr,
-    Atype: c_int,
-    lda: c_int,
-    B: CUdeviceptr,
-    Btype: c_int,
-    ldb: c_int,
-    beta: *const anyopaque,
-    C: CUdeviceptr,
-    Ctype: c_int,
-    ldc: c_int,
-    computeType: c_int,
-    algo: c_int,
-) cublasStatus_t;
-pub extern "c" fn cublasGemmStridedBatchedEx(
-    handle: cublasHandle_t,
-    transa: c_int,
-    transb: c_int,
-    m: c_int,
-    n: c_int,
-    k: c_int,
-    alpha: *const anyopaque,
-    A: CUdeviceptr,
-    Atype: c_int,
-    lda: c_int,
-    strideA: c_longlong,
-    B: CUdeviceptr,
-    Btype: c_int,
-    ldb: c_int,
-    strideB: c_longlong,
-    beta: *const anyopaque,
-    C: CUdeviceptr,
-    Ctype: c_int,
-    ldc: c_int,
-    strideC: c_longlong,
-    batchCount: c_int,
-    computeType: c_int,
-    algo: c_int,
-) cublasStatus_t;
+pub extern "c" fn cublasGemmEx(handle: cublasHandle_t, transa: c_int, transb: c_int, m: c_int, n: c_int, k: c_int, alpha: *const anyopaque, A: CUdeviceptr, Atype: c_int, lda: c_int, B: CUdeviceptr, Btype: c_int, ldb: c_int, beta: *const anyopaque, C: CUdeviceptr, Ctype: c_int, ldc: c_int, computeType: c_int, algo: c_int) cublasStatus_t;
+pub extern "c" fn cublasGemmStridedBatchedEx(handle: cublasHandle_t, transa: c_int, transb: c_int, m: c_int, n: c_int, k: c_int, alpha: *const anyopaque, A: CUdeviceptr, Atype: c_int, lda: c_int, strideA: c_longlong, B: CUdeviceptr, Btype: c_int, ldb: c_int, strideB: c_longlong, beta: *const anyopaque, C: CUdeviceptr, Ctype: c_int, ldc: c_int, strideC: c_longlong, batchCount: c_int, computeType: c_int, algo: c_int) cublasStatus_t;
 
 pub inline fn checkCu(rc: c_int, comptime label: []const u8) void {
     if (rc != 0) std.debug.panic("CUDA/cuBLAS error in {s}: rc={d}", .{ label, rc });
@@ -198,244 +142,44 @@ pub fn queryDeviceCaps(dev: CUdevice) struct { sm: i32, free_bytes: usize, total
 }
 
 /// Row-major `C [M, N] = alpha * opA(A) * opB(B) + beta * C` via column-major identity `C^T = opB(B)^T * opA(A)^T`.
-pub inline fn gemmRowMajor(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    typeA: c_int,
-    d_B: CUdeviceptr,
-    typeB: c_int,
-    beta: f32,
-    d_C: CUdeviceptr,
-    typeC: c_int,
-) void {
+pub inline fn gemmRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, d_B: CUdeviceptr, typeB: c_int, beta: f32, d_C: CUdeviceptr, typeC: c_int) void {
     var al = alpha;
     var be = beta;
     const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
     const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    const ldc: c_int = @intCast(n);
-    const rc = cublasGemmEx(
-        blas,
-        opB_row,
-        opA_row,
-        @intCast(n),
-        @intCast(m),
-        @intCast(k),
-        &al,
-        d_B,
-        typeB,
-        ldb,
-        d_A,
-        typeA,
-        lda,
-        &be,
-        d_C,
-        typeC,
-        ldc,
-        CUBLAS_COMPUTE_32F,
-        CUBLAS_GEMM_DEFAULT_TENSOR_OP,
-    );
+    const rc = cublasGemmEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), &al, d_B, typeB, ldb, d_A, typeA, lda, &be, d_C, typeC, @intCast(n), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
     if (rc != 0) std.debug.panic("cublasGemmEx failed: rc={d} (M={d}, N={d}, K={d})", .{ rc, m, n, k });
 }
 
-inline fn gemmStridedBatchedRowMajorCompute(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    strideA: usize,
-    d_B: CUdeviceptr,
-    strideB: usize,
-    beta: f32,
-    d_C: CUdeviceptr,
-    strideC: usize,
-    batch_count: u32,
-    compute_type: c_int,
-    comptime label: []const u8,
-) void {
-    var al = alpha;
-    var be = beta;
+inline fn gemmStridedBatchedCore(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha_ptr: *const anyopaque, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta_ptr: *const anyopaque, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32, compute_type: c_int, comptime label: []const u8) void {
     const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
     const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    const ldc: c_int = @intCast(n);
-    const rc = cublasGemmStridedBatchedEx(
-        blas,
-        opB_row,
-        opA_row,
-        @intCast(n),
-        @intCast(m),
-        @intCast(k),
-        @ptrCast(&al),
-        d_B,
-        CUDA_R_32F,
-        ldb,
-        @intCast(strideB),
-        d_A,
-        CUDA_R_32F,
-        lda,
-        @intCast(strideA),
-        @ptrCast(&be),
-        d_C,
-        CUDA_R_32F,
-        ldc,
-        @intCast(strideC),
-        @intCast(batch_count),
-        compute_type,
-        CUBLAS_GEMM_DEFAULT_TENSOR_OP,
-    );
+    const rc = cublasGemmStridedBatchedEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), alpha_ptr, d_B, typeB, ldb, @intCast(strideB), d_A, typeA, lda, @intCast(strideA), beta_ptr, d_C, typeC, @intCast(n), @intCast(strideC), @intCast(batch_count), compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
     checkCu(rc, label);
 }
 
-pub inline fn gemmStridedBatchedRowMajor(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    typeA: c_int,
-    strideA: usize,
-    d_B: CUdeviceptr,
-    typeB: c_int,
-    strideB: usize,
-    beta: f32,
-    d_C: CUdeviceptr,
-    typeC: c_int,
-    strideC: usize,
-    batch_count: u32,
-) void {
+pub inline fn gemmStridedBatchedRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32) void {
     var al = alpha;
     var be = beta;
-    const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
-    const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    const ldc: c_int = @intCast(n);
-    const rc = cublasGemmStridedBatchedEx(
-        blas,
-        opB_row,
-        opA_row,
-        @intCast(n),
-        @intCast(m),
-        @intCast(k),
-        @ptrCast(&al),
-        d_B,
-        typeB,
-        ldb,
-        @intCast(strideB),
-        d_A,
-        typeA,
-        lda,
-        @intCast(strideA),
-        @ptrCast(&be),
-        d_C,
-        typeC,
-        ldc,
-        @intCast(strideC),
-        @intCast(batch_count),
-        CUBLAS_COMPUTE_32F,
-        CUBLAS_GEMM_DEFAULT_TENSOR_OP,
-    );
-    checkCu(rc, "cublasGemmStridedBatchedEx");
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, typeA, strideA, d_B, typeB, strideB, @ptrCast(&be), d_C, typeC, strideC, batch_count, CUBLAS_COMPUTE_32F, "cublasGemmStridedBatchedEx");
 }
 
-pub inline fn gemmStridedBatchedRowMajorFP16(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    strideA: usize,
-    d_B: CUdeviceptr,
-    strideB: usize,
-    beta: f32,
-    d_C: CUdeviceptr,
-    strideC: usize,
-    batch_count: u32,
-) void {
+pub inline fn gemmStridedBatchedRowMajorFP16(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
     var al: f16 = @floatCast(alpha);
     var be: f16 = @floatCast(beta);
-    const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
-    const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    const ldc: c_int = @intCast(n);
-    const rc = cublasGemmStridedBatchedEx(
-        blas,
-        opB_row,
-        opA_row,
-        @intCast(n),
-        @intCast(m),
-        @intCast(k),
-        @ptrCast(&al),
-        d_B,
-        CUDA_R_16F,
-        ldb,
-        @intCast(strideB),
-        d_A,
-        CUDA_R_16F,
-        lda,
-        @intCast(strideA),
-        @ptrCast(&be),
-        d_C,
-        CUDA_R_16F,
-        ldc,
-        @intCast(strideC),
-        @intCast(batch_count),
-        CUBLAS_COMPUTE_16F,
-        CUBLAS_GEMM_DEFAULT_TENSOR_OP,
-    );
-    checkCu(rc, "cublasGemmStridedBatchedEx(FP16)");
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_16F, strideA, d_B, CUDA_R_16F, strideB, @ptrCast(&be), d_C, CUDA_R_16F, strideC, batch_count, CUBLAS_COMPUTE_16F, "cublasGemmStridedBatchedEx(FP16)");
 }
 
-pub inline fn gemmStridedBatchedRowMajorTF32(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    strideA: usize,
-    d_B: CUdeviceptr,
-    strideB: usize,
-    beta: f32,
-    d_C: CUdeviceptr,
-    strideC: usize,
-    batch_count: u32,
-) void {
-    gemmStridedBatchedRowMajorCompute(blas, opA_row, opB_row, m, n, k, alpha, d_A, strideA, d_B, strideB, beta, d_C, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_TF32, "cublasGemmStridedBatchedEx(TF32)");
+pub inline fn gemmStridedBatchedRowMajorTF32(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
+    var al = alpha;
+    var be = beta;
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, @ptrCast(&be), d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_TF32, "cublasGemmStridedBatchedEx(TF32)");
 }
 
-pub inline fn gemmStridedBatchedRowMajorBF16Fast(
-    blas: cublasHandle_t,
-    opA_row: c_int,
-    opB_row: c_int,
-    m: u32,
-    n: u32,
-    k: u32,
-    alpha: f32,
-    d_A: CUdeviceptr,
-    strideA: usize,
-    d_B: CUdeviceptr,
-    strideB: usize,
-    beta: f32,
-    d_C: CUdeviceptr,
-    strideC: usize,
-    batch_count: u32,
-) void {
-    gemmStridedBatchedRowMajorCompute(blas, opA_row, opB_row, m, n, k, alpha, d_A, strideA, d_B, strideB, beta, d_C, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_16BF, "cublasGemmStridedBatchedEx(FAST_16BF)");
+pub inline fn gemmStridedBatchedRowMajorBF16Fast(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
+    var al = alpha;
+    var be = beta;
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, @ptrCast(&be), d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_16BF, "cublasGemmStridedBatchedEx(FAST_16BF)");
 }
 
 pub fn pinRegionInL2Sram(dev: CUdevice, stream: CUstream, d_base: CUdeviceptr, num_bytes: usize) usize {
