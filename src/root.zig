@@ -76,7 +76,7 @@ test "Theorem 1B: quaternion algebra & mulBwd finite-difference check" {
 
     // Central finite-difference check on `mulBwd`.
     const grads = quat.Quat.mulBwd(a, b, dc);
-    const eps: f32 = 1.0e-3;
+    const eps: f32 = 2.0e-3;
     const dot4 = struct {
         fn f(p: quat.Quat, q: quat.Quat) f32 {
             return p.r * q.r + p.x * q.x + p.y * q.y + p.z * q.z;
@@ -119,7 +119,7 @@ test "Theorem 2A: 2D Householder with M=1 reduces identically to 1D Cayley" {
             @sin(tf * 0.9), -@cos(tf * 0.4), @sin(tf * 0.2), @cos(tf * 1.3),
         };
         const gate = quat.cayley(0.15 * @sin(tf), 0.4 * @cos(tf), -0.3 * @sin(tf * 0.5), 0.25);
-        quat.step2d(&H2d, &u, &one, &one, gate, 1.0, &kv, &dlt, &y);
+        quat.step2d(&H2d, &u, &one, &one, gate, &one, &kv, &dlt, &y);
         for (0..D / 4) |k| {
             const hn = quat.step1d(
                 .{ .r = h1d[4 * k], .x = h1d[4 * k + 1], .y = h1d[4 * k + 2], .z = h1d[4 * k + 3] },
@@ -164,6 +164,8 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
     var y: [D]f32 = undefined;
     var prev_c = norm0;
 
+    const one_al: [M]f32 = @splat(1.0);
+    var slot_al: [M]f32 = undefined;
     for (0..256) |_| {
         for (&raw_a) |*v| v.* = @floatCast(rng.floatNorm(f64));
         _ = quat.l2Normalize(&raw_a, &a);
@@ -172,9 +174,9 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
         const wz: f32 = @floatCast(rng.floatNorm(f64));
         const g: f32 = @floatCast(0.2 + @abs(rng.floatNorm(f64)));
 
-        const d_g: f32 = @floatCast(0.1 + @abs(rng.floatNorm(f64)));
-        quat.step2d(&H_u, &zero_u, &a, &a, quat.cayley(0.0, wx, wy, wz), 1.0, &kv, &dlt, &y);
-        quat.step2d(&H, &zero_u, &a, &a, quat.cayley(g, wx, wy, wz), quat.globalDecay(d_g), &kv, &dlt, &y);
+        for (&slot_al) |*v| v.* = quat.globalDecay(@floatCast(0.1 + @abs(rng.floatNorm(f64))));
+        quat.step2d(&H_u, &zero_u, &a, &a, quat.cayley(0.0, wx, wy, wz), &one_al, &kv, &dlt, &y);
+        quat.step2d(&H, &zero_u, &a, &a, quat.cayley(g, wx, wy, wz), &slot_al, &kv, &dlt, &y);
 
         const cur_c = @sqrt(froSq(&H));
         try std.testing.expect(cur_c <= prev_c + 1.0e-5);
@@ -188,9 +190,9 @@ test "Theorem 7: dyadic parameter counts & 40-byte RTRANCKP header" {
     const t1 = ckpt.tierDims(1);
     const t2 = ckpt.tierDims(2);
     const t3 = ckpt.tierDims(3);
-    try std.testing.expectEqual(@as(usize, 1_074_176), ckpt.Layout.compute(t1.D, t1.L, t1.M).n_total);
-    try std.testing.expectEqual(@as(usize, 8_163_328), ckpt.Layout.compute(t2.D, t2.L, t2.M).n_total);
-    try std.testing.expectEqual(@as(usize, 64_372_736), ckpt.Layout.compute(t3.D, t3.L, t3.M).n_total);
+    try std.testing.expectEqual(@as(usize, 1_078_272), ckpt.Layout.compute(t1.D, t1.L, t1.M).n_total);
+    try std.testing.expectEqual(@as(usize, 8_212_480), ckpt.Layout.compute(t2.D, t2.L, t2.M).n_total);
+    try std.testing.expectEqual(@as(usize, 64_831_488), ckpt.Layout.compute(t3.D, t3.L, t3.M).n_total);
     try std.testing.expectEqual(@as(usize, 11_264), ckpt.Layout.compute(t1.D, t1.L, t1.M).stateFloats() * 4);
     try std.testing.expectEqual(@as(usize, 77_824), ckpt.Layout.compute(t2.D, t2.L, t2.M).stateFloats() * 4);
     try std.testing.expectEqual(@as(usize, 573_440), ckpt.Layout.compute(t3.D, t3.L, t3.M).stateFloats() * 4);
@@ -254,6 +256,7 @@ fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
         if (m.lay.is1d(l)) continue;
         const bg = m.W[m.lay.offBG(l)..];
         const win = m.W[m.lay.offWIn(l)..];
+        const m_h = m.lay.mHead();
         for (0..H) |h| {
             const hf: f32 = @floatFromInt(h);
             bg[4 * h + 1] = 0.35 - 0.05 * hf;
@@ -265,6 +268,7 @@ fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
                     v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
                 }
             }
+            for (0..m_h) |mi| bg[4 * H + h * m_h + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
         }
     }
 }
@@ -321,14 +325,14 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offWIn(3) + (2 * D + 2 * hm3) * D + 2,
         model.lay.offWIn(3) + (2 * D + 2 * hm3 + 13) * D + 1,
         model.lay.offWIn(3) + (2 * D + 2 * hm3 + 16) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 18) * D + 5,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 16 + hm3 - 1) * D + 5,
         model.lay.offWOut(3) + 9,
         model.lay.offBG(3) + 0,
         model.lay.offBG(3) + 2,
         model.lay.offBG(3) + 8,
         model.lay.offBG(3) + 14,
         model.lay.offBG(3) + 16,
-        model.lay.offBG(3) + 19,
+        model.lay.offBG(3) + 16 + hm3 - 1,
     };
 
     const eps: f32 = 2.0e-3;
@@ -648,7 +652,7 @@ test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
     defer t1.deinit(gpa);
     var t2 = try expand.expandBlockDiagVH(gpa, &t1, &t1, &t1, &t1);
     defer t2.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 8_163_328), t2.lay.n_total);
+    try std.testing.expectEqual(@as(usize, 8_212_480), t2.lay.n_total);
     var logits: [256]f32 = undefined;
     const bpb = try t2.evalBytesBpb(gpa, "Quaternion Householder", &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);

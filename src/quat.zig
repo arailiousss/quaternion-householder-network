@@ -111,14 +111,14 @@ pub inline fn globalDecay(d: f32) f32 {
     return 1.0 / (1.0 + d * d);
 }
 
-/// Per-head `2D` Gated Householder recurrence: `H = alpha * (I - beta a a^T) H + gamma a u^T`, `y = q^T H`.
+/// Per-head `2D` Slot-Gated Householder recurrence: `H = (I - beta a a^T) Diag(alpha) H + gamma a u^T`, `y = q^T H`.
 pub fn step2d(
     H: []f32,
     u: []const f32,
     a: []const f32,
     q: []const f32,
     gate: CayleyGate,
-    alpha: f32,
+    alpha: []const f32,
     kv: []f32,
     dlt: []f32,
     y: []f32,
@@ -127,15 +127,15 @@ pub fn step2d(
     const D = u.len;
     @memset(kv, 0.0);
     for (0..M) |mi| {
-        const am = a[mi];
+        const aam = a[mi] * alpha[mi];
         const row = H[mi * D ..][0..D];
-        for (0..D) |j| kv[j] = @mulAdd(f32, am, row[j], kv[j]);
+        for (0..D) |j| kv[j] = @mulAdd(f32, aam, row[j], kv[j]);
     }
     const qd = D >> 2;
     for (0..qd) |k| {
         const uq = Quat{ .r = u[4 * k], .x = u[4 * k + 1], .y = u[4 * k + 2], .z = u[4 * k + 3] };
-        const akvq = Quat{ .r = alpha * kv[4 * k], .x = alpha * kv[4 * k + 1], .y = alpha * kv[4 * k + 2], .z = alpha * kv[4 * k + 3] };
-        const qv = Quat.sub(Quat.mul(gate.gamma, uq), Quat.mul(gate.beta, akvq));
+        const kvq = Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
+        const qv = Quat.sub(Quat.mul(gate.gamma, uq), Quat.mul(gate.beta, kvq));
         dlt[4 * k] = qv.r;
         dlt[4 * k + 1] = qv.x;
         dlt[4 * k + 2] = qv.y;
@@ -144,10 +144,11 @@ pub fn step2d(
     @memset(y, 0.0);
     for (0..M) |mi| {
         const am = a[mi];
+        const alm = alpha[mi];
         const qm = q[mi];
         const row = H[mi * D ..][0..D];
         for (0..D) |j| {
-            row[j] = @mulAdd(f32, am, dlt[j], alpha * row[j]);
+            row[j] = @mulAdd(f32, am, dlt[j], alm * row[j]);
             y[j] = @mulAdd(f32, qm, row[j], y[j]);
         }
     }

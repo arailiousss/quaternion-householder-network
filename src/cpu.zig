@@ -11,6 +11,7 @@ pub const Scratch = struct {
     y: []f32,
     a: []f32,
     q: []f32,
+    al: []f32,
     kv: []f32,
     dlt: []f32,
 
@@ -27,10 +28,12 @@ pub const Scratch = struct {
         errdefer gpa.free(a);
         const q = try gpa.alloc(f32, M);
         errdefer gpa.free(q);
+        const al = try gpa.alloc(f32, M);
+        errdefer gpa.free(al);
         const kv = try gpa.alloc(f32, D);
         errdefer gpa.free(kv);
         const dlt = try gpa.alloc(f32, D);
-        return .{ .x = x, .x_n = x_n, .ug = ug, .y = y, .a = a, .q = q, .kv = kv, .dlt = dlt };
+        return .{ .x = x, .x_n = x_n, .ug = ug, .y = y, .a = a, .q = q, .al = al, .kv = kv, .dlt = dlt };
     }
 
     pub fn deinit(self: *Scratch, gpa: std.mem.Allocator) void {
@@ -40,6 +43,7 @@ pub const Scratch = struct {
         gpa.free(self.y);
         gpa.free(self.a);
         gpa.free(self.q);
+        gpa.free(self.al);
         gpa.free(self.kv);
         gpa.free(self.dlt);
     }
@@ -94,9 +98,11 @@ pub const CpuModel = struct {
                     const g_row = 2 * D + 2 * hm + 4 * h;
                     for (win[g_row * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
                     bg[4 * h] = 1.0;
-                    bg[4 * H + h] = @floatCast(d_init);
-                    const d_row = 2 * D + 2 * hm + 4 * H + h;
-                    for (win[d_row * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * (d_init * std_u));
+                    for (0..m_h) |mi| {
+                        bg[4 * H + h * m_h + mi] = @floatCast(d_init);
+                        const d_row = 2 * D + 2 * hm + 4 * H + h * m_h + mi;
+                        for (win[d_row * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * (d_init * std_u));
+                    }
                 }
             }
             for (wout) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_out);
@@ -181,8 +187,9 @@ pub const CpuModel = struct {
                         s.ug[gw_off + 2] + bg[4 * h + 2],
                         s.ug[gw_off + 3] + bg[4 * h + 3],
                     );
-                    const alpha = quat.globalDecay(s.ug[2 * D + 2 * hm + 4 * H + h] + bg[4 * H + h]);
-                    quat.step2d(H_lh, s.ug[h * d_h ..][0..d_h], s.a[0..m_h], s.q[0..m_h], gate, alpha, s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h]);
+                    const d_off = 2 * D + 2 * hm + 4 * H + h * m_h;
+                    for (0..m_h) |mi| s.al[mi] = quat.globalDecay(s.ug[d_off + mi] + bg[4 * H + h * m_h + mi]);
+                    quat.step2d(H_lh, s.ug[h * d_h ..][0..d_h], s.a[0..m_h], s.q[0..m_h], gate, s.al[0..m_h], s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h]);
                 }
                 for (0..qd) |k| {
                     const zq = quat.Quat{ .r = s.ug[D + 4 * k], .x = s.ug[D + 4 * k + 1], .y = s.ug[D + 4 * k + 2], .z = s.ug[D + 4 * k + 3] };
@@ -359,6 +366,10 @@ pub const CpuModel = struct {
         defer gpa.free(d_a);
         const d_q = try gpa.alloc(f32, m_h);
         defer gpa.free(d_q);
+        const al_buf = try gpa.alloc(f32, m_h);
+        defer gpa.free(al_buf);
+        const d_al = try gpa.alloc(f32, m_h);
+        defer gpa.free(d_al);
 
         for (0..B) |b| {
             @memset(d_logits, 0.0);
@@ -429,9 +440,10 @@ pub const CpuModel = struct {
                                 ug[gw_off + 2] + bg[4 * h + 2],
                                 ug[gw_off + 3] + bg[4 * h + 3],
                             );
-                            const alpha = quat.globalDecay(ug[2 * D + 2 * hm + 4 * H + h] + bg[4 * H + h]);
+                            const d_off = 2 * D + 2 * hm + 4 * H + h * m_h;
+                            for (0..m_h) |mi| al_buf[mi] = quat.globalDecay(ug[d_off + mi] + bg[4 * H + h * m_h + mi]);
                             const kv = kv_all[slot2 * D + h * d_h ..][0..d_h];
-                            quat.step2d(H_lh, ug[h * d_h ..][0..d_h], a_buf, q_buf, gate, alpha, kv, d_dlt, y[h * d_h ..][0..d_h]);
+                            quat.step2d(H_lh, ug[h * d_h ..][0..d_h], a_buf, q_buf, gate, al_buf, kv, d_dlt, y[h * d_h ..][0..d_h]);
                             @memcpy(H2d_post[slot2 * st2d + h * mhdh ..][0..mhdh], H_lh);
                         }
                     }
@@ -649,32 +661,32 @@ pub const CpuModel = struct {
                             const inv = 1.0 / (p_v * p_v + wx * wx + wy * wy + wz * wz);
                             const gate = quat.cayley(g, wx, wy, wz);
 
-                            const d_off = 2 * D + 2 * hm + 4 * H + h;
-                            const d_val = ug[d_off] + bg[4 * H + h];
-                            const alpha = quat.globalDecay(d_val);
+                            const d_off = 2 * D + 2 * hm + 4 * H + h * m_h;
+                            for (0..m_h) |mi| al_buf[mi] = quat.globalDecay(ug[d_off + mi] + bg[4 * H + h * m_h + mi]);
 
                             @memset(d_dlt, 0.0);
                             for (0..qd_h) |k| {
                                 const uq = quat.Quat{ .r = u_h[4 * k], .x = u_h[4 * k + 1], .y = u_h[4 * k + 2], .z = u_h[4 * k + 3] };
-                                const akvq = quat.Quat{ .r = alpha * kv[4 * k], .x = alpha * kv[4 * k + 1], .y = alpha * kv[4 * k + 2], .z = alpha * kv[4 * k + 3] };
-                                const dq = quat.Quat.sub(quat.Quat.mul(gate.gamma, uq), quat.Quat.mul(gate.beta, akvq));
+                                const kvq = quat.Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
+                                const dq = quat.Quat.sub(quat.Quat.mul(gate.gamma, uq), quat.Quat.mul(gate.beta, kvq));
                                 d_kv[4 * k] = dq.r;
                                 d_kv[4 * k + 1] = dq.x;
                                 d_kv[4 * k + 2] = dq.y;
                                 d_kv[4 * k + 3] = dq.z;
                             }
-                            var d_alpha: f32 = 0.0;
                             for (0..m_h) |mi| {
                                 const am = a_buf[mi];
                                 const dhrow = dH[mi * d_h ..][0..d_h];
                                 const hprow = Hp[mi * d_h ..][0..d_h];
                                 var da_acc: f32 = 0.0;
+                                var dal_acc: f32 = 0.0;
                                 for (0..d_h) |j| {
                                     da_acc = @mulAdd(f32, dhrow[j], d_kv[j], da_acc);
                                     d_dlt[j] = @mulAdd(f32, am, dhrow[j], d_dlt[j]);
-                                    d_alpha = @mulAdd(f32, dhrow[j], hprow[j], d_alpha);
+                                    dal_acc = @mulAdd(f32, dhrow[j], hprow[j], dal_acc);
                                 }
                                 d_a[mi] = da_acc;
+                                d_al[mi] = dal_acc;
                             }
 
                             var dmu0 = quat.Quat{ .r = 0.0, .x = 0.0, .y = 0.0, .z = 0.0 };
@@ -682,25 +694,20 @@ pub const CpuModel = struct {
                             for (0..qd_h) |k| {
                                 const uq = quat.Quat{ .r = u_h[4 * k], .x = u_h[4 * k + 1], .y = u_h[4 * k + 2], .z = u_h[4 * k + 3] };
                                 const kvq = quat.Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
-                                const akvq = quat.Quat{ .r = alpha * kvq.r, .x = alpha * kvq.x, .y = alpha * kvq.y, .z = alpha * kvq.z };
                                 const dd = quat.Quat{ .r = d_dlt[4 * k], .x = d_dlt[4 * k + 1], .y = d_dlt[4 * k + 2], .z = d_dlt[4 * k + 3] };
                                 const bg_q = quat.Quat.mulBwd(gate.gamma, uq, dd);
-                                const bb_q = quat.Quat.mulBwd(gate.beta, akvq, dd);
+                                const bb_q = quat.Quat.mulBwd(gate.beta, kvq, dd);
                                 dgm = quat.Quat.add(dgm, bg_q.da);
                                 dmu0 = quat.Quat.add(dmu0, bb_q.da);
                                 du_h[4 * k] = bg_q.db.r;
                                 du_h[4 * k + 1] = bg_q.db.x;
                                 du_h[4 * k + 2] = bg_q.db.y;
                                 du_h[4 * k + 3] = bg_q.db.z;
-                                d_alpha -= bb_q.db.r * kvq.r + bb_q.db.x * kvq.x + bb_q.db.y * kvq.y + bb_q.db.z * kvq.z;
-                                d_kv[4 * k] = -alpha * bb_q.db.r;
-                                d_kv[4 * k + 1] = -alpha * bb_q.db.x;
-                                d_kv[4 * k + 2] = -alpha * bb_q.db.y;
-                                d_kv[4 * k + 3] = -alpha * bb_q.db.z;
+                                d_kv[4 * k] = -bb_q.db.r;
+                                d_kv[4 * k + 1] = -bb_q.db.x;
+                                d_kv[4 * k + 2] = -bb_q.db.y;
+                                d_kv[4 * k + 3] = -bb_q.db.z;
                             }
-                            const dd_val = (-2.0 * d_val * alpha * alpha) * d_alpha;
-                            d_ug[d_off] = dd_val;
-                            gbg[4 * H + h] += dd_val;
 
                             const dmu = quat.Quat{ .r = dmu0.r + r_v * dgm.r, .x = dmu0.x + r_v * dgm.x, .y = dmu0.y + r_v * dgm.y, .z = dmu0.z + r_v * dgm.z };
                             const dp_ex = dgm.r * (2.0 * p_v * inv) + dgm.x * gate.mu.x + dgm.y * gate.mu.y + dgm.z * gate.mu.z;
@@ -723,12 +730,17 @@ pub const CpuModel = struct {
                                 const hprow = Hp[mi * d_h ..][0..d_h];
                                 const dhrow = dH[mi * d_h ..][0..d_h];
                                 const am = a_buf[mi];
-                                var da_kv: f32 = 0.0;
+                                const alm = al_buf[mi];
+                                var p_m: f32 = 0.0;
                                 for (0..d_h) |j| {
-                                    da_kv = @mulAdd(f32, hprow[j], d_kv[j], da_kv);
-                                    dhrow[j] = @mulAdd(f32, am, d_kv[j], alpha * dhrow[j]);
+                                    p_m = @mulAdd(f32, hprow[j], d_kv[j], p_m);
+                                    dhrow[j] = alm * @mulAdd(f32, am, d_kv[j], dhrow[j]);
                                 }
-                                d_a[mi] += da_kv;
+                                d_a[mi] += alm * p_m;
+                                const d_val = ug[d_off + mi] + bg[4 * H + h * m_h + mi];
+                                const dd_val = (-2.0 * d_val * alm * alm) * (d_al[mi] + am * p_m);
+                                d_ug[d_off + mi] = dd_val;
+                                gbg[4 * H + h * m_h + mi] += dd_val;
                             }
 
                             var da_dot: f32 = 0.0;
