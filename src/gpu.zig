@@ -180,7 +180,7 @@ pub const GpuEngine = struct {
     }
 };
 
-/// Work-efficient Blelloch Tensor-Core tree scan for `2D` Quaternion Householder (`n_ch = 2^K`).
+/// Work-efficient Blelloch Tensor-Core tree scan for `2D` Quaternion Householder (`n_ch = 2^K >= 2`).
 /// Forward populates `d_A_tree` (`[lvl=0..K]`) and `d_H_hist`; backward reuses `d_A_tree` via `CUBLAS_OP_T` (`0` `A@A` GEMMs).
 pub fn blellochScan2d(
     blas: cu.cublasHandle_t,

@@ -35,7 +35,7 @@ fn writeBlockDiagLayer(
     @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
 
     if (is_1d) {
-        // W_u (0..D) and W_z (2D..3D) block diagonal [ds, ds] (+) [ds, ds]
+        // W_u (0..D), W_z (2D..3D), and W_out block diagonal [ds, ds] (+) [ds, ds]
         for (0..ds) |r| {
             for (0..ds) |c| {
                 dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];

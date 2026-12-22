@@ -10,7 +10,7 @@ pub const PHI_INV: f64 = 0.6180339887498949;
 pub const CANONICAL_LR: f32 = 1.0e-3;
 pub const CANONICAL_WD: f32 = 0.05;
 pub const NS_STEPS: usize = 5;
-/// 5-step BF16-safe Polar Express Remez minimax quintic schedule (Amsel et al., 2025; `1.01` cushion + `1.02` Frobenius pre-scale).
+/// 5-step FP16/BF16-safe Polar Express Remez minimax quintic schedule (Amsel et al., 2025; `1.01` cushion + `1.02` Frobenius pre-scale).
 pub const POLAR_EXPRESS_COEFFS: [NS_STEPS][3]f32 = .{
     .{ 8.156554524902461, -22.48329292557795, 15.878769915207462 },
     .{ 4.042929935166739, -2.808917465908714, 0.5000178451051316 },
