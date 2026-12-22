@@ -1,9 +1,9 @@
 //! Core Quaternion (`H`) algebra, dissipative Cayley map, and unified `1D`/`2D` Householder operator.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
-//!   p = 1 + g^2,   z = g^2 + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu
-//!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + beta_t a_t u_t^T,   y_t = q_t^T H_t
-//!   z_hat_t = (1 + W_z x_n) / sqrt(1 + |1 + W_z x_n|^2),   y_out_t = z_hat_t *_{H} y_t  (|z_hat_t| < 1)
+//!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu)
+//!   H_t = (I_M - beta_t a_t a_t^T) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
+//!   z_hat_t = (1 + W_z x_n) / sqrt(1 + |1 + W_z x_n|^2),   y_out_t = y_t *_{H} z_hat_t  (SU(2)_L x SU(2)_R = SO(4))
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
 //!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).
 
@@ -56,11 +56,11 @@ pub const Quat = struct {
         };
     }
 
-    /// Identity-centered bounded quaternion readout gate: `y_out = z_hat * y`, `z_hat = (1 + z) / sqrt(1 + |1 + z|^2)` (`|z_hat| < 1`).
+    /// Identity-centered bounded right-hand quaternion readout gate: `y_out = y * z_hat` (`SU(2)_L x SU(2)_R = SO(4)`).
     pub inline fn readoutGateFwd(z: Quat, y: Quat) Quat {
         const z1 = Quat{ .r = 1.0 + z.r, .x = z.x, .y = z.y, .z = z.z };
         const r = 1.0 / @sqrt(1.0 + z1.normSq());
-        return mul(.{ .r = z1.r * r, .x = z1.x * r, .y = z1.y * r, .z = z1.z * r }, y);
+        return mul(y, .{ .r = z1.r * r, .x = z1.x * r, .y = z1.y * r, .z = z1.z * r });
     }
 
     /// Exact adjoint of `readoutGateFwd`.
@@ -68,16 +68,16 @@ pub const Quat = struct {
         const z1 = Quat{ .r = 1.0 + z.r, .x = z.x, .y = z.y, .z = z.z };
         const r = 1.0 / @sqrt(1.0 + z1.normSq());
         const zh = Quat{ .r = z1.r * r, .x = z1.x * r, .y = z1.y * r, .z = z1.z * r };
-        const bw = mulBwd(zh, y, dy_out);
-        const dot = bw.da.r * zh.r + bw.da.x * zh.x + bw.da.y * zh.y + bw.da.z * zh.z;
+        const bw = mulBwd(y, zh, dy_out);
+        const dot = bw.db.r * zh.r + bw.db.x * zh.x + bw.db.y * zh.y + bw.db.z * zh.z;
         return .{
             .dz = .{
-                .r = r * (bw.da.r - dot * zh.r),
-                .x = r * (bw.da.x - dot * zh.x),
-                .y = r * (bw.da.y - dot * zh.y),
-                .z = r * (bw.da.z - dot * zh.z),
+                .r = r * (bw.db.r - dot * zh.r),
+                .x = r * (bw.db.x - dot * zh.x),
+                .y = r * (bw.db.y - dot * zh.y),
+                .z = r * (bw.db.z - dot * zh.z),
             },
-            .dy = bw.db,
+            .dy = bw.da,
         };
     }
 };

@@ -518,7 +518,7 @@ export fn softmax_ce_fwd_bwd(
     }
 }
 
-/// Identity-centered bounded quaternion readout gate: `out_Yb = bf16(z_hat * Y_raw)`, `z_hat = (1 + z) / sqrt(1 + |1 + z|^2)`.
+/// Identity-centered bounded right-hand quaternion readout gate: `out_Yb = bf16(Y_raw * z_hat)` (`SO(4)`).
 export fn quat_readout_fwd(
     Y_raw_f32: [*]addrspace(.global) const f32,
     Z_src_f32: [*]addrspace(.global) const f32,
@@ -540,7 +540,7 @@ export fn quat_readout_fwd(
     const z = Quat{ .r = 1.0 + z0.r, .x = z0.x, .y = z0.y, .z = z0.z };
     const r = rsqrtExactF32(fmaF32(z.r, z.r, fmaF32(z.x, z.x, fmaF32(z.y, z.y, fmaF32(z.z, z.z, 1.0)))));
     const zh = Quat{ .r = z.r * r, .x = z.x * r, .y = z.y * r, .z = z.z * r };
-    stQuatBf16(out_Yb_bf16, y_off, qMul(zh, y));
+    stQuatBf16(out_Yb_bf16, y_off, qMul(y, zh));
 }
 
 /// Exact adjoint of `quat_readout_fwd`: in-place `dY_out -> dY_raw` and strided `dZ` (`bf16`).
@@ -570,8 +570,8 @@ export fn quat_readout_bwd(
     const dyg = ldQuat(inout_dY_f32, y_off);
     const r = rsqrtExactF32(fmaF32(z.r, z.r, fmaF32(z.x, z.x, fmaF32(z.y, z.y, fmaF32(z.z, z.z, 1.0)))));
     const zh = Quat{ .r = z.r * r, .x = z.x * r, .y = z.y * r, .z = z.z * r };
-    const dy = qMul(qConj(zh), dyg);
-    const dzh = qMul(dyg, qConj(y));
+    const dy = qMul(dyg, qConj(zh));
+    const dzh = qMul(qConj(y), dyg);
     const dot = fmaF32(dzh.r, zh.r, fmaF32(dzh.x, zh.x, fmaF32(dzh.y, zh.y, dzh.z * zh.z)));
     stQuat(inout_dY_f32, y_off, dy);
     stQuatBf16(out_dZ_bf16, dz_off, .{
