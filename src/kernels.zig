@@ -139,6 +139,12 @@ inline fn ldQuat(ptr: [*]addrspace(.global) const f32, off: usize) Quat {
 inline fn stQuat(ptr: [*]addrspace(.global) f32, off: usize, q: Quat) void {
     asm volatile ("st.global.v4.f32 [%[a]], {%[r], %[x], %[y], %[z]};" :: [a] "l" (@intFromPtr(ptr + off)), [r] "f" (q.r), [x] "f" (q.x), [y] "f" (q.y), [z] "f" (q.z));
 }
+inline fn ldQuatBf16(ptr: [*]addrspace(.global) const u16, off: usize) Quat {
+    var p0: u32 = undefined;
+    var p1: u32 = undefined;
+    asm volatile ("ld.global.v2.u32 {%[p0], %[p1]}, [%[a]];" : [p0] "=r" (p0), [p1] "=r" (p1) : [a] "l" (@intFromPtr(ptr + off)));
+    return .{ .r = @bitCast(p0 << 16), .x = @bitCast(p0 & 0xFFFF_0000), .y = @bitCast(p1 << 16), .z = @bitCast(p1 & 0xFFFF_0000) };
+}
 inline fn stQuatBf16(ptr: [*]addrspace(.global) u16, off: usize, q: Quat) void {
     const p0: u32 = asm ("cvt.rn.bf16x2.f32 %[ret], %[hi], %[lo];" : [ret] "=r" (-> u32) : [hi] "f" (q.x), [lo] "f" (q.r));
     const p1: u32 = asm ("cvt.rn.bf16x2.f32 %[ret], %[hi], %[lo];" : [ret] "=r" (-> u32) : [hi] "f" (q.z), [lo] "f" (q.y));
@@ -492,9 +498,9 @@ inline fn readoutGateBwd(z0: Quat, y: Quat, dyg: Quat) struct { dy: Quat, dz: Qu
     };
 }
 
-/// `0D` Klein-ball half-space Quaternionic GLU on fused `GU[T, 2D]`: `out_H = bf16(((1 + z_r / sqrt(1 + |z|^2)) / 4) * (u *_{H} z))`.
+/// `0D` Klein-ball half-space Quaternionic GLU on fused `GU_bf16[T, 2D]`: `out_H = bf16(((1 + z_r / sqrt(1 + |z|^2)) / 4) * (u *_{H} z))`.
 export fn qglu_fwd_bf16(
-    GU_f32: [*]addrspace(.global) const f32,
+    GU_bf16: [*]addrspace(.global) const u16,
     out_H_bf16: [*]addrspace(.global) u16,
     T: u32,
     D: u32,
@@ -506,17 +512,18 @@ export fn qglu_fwd_bf16(
     const k = idx - t * qd;
     const d_u: usize = D;
     const gu_off: usize = @as(usize, t) * (2 * d_u) + 4 * @as(usize, k);
-    const z = ldQuat(GU_f32, gu_off);
-    const u = ldQuat(GU_f32, gu_off + d_u);
+    const z = ldQuatBf16(GU_bf16, gu_off);
+    const u = ldQuatBf16(GU_bf16, gu_off + d_u);
     const s = 0.25 * (1.0 + z.r * rsqrtExactF32(1.0 + quatNormSq(z)));
     stQuatBf16(out_H_bf16, @as(usize, t) * d_u + 4 * @as(usize, k), qMul(u, qScale(z, s)));
 }
 
-/// Exact adjoint of `qglu_fwd_bf16`, writing fused `dGU_bf16[T, 2D]` (`[dG || dU]`).
+/// Exact adjoint of `qglu_fwd_bf16`: writes fused `dGU_bf16[T, 2D]` and rematerializes `out_H_bf16[T, D]`.
 export fn qglu_bwd_bf16(
     dH_f32: [*]addrspace(.global) const f32,
-    GU_f32: [*]addrspace(.global) const f32,
+    GU_bf16: [*]addrspace(.global) const u16,
     out_dGU_bf16: [*]addrspace(.global) u16,
+    out_H_bf16: [*]addrspace(.global) u16,
     T: u32,
     D: u32,
 ) callconv(.nvptx_kernel) void {
@@ -526,13 +533,15 @@ export fn qglu_bwd_bf16(
     const t = idx / qd;
     const k = idx - t * qd;
     const d_u: usize = D;
+    const h_off: usize = @as(usize, t) * d_u + 4 * @as(usize, k);
     const gu_off: usize = @as(usize, t) * (2 * d_u) + 4 * @as(usize, k);
-    const z = ldQuat(GU_f32, gu_off);
-    const u = ldQuat(GU_f32, gu_off + d_u);
-    const dh = ldQuat(dH_f32, @as(usize, t) * d_u + 4 * @as(usize, k));
+    const z = ldQuatBf16(GU_bf16, gu_off);
+    const u = ldQuatBf16(GU_bf16, gu_off + d_u);
+    const dh = ldQuat(dH_f32, h_off);
     const r = rsqrtExactF32(1.0 + quatNormSq(z));
     const s = 0.25 * (1.0 + z.r * r);
     const psi = qScale(z, s);
+    stQuatBf16(out_H_bf16, h_off, qMul(u, psi));
     const du = qMul(dh, qConj(psi));
     const dpsi = qMul(qConj(u), dh);
     const alpha = 0.25 * qDot(dpsi, z) * r;
