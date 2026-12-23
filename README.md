@@ -13,12 +13,12 @@ $$\mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \beta = 1 - \mu, \qquad \gamm
 
 $$\alpha_{t,m}^{(h)} = \frac{1}{1 + (d_{t,m}^{(h)})^2} \in (0, 1], \qquad H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big)\mathrm{Diag}\!\big(\boldsymbol{\alpha}_t^{(h)}\big) H_{t-1}^{(h)} + \gamma_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}, \qquad h \in \{0, 1, 2, 3\}$$
 
-$$\hat{\mathbf{z}}_t = \frac{\mathbf{1} + W_z x_n}{\sqrt{1 + |\mathbf{1} + W_z x_n|^2}} \in \mathbb{H}^{D/4} \; (|\hat{\mathbf{z}}_t| < 1), \qquad \mathbf{y}_t^{\text{out}} = \mathbf{y}_t \cdot_{\mathbb{H}} \hat{\mathbf{z}}_t \qquad \big(\mathrm{SU}(2)_L \times \mathrm{SU}(2)_R = \mathrm{SO}(4);\; W_z = 0 \text{ at init, fused in } W_{\text{in}}\big)$$
+$$\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \mathbb{H} \; (|\hat{z}_{t,k}| < 1), \qquad y_{t,k}^{\text{out}} = y_{t,k} \cdot_{\mathbb{H}} \hat{z}_{t,k}, \qquad k \in \{0, \dots, D/4 - 1\} \qquad \big(\mathrm{SU}(2)_L \times \mathrm{SU}(2)_R = \mathrm{SO}(4);\; W_z = 0 \text{ at init, fused in } W_{\text{in}}\big)$$
 
 - **`3:1` `1D` layers (`l mod 4 != 3`, $M = 1, a_t = q_t = 1, \alpha_t = 1$):** $D/4$ quaternion Cayley channels $h_t = \mu_t \cdot_{\mathbb{H}} h_{t-1} + \gamma_t \cdot_{\mathbb{H}} u_t$ (exact $\mathrm{SU}(2)$ at $g = 0$; hierarchical non-Abelian state-transition & multi-scale synthesis).
 - **`2D` layers (`l mod 4 == 3`, $H = 4, m_h = M/4, d_h = D/4$):** `4` parallel contractive gated quaternion Householder heads with conserved total slots $H m_h = M$ ($\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1$, per-slot real positive Cauchy contraction $\mathrm{Diag}(\boldsymbol{\alpha}_t^{(h)}) \in (0, 1]^{m_h \times m_h}$; multi-timescale rank-4 content-addressed associative memory & $k$-hop retrieval across tiers).
 - **Temporal credit assignment & GPU solver:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{(H \cdot m_h)\times D}$, stored in `BF16`, $C = \infty$, zero PRNG) updated on a concurrent CUDA-Graph stream (`rtrl_stream || compute_stream`) via `128`-bit coalesced XOR-swizzled `BF16` Tensor-Core (`mma.sync.aligned.m16n8k16`) kernels (`rtrl_q1d_fused_update`, in-place `BF16` `rtrl_q2d_innov_tinv_bf16`, `rtrl_q2d_fused_advance`) with direct multi-chunk `C_CHUNK = 32` Compact WY collapse ($H_{32} = \mathrm{Diag}(G_{\text{end}}) H_0 + A_{\text{end}}^\top W$, rank-8 triangular `mma.sync` for $T^{-1}$, fused division-free `q2d_bwd_slot_decay` backward, zero `4 m_h × 4 m_h` tree expansion for any tile $C = 32 n_{\text{ch}}$).
-- **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step Polar Express Remez minimax quintic schedule with `1.02` Frobenius safety pre-scale, pure-Zig PTX `FP16-FP16` symmetric `SYRK` `mma.sync.aligned.m16n8k16.f16` with fused $bA + aI$ epilogue and zero `DtoD` copies, orthogonalized per independent geometric operator & `2D` head block, decoupled weight decay `wd = 0.05`) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps), captured in 1 CUDA Graph across `--accum K` streaming tiles.
+- **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step Polar Express Remez minimax quintic schedule with `1.02` Frobenius safety pre-scale, pure-Zig PTX `FP16-FP16` symmetric `SYRK` `mma.sync.aligned.m16n8k16.f16` with fused $cA^2 + bA + aI$ epilogue and zero `DtoD` copies, orthogonalized per independent geometric operator & `2D` head block, decoupled weight decay `wd = 0.05`) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps), captured in 1 CUDA Graph across `--accum K` streaming tiles.
 - **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
 
 | Tier | Shape `(D, L, M)` | `1D:2D` | `2D` Heads `(H × m_h × d_h)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
@@ -26,7 +26,7 @@ $$\hat{\mathbf{z}}_t = \frac{\mathbf{1} + W_z x_n}{\sqrt{1 + |\mathbf{1} + W_z x
 | `T1` | `256 × L4 × M32` | `3:1` | `4 × 8 × 64` | `624` | `1,078,272` | `11 KiB` | Yes |
 | `T2` | `512 × L8 × M64` | `6:2` | `4 × 16 × 128` | `1,232` | `8,212,480` | `76 KiB` | Yes |
 | `T3` | `1024 × L16 × M128` | `12:4` | `4 × 32 × 256` | `2,448` | `64,831,488` | `560 KiB` | Yes |
-| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `4,880` | `516,751,360` | `4.19 MiB` | Inference / small `B` (`B=16 C=128 K=2` trains in `14.8 GB` on 5090) |
+| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `4,880` | `516,751,360` | `4.19 MiB` | Inference / small `B` (`B=16 C=128 K=2` trains in `13.8 GiB` on 5090) |
 
 ## Verification & Throughput
 
@@ -34,7 +34,7 @@ All `4` architectural validity gates run in ~`6 s` on a single RTX 5090 (`./zig-
 
 - **Gate 1 (WY & Exact RTRL Parity):** `T1`/`T2` Compact WY gradient cosine `0.99993` / `0.99990` vs analytical FP32 CPU BPTT; single-pass exact `1D` / `2D` Quaternion `RTRL` cross-tile gradient cosine `0.999998` / `0.999958` (`norm_ratio ≈ 1.000`).
 - **Gate 2 (Hurwitz Non-Abelian $S_5$ Composition):** `T1` (`1.08M`) achieves `99.9–100.0%` ID and `~53%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
-- **Gate 3 (Cross-Tile MQAR & `64 KiB` $O(1)$ Stability):** `~90–96%` cross-tile recall at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`11 KiB` constant state, zero clamps).
+- **Gate 3 (Cross-Tile MQAR & `64 KiB` $O(1)$ Stability):** `~85–96%` cross-tile recall (median `~91%`, threshold `>= 65%`) at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`11 KiB` constant state, zero clamps).
 - **Gate 4 (Muon Streaming & `4:1` Dyadic Expansion):** raw-byte `val_BPB` `7.90 → ~2.81` (`W_out` stable rank `~0.25 D`), lossless `4:1` `T1 → T2` expansion.
 
 Measured full training step latency (forward + backward + dual-stream exact `1D+2D` `RTRL` + `Resolvent Muon`, RTX 5090, `ReleaseFast`):
@@ -43,8 +43,9 @@ Measured full training step latency (forward + backward + dual-stream exact `1D+
 | :--- | ---: | :--- | ---: | ---: | ---: |
 | `T2` | `8.21M` | `16 × 128 × 1` (`2,048` B/step) | `3.51 ms` | `583.6 kB/s` | — |
 | `T3` | `64.8M` | `16 × 128 × 1` (`2,048` B/step) | `17.37 ms` | `117.9 kB/s` | — |
-| `T4` | `516.8M` | `16 × 128 × 2` (`4,096` B/step) | `197.77 ms` | `20.7 kB/s` | `14.8 GB` |
-| `T4` | `516.8M` | `32 × 128 × 1` (`4,096` B/step) | `201.20 ms` | `20.4 kB/s` | `22.6 GB` |
+| `T4` | `516.8M` | `16 × 128 × 2` (`4,096` B/step) | `197.77 ms` | `20.7 kB/s` | `13.8 GiB` |
+| `T4` | `516.8M` | `32 × 128 × 1` (`4,096` B/step) | `201.20 ms` | `20.4 kB/s` | `21.0 GiB` |
+| `T4` | `516.8M` | `32 × 128 × 8` (`32,768` B/step) | `1,172.4 ms` | `27.9 kB/s` | `21.0 GiB` |
 
 ## Build & Verify
 

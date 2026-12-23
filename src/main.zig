@@ -58,6 +58,7 @@ pub fn main(init: std.process.Init) !void {
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--tier")) {
                 const t = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                if (t < 1 or t > 7) return error.InvalidTier;
                 const dims = qhn.ckpt.tierDims(t);
                 D = dims.D;
                 L = dims.L;
@@ -167,6 +168,7 @@ pub fn main(init: std.process.Init) !void {
                 steps = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
             } else if (std.mem.eql(u8, flag, "--batch")) {
                 B = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                if (B == 0) return error.InvalidBatch;
             } else if (std.mem.eql(u8, flag, "--tile")) {
                 C = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
                 if (C < qhn.gpu.C_CHUNK or (C % qhn.gpu.C_CHUNK) != 0) return error.InvalidTile;
@@ -188,8 +190,9 @@ pub fn main(init: std.process.Init) !void {
 
         const tile_T: usize = @as(usize, B) * @as(usize, C);
         const T: usize = tile_T * @as(usize, K);
+        const extra_perm: usize = if (KC > 4096) (T - @as(usize, B) * 4096) * 12 else 0;
         var eng = qhn.gpu.GpuEngine.init(
-            qhn.gpu.estimatePermBytes(m.lay, B, 2),
+            qhn.gpu.estimatePermBytes(m.lay, B, 2) + extra_perm,
             qhn.gpu.estimateWorkBytes(m.lay, B, C, true),
         );
         defer eng.deinit();
