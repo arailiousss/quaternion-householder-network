@@ -358,16 +358,17 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
-        // 2. Chunked NS-5 orthogonalization per independent geometric operator block
+        // 2. Element-budgeted NS-5 orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
-        const max_chunk: u32 = if (D >= 2048) 16 else 64;
+        const target_elems: usize = @as(usize, if (D >= 2048) 16 else 64) * self.lay.D * self.lay.D;
         var max_elems: usize = 1;
         var max_a_elems: usize = 1;
         var max_batch: usize = 1;
         for (self.groups[0..self.n_groups]) |grp| {
-            const b_cnt: usize = @min(@as(usize, grp.n), @as(usize, max_chunk));
             const r_u: usize = grp.R;
+            const chunk_cap: usize = @max(@as(usize, 1), target_elems / (r_u * self.lay.D));
+            const b_cnt: usize = @min(@as(usize, grp.n), chunk_cap);
             max_elems = @max(max_elems, b_cnt * r_u * self.lay.D);
             max_a_elems = @max(max_a_elems, b_cnt * r_u * r_u);
             max_batch = @max(max_batch, b_cnt);
@@ -378,9 +379,10 @@ const GpuMuonOptimizer = struct {
         const d_psq = eng.work_arena.alloc(max_batch * 16 * @sizeOf(f32));
 
         for (self.groups[0..self.n_groups]) |grp| {
+            const chunk_cap: u32 = @intCast(@max(@as(usize, 1), target_elems / (@as(usize, grp.R) * self.lay.D)));
             var gi: u32 = 0;
-            while (gi < grp.n) : (gi += max_chunk) {
-                const cnt = @min(max_chunk, grp.n - gi);
+            while (gi < grp.n) : (gi += chunk_cap) {
+                const cnt = @min(chunk_cap, grp.n - gi);
                 self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * @sizeOf(u64), grp.d_mults + @as(u64, gi) * @sizeOf(f32), cnt, grp.R, D, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
             }
         }
