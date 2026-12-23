@@ -1,5 +1,8 @@
 # Quaternion Householder Network (`qhn`)
 
+[![CI](https://github.com/arailiousss/quaternion-householder-network/actions/workflows/ci.yml/badge.svg)](https://github.com/arailiousss/quaternion-householder-network/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 Minimal standalone pure-Zig (`0.17.1`) implementation of the canonical **Quaternion Householder Network (`ℍ × ℍ`)** — `0` Python, `0` clamps, `0` MLP, `0` Attention, `0` dead ablations, and constant `O(1)` recurrent state.
 
 ## Master Equation
@@ -23,7 +26,25 @@ $$\hat{\mathbf{z}}_t = \frac{\mathbf{1} + W_z x_n}{\sqrt{1 + |\mathbf{1} + W_z x
 | `T1` | `256 × L4 × M32` | `3:1` | `4 × 8 × 64` | `624` | `1,078,272` | `11 KiB` | Yes |
 | `T2` | `512 × L8 × M64` | `6:2` | `4 × 16 × 128` | `1,232` | `8,212,480` | `76 KiB` | Yes |
 | `T3` | `1024 × L16 × M128` | `12:4` | `4 × 32 × 256` | `2,448` | `64,831,488` | `560 KiB` | Yes |
-| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `4,880` | `516,751,360` | `4.19 MiB` | Inference / small `B` (`B=16 C=128 K=2` trains in `14.4 GiB` on 5090) |
+| `T4` | `2048 × L32 × M256` | `24:8` | `4 × 64 × 512` | `4,880` | `516,751,360` | `4.19 MiB` | Inference / small `B` (`B=16 C=128 K=2` trains in `14.8 GB` on 5090) |
+
+## Verification & Throughput
+
+All `4` architectural validity gates run in ~`6 s` on a single RTX 5090 (`./zig-out/bin/qhn verify`):
+
+- **Gate 1 (WY & Exact RTRL Parity):** `T1`/`T2` Compact WY gradient cosine `0.99993` / `0.99990` vs analytical FP32 CPU BPTT; single-pass exact `1D` / `2D` Quaternion `RTRL` cross-tile gradient cosine `0.999998` / `0.999958` (`norm_ratio ≈ 1.000`).
+- **Gate 2 (Hurwitz Non-Abelian $S_5$ Composition):** `T1` (`1.08M`) achieves `99.9–100.0%` ID and `~53%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
+- **Gate 3 (Cross-Tile MQAR & `64 KiB` $O(1)$ Stability):** `~90–96%` cross-tile recall at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`11 KiB` constant state, zero clamps).
+- **Gate 4 (Muon Streaming & `4:1` Dyadic Expansion):** raw-byte `val_BPB` `7.90 → ~2.81` (`W_out` stable rank `~0.25 D`), lossless `4:1` `T1 → T2` expansion.
+
+Measured full training step latency (forward + backward + dual-stream exact `1D+2D` `RTRL` + `Resolvent Muon`, RTX 5090, `ReleaseFast`):
+
+| Tier | Parameters | Batch (`B × C × K`) | Step Time | Throughput | Peak VRAM |
+| :--- | ---: | :--- | ---: | ---: | ---: |
+| `T2` | `8.21M` | `16 × 128 × 1` (`2,048` B/step) | `3.51 ms` | `583.6 kB/s` | — |
+| `T3` | `64.8M` | `16 × 128 × 1` (`2,048` B/step) | `17.37 ms` | `117.9 kB/s` | — |
+| `T4` | `516.8M` | `16 × 128 × 2` (`4,096` B/step) | `197.77 ms` | `20.7 kB/s` | `14.8 GB` |
+| `T4` | `516.8M` | `32 × 128 × 1` (`4,096` B/step) | `201.20 ms` | `20.4 kB/s` | `22.6 GB` |
 
 ## Build & Verify
 
@@ -41,6 +62,14 @@ zig build -Dcuda=false && zig build test -Dcuda=false --summary all
 
 # Enable Lean anti-bloat & multi-arch Git hooks (once per clone)
 git config core.hooksPath .githooks && git config merge.ff only
+```
+
+## Quickstart
+
+```bash
+./zig-out/bin/qhn init model.safetensors --tier 1 --seed 2026
+./zig-out/bin/qhn train model.safetensors README.md --steps 200 --batch 16 --tile 128 --accum 1
+./zig-out/bin/qhn gen model.safetensors --prompt "# Quaternion" --bytes 128 --temp 0.7
 ```
 
 ## CLI (`zig-out/bin/qhn`)
@@ -68,3 +97,7 @@ qhn verify
 - `src/bench.zig` — Self-contained 4-gate GPU validity suite (`qhn verify`).
 - `src/main.zig` — Minimal `qhn` CLI entrypoint.
 - `src/root.zig` — Public library root (`@import("qhn")`) and `15` unit/integration tests.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE) (see [NOTICE](NOTICE)).

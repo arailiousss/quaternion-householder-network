@@ -1,6 +1,8 @@
 .zig-cache/
 zig-out/
 vendor/
+AGENTS.md
+.agents/
 *.safetensors
 *.ptx
 *.cubin
