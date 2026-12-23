@@ -609,7 +609,7 @@ test "Part 4B: Resolvent Muon NS-5 + Exact RTRL zero-clamp training and CUDA Gra
     try std.testing.expect(optim.meanWOutStableRankRatio(host_m.W, lay) > 0.20);
 }
 
-test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
+test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     const gpa = std.testing.allocator;
     var a = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 1);
     defer a.deinit(gpa);
@@ -629,13 +629,13 @@ test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
             return acc;
         }
     }.f;
-    // E conservation: ||E_dst||^2 = 0.5 * (||E_a||^2 + ||E_b||^2)
+    // E scaled by 0.5 (exact 1.0x logit temperature): ||E_dst||^2 = 0.25 * (||E_a||^2 + ||E_b||^2)
     try std.testing.expectApproxEqRel(
-        0.5 * (froSq(a.W[0 .. 256 * 32]) + froSq(b.W[0 .. 256 * 32])),
+        0.25 * (froSq(a.W[0 .. 256 * 32]) + froSq(b.W[0 .. 256 * 32])),
         froSq(dst.W[0 .. 256 * 64]),
         1.0e-5,
     );
-    // Lower L0 1D W_in & b_g conservation, plus zero off-diagonal block leakage
+    // Lower L0 1D W_in, b_g, and W_out (0.5x residual match), plus zero off-diagonal block leakage
     try std.testing.expectApproxEqRel(
         froSq(a.W[a.lay.offWIn(0)..][0 .. 96 * 32]) + froSq(b.W[b.lay.offWIn(0)..][0 .. 96 * 32]),
         froSq(dst.W[dst.lay.offWIn(0)..][0 .. 192 * 64]),
@@ -646,9 +646,14 @@ test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
         froSq(dst.W[dst.lay.offBG(0)..][0..64]),
         1.0e-5,
     );
-    // Upper L4 W_out scaled by 1/sqrt(2): ||W_out||^2 = 0.5 * (||c||^2 + ||d||^2)
     try std.testing.expectApproxEqRel(
-        0.5 * (froSq(c.W[c.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(d.W[d.lay.offWOut(0)..][0 .. 32 * 32])),
+        0.25 * (froSq(a.W[a.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(b.W[b.lay.offWOut(0)..][0 .. 32 * 32])),
+        froSq(dst.W[dst.lay.offWOut(0)..][0 .. 64 * 64]),
+        1.0e-5,
+    );
+    // Upper L4 W_out scaled by 0.25 (0.5 width x 0.5 depth): ||W_out||^2 = 0.0625 * (||c||^2 + ||d||^2)
+    try std.testing.expectApproxEqRel(
+        0.0625 * (froSq(c.W[c.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(d.W[d.lay.offWOut(0)..][0 .. 32 * 32])),
         froSq(dst.W[dst.lay.offWOut(4)..][0 .. 64 * 64]),
         1.0e-5,
     );
@@ -659,6 +664,21 @@ test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
         }
     }
 
+    // 2:1 width doubling on identical clones is exact function-preserving (0 logit drift)
+    const sample = "Quaternion Householder";
+    var log_a: [256]f32 = undefined;
+    var log_2x: [256]f32 = undefined;
+    const bpb_a = try a.evalBytesBpb(gpa, sample, &log_a);
+    const lay_2x = ckpt.Layout.compute(64, 4, 16);
+    var m_2x = cpu.CpuModel{ .lay = lay_2x, .W = try gpa.alloc(f32, lay_2x.n_total), .h_init = try gpa.alloc(f32, lay_2x.stateFloats()) };
+    defer m_2x.deinit(gpa);
+    @memset(m_2x.W, 0.0);
+    @memset(m_2x.h_init, 0.0);
+    expand.expandBlockDiag2x(&a, &a, &m_2x, 1.0);
+    const bpb_2x = try m_2x.evalBytesBpb(gpa, sample, &log_2x);
+    try std.testing.expectApproxEqAbs(bpb_a, bpb_2x, 1.0e-3);
+    for (log_a, log_2x) |la, l2| try std.testing.expectApproxEqAbs(la, l2, 1.0e-3);
+
     // T1 (256xL4xM32) -> T2 (512xL8xM64) 4:1 dyadic expansion parameter & forward sanity
     var t1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 32, 77);
     defer t1.deinit(gpa);
@@ -666,6 +686,6 @@ test "Part 5: lossless 4:1 block-diagonal dyadic expansion expandBlockDiagVH" {
     defer t2.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 8_212_480), t2.lay.n_total);
     var logits: [256]f32 = undefined;
-    const bpb = try t2.evalBytesBpb(gpa, "Quaternion Householder", &logits);
+    const bpb = try t2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);
 }

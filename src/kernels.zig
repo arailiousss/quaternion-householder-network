@@ -484,7 +484,7 @@ inline fn readoutGateBwd(z0: Quat, y: Quat, dyg: Quat) struct { dy: Quat, dz: Qu
     };
 }
 
-/// Identity-centered bounded right-hand quaternion readout gate: `out_Yb = bf16(Y_raw * z_hat)` (`SO(4)`).
+/// Identity-centered contractive right-hand quaternion readout gate: `out_Yb = bf16(Y_raw * z_hat)` (`|z_hat| < 1`).
 export fn quat_readout_fwd(
     Y_raw_f32: [*]addrspace(.global) const f32,
     Z_src_f32: [*]addrspace(.global) const f32,

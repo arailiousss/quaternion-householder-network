@@ -1,16 +1,14 @@
-//! Lossless `4:1` block-diagonal dyadic expansion (`T_k -> T_{k+1}`, Theorem 7).
+//! Residual- and logit-aligned `4:1` block-diagonal dyadic expansion (`T_k -> T_{k+1}`).
 //!
 //! Maps four tier-`k` checkpoints `(lo_a, lo_b, hi_a, hi_b)` at `(D, L, M)` into
-//! one tier-`(k+1)` checkpoint at `(2D, 2L, 2M)` with zero weight loss:
-//!   - `E = (1 / sqrt(2)) * [E_{lo_a} || E_{lo_b}]`
-//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b`
-//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out *= 1 / sqrt(2)`
+//! one tier-`(k+1)` checkpoint at `(2D, 2L, 2M)` with exact dyadic scale alignment:
+//!   - `E = 0.5 * [E_{lo_a} || E_{lo_b}]` (`2 * 0.5 = 1.0` exact logit temperature)
+//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b` with `W_out *= 0.5` (exact residual match to `E`)
+//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out *= 0.25` (`0.5` width x `0.5` depth)
 
 const std = @import("std");
 const ckpt = @import("ckpt.zig");
 const cpu = @import("cpu.zig");
-
-const INV_SQRT2: f32 = 0.7071067811865475;
 
 fn writeBlockDiagLayer(
     src_a: *const cpu.CpuModel,
@@ -133,13 +131,13 @@ pub fn expandBlockDiag2x(
 
     for (0..256) |v| {
         for (0..ds) |c| {
-            dst.W[v * db + c] = src_a.W[v * ds + c] * INV_SQRT2;
-            dst.W[v * db + ds + c] = src_b.W[v * ds + c] * INV_SQRT2;
+            dst.W[v * db + c] = 0.5 * src_a.W[v * ds + c];
+            dst.W[v * db + ds + c] = 0.5 * src_b.W[v * ds + c];
         }
     }
     for (0..dst.lay.L) |l| {
         if (l < ls) {
-            writeBlockDiagLayer(src_a, src_b, dst, l, l, 1.0);
+            writeBlockDiagLayer(src_a, src_b, dst, l, l, 0.5);
         } else if (upper_wout_scale != 1.0) {
             const d_wout = dst.lay.offWOut(l);
             for (dst.W[d_wout .. d_wout + db * db]) |*w| w.* *= upper_wout_scale;
@@ -163,7 +161,7 @@ pub fn expandBlockDiagVHInto(
 
     expandBlockDiag2x(lo_a, lo_b, dst, 1.0);
     for (0..ls) |sl| {
-        writeBlockDiagLayer(hi_a, hi_b, dst, sl, ls + sl, INV_SQRT2);
+        writeBlockDiagLayer(hi_a, hi_b, dst, sl, ls + sl, 0.25);
     }
 }
 

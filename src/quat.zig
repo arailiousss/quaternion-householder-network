@@ -3,7 +3,7 @@
 //! Master Equation (zero clamps, zero transcendental activations):
 //!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)
 //!   H_t = (I_M - beta_t a_t a_t^T) Diag(alpha_t) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
-//!   z_hat_{t,k} = (1 + (W_z x_n)_k) / sqrt(1 + |1 + (W_z x_n)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}  (SU(2)_L x SU(2)_R = SO(4))
+//!   z_hat_{t,k} = (1 + (W_z x_n)_k) / sqrt(1 + |1 + (W_z x_n)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}  (contractive right-H gate, |z_hat| < 1)
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1, alpha_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
 //!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).
 
@@ -56,7 +56,7 @@ pub const Quat = struct {
         };
     }
 
-    /// Identity-centered bounded right-hand quaternion readout gate: `y_out = y * z_hat` (`SU(2)_L x SU(2)_R = SO(4)`).
+    /// Identity-centered contractive right-hand quaternion readout gate: `y_out = y * z_hat` (`|z_hat| < 1`, `1/sqrt(2)` at `z = 0`).
     pub inline fn readoutGateFwd(z: Quat, y: Quat) Quat {
         const z1 = Quat{ .r = 1.0 + z.r, .x = z.x, .y = z.y, .z = z.z };
         const r = 1.0 / @sqrt(1.0 + z1.normSq());
@@ -84,7 +84,7 @@ pub const Quat = struct {
 
 pub const CayleyGate = struct { mu: Quat, beta: Quat, gamma: Quat };
 
-/// Unconditionally contractive Cayley map + exact bilinear fluctuation-dissipation drive `gamma = 2g^2 / (1 + g^2 + w)`.
+/// Unconditionally contractive Cayley map + unit-DC-gain bilinear Tustin drive `gamma = 2g^2 / (1 + g^2 + w)`.
 pub inline fn cayley(g: f32, wx: f32, wy: f32, wz: f32) CayleyGate {
     const r = g * g;
     const p = 1.0 + r;
