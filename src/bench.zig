@@ -54,16 +54,10 @@ fn activate2dRotors(m: *cpu.CpuModel) void {
         const m_h = m.lay.mHead();
         for (0..H) |h| {
             const hf: f32 = @floatFromInt(h);
-            bg[4 * h + 1] = 0.35 - 0.05 * hf;
-            bg[4 * h + 2] = -0.25 + 0.04 * hf;
-            bg[4 * h + 3] = 0.20 + 0.03 * hf;
-            for (0..3) |ri| {
-                const row = win[(2 * D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
-                for (row, 0..) |*v, ci| {
-                    v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
-                }
-            }
-            for (0..m_h) |mi| bg[4 * H + h * m_h + mi] = 0.08 + 0.14 * @as(f32, @floatFromInt((mi + h) % 5));
+            bg[h] = 0.85 - 0.08 * hf;
+            const row = win[(2 * D + 2 * hm + h) * D ..][0..D];
+            for (row, 0..) |*v, ci| v.* = if (((h + ci) & 1) == 0) scale else -scale;
+            for (0..m_h) |mi| bg[H + h * m_h + mi] = 0.08 + 0.14 * @as(f32, @floatFromInt((mi + h) % 5));
         }
     }
 }

@@ -84,25 +84,25 @@ fn writeBlockDiagLayer(
                     dst.W[d_win + (2 * db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
                 }
             }
-            for (0..4) |qi| {
-                const sr = 2 * ds + 2 * hm_s + 4 * h + qi;
-                const dr = 2 * db + 2 * hm_b + 4 * h + qi;
+            {
+                const sr = 2 * ds + 2 * hm_s + h;
+                const dr = 2 * db + 2 * hm_b + h;
                 for (0..ds) |c| {
                     dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
                     dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
                 }
-                dst.W[dst.lay.offBG(dl) + 4 * h + qi] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + 4 * h + qi] + src_b.W[src_b.lay.offBG(sl) + 4 * h + qi]);
+                dst.W[dst.lay.offBG(dl) + h] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + h] + src_b.W[src_b.lay.offBG(sl) + h]);
             }
             for (0..m_hs) |mi| {
-                const sr_d = 2 * ds + 2 * hm_s + 4 * H + h * m_hs + mi;
-                const dr_da = 2 * db + 2 * hm_b + 4 * H + h * m_hb + mi;
+                const sr_d = 2 * ds + 2 * hm_s + 8 + h * m_hs + mi;
+                const dr_da = 2 * db + 2 * hm_b + 8 + h * m_hb + mi;
                 const dr_db = dr_da + m_hs;
                 for (0..ds) |c| {
                     dst.W[d_win + dr_da * db + c] = src_a.W[a_win + sr_d * ds + c];
                     dst.W[d_win + dr_db * db + (ds + c)] = src_b.W[b_win + sr_d * ds + c];
                 }
-                dst.W[dst.lay.offBG(dl) + 4 * H + h * m_hb + mi] = src_a.W[src_a.lay.offBG(sl) + 4 * H + h * m_hs + mi];
-                dst.W[dst.lay.offBG(dl) + 4 * H + h * m_hb + m_hs + mi] = src_b.W[src_b.lay.offBG(sl) + 4 * H + h * m_hs + mi];
+                dst.W[dst.lay.offBG(dl) + H + h * m_hb + mi] = src_a.W[src_a.lay.offBG(sl) + H + h * m_hs + mi];
+                dst.W[dst.lay.offBG(dl) + H + h * m_hb + m_hs + mi] = src_b.W[src_b.lay.offBG(sl) + H + h * m_hs + mi];
             }
         }
         for (0..ds) |r| {

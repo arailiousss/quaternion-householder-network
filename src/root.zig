@@ -118,8 +118,9 @@ test "Theorem 2A: 2D Householder with M=1 reduces identically to 1D Cayley" {
             @sin(tf * 0.7), @cos(tf * 0.5), @sin(tf * 1.1), @cos(tf * 0.3),
             @sin(tf * 0.9), -@cos(tf * 0.4), @sin(tf * 0.2), @cos(tf * 1.3),
         };
-        const gate = quat.cayley(0.15 * @sin(tf), 0.4 * @cos(tf), -0.3 * @sin(tf * 0.5), 0.25);
-        quat.step2d(&H2d, &u, &one, &one, gate, &one, &kv, &dlt, &y);
+        const g_t = 0.15 * @sin(tf);
+        const gate = quat.cayley(g_t, 0.0, 0.0, 0.0);
+        quat.step2d(&H2d, &u, &one, &one, quat.realBeta(g_t), &one, &kv, &dlt, &y);
         for (0..D / 4) |k| {
             const hn = quat.step1d(
                 .{ .r = h1d[4 * k], .x = h1d[4 * k + 1], .y = h1d[4 * k + 2], .z = h1d[4 * k + 3] },
@@ -169,14 +170,11 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
     for (0..256) |_| {
         for (&raw_a) |*v| v.* = @floatCast(rng.floatNorm(f64));
         _ = quat.l2Normalize(&raw_a, &a);
-        const wx: f32 = @floatCast(rng.floatNorm(f64));
-        const wy: f32 = @floatCast(rng.floatNorm(f64));
-        const wz: f32 = @floatCast(rng.floatNorm(f64));
         const g: f32 = @floatCast(0.2 + @abs(rng.floatNorm(f64)));
 
         for (&slot_al) |*v| v.* = quat.globalDecay(@floatCast(0.1 + @abs(rng.floatNorm(f64))));
-        quat.step2d(&H_u, &zero_u, &a, &a, quat.cayley(0.0, wx, wy, wz), &one_al, &kv, &dlt, &y);
-        quat.step2d(&H, &zero_u, &a, &a, quat.cayley(g, wx, wy, wz), &slot_al, &kv, &dlt, &y);
+        quat.step2d(&H_u, &zero_u, &a, &a, quat.realBeta(0.0), &one_al, &kv, &dlt, &y);
+        quat.step2d(&H, &zero_u, &a, &a, quat.realBeta(g), &slot_al, &kv, &dlt, &y);
 
         const cur_c = @sqrt(froSq(&H));
         try std.testing.expect(cur_c <= prev_c + 1.0e-5);
@@ -260,27 +258,14 @@ test "Safetensors round-trip checkpoint compatibility" {
 }
 
 fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
-    const D = m.lay.D;
     const H = ckpt.H_2D;
-    const hm = H * m.lay.mHead();
-    const scale: f32 = 0.25 / @sqrt(@as(f32, @floatFromInt(D)));
     for (0..m.lay.L) |l| {
         if (m.lay.is1d(l)) continue;
         const bg = m.W[m.lay.offBG(l)..];
-        const win = m.W[m.lay.offWIn(l)..];
         const m_h = m.lay.mHead();
         for (0..H) |h| {
-            const hf: f32 = @floatFromInt(h);
-            bg[4 * h + 1] = 0.35 - 0.05 * hf;
-            bg[4 * h + 2] = -0.25 + 0.04 * hf;
-            bg[4 * h + 3] = 0.20 + 0.03 * hf;
-            for (0..3) |ri| {
-                const row = win[(2 * D + 2 * hm + 4 * h + 1 + ri) * D ..][0..D];
-                for (row, 0..) |*v, ci| {
-                    v.* = if (((h + ri + ci) & 1) == 0) scale else -scale;
-                }
-            }
-            for (0..m_h) |mi| bg[4 * H + h * m_h + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
+            bg[h] = 0.75 + 0.15 * @as(f32, @floatFromInt(h));
+            for (0..m_h) |mi| bg[H + h * m_h + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
         }
     }
 }
@@ -335,16 +320,15 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offWIn(3) + (2 * D + hm3 / 2) * D + 3,
         model.lay.offWIn(3) + (2 * D + hm3 + 1) * D + 4,
         model.lay.offWIn(3) + (2 * D + 2 * hm3) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 13) * D + 1,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 16) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 16 + hm3 - 1) * D + 5,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 3) * D + 1,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 8) * D + 2,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 8 + hm3 - 1) * D + 5,
         model.lay.offWOut(3) + 9,
         model.lay.offBG(3) + 0,
         model.lay.offBG(3) + 2,
-        model.lay.offBG(3) + 8,
-        model.lay.offBG(3) + 14,
-        model.lay.offBG(3) + 16,
-        model.lay.offBG(3) + 16 + hm3 - 1,
+        model.lay.offBG(3) + 3,
+        model.lay.offBG(3) + 4,
+        model.lay.offBG(3) + 4 + hm3 - 1,
     };
 
     const eps: f32 = 2.0e-3;

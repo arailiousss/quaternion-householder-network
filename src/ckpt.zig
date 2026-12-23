@@ -40,7 +40,7 @@ pub const Layout = struct {
     pub fn compute(D: usize, L: usize, M: usize) Layout {
         const len_E = 256 * D;
         const m_h: usize = @max(@as(usize, 1), M / H_2D);
-        const P: usize = 2 * D + ((H_2D * (3 * m_h + 4) + 15) / 16) * 16;
+        const P: usize = 2 * D + ((3 * H_2D * m_h + 8 + 15) / 16) * 16;
         var sum_win: usize = 0;
         for (0..L) |l| {
             sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
@@ -109,7 +109,7 @@ pub const Layout = struct {
         return if (self.is1d(l)) 3 * self.D else self.P;
     }
     pub inline fn activeWInRows(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) 3 * self.D else 2 * self.D + H_2D * (3 * self.mHead() + 4);
+        return if (self.is1d(l)) 3 * self.D else 2 * self.D + 3 * H_2D * self.mHead() + 8;
     }
     pub inline fn offE(_: Layout) usize {
         return 0;

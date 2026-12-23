@@ -5,7 +5,7 @@
 //!   H_t = (I_M - beta_t a_t a_t^T) Diag(alpha_t) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
 //!   z_hat_{t,k} = (1 + (W_z x_n)_k) / sqrt(1 + |1 + (W_z x_n)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}  (contractive right-H gate, |z_hat| < 1)
 //!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1, alpha_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
-//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel contractive quaternion Householder heads (`m_h = M/4, d_h = D/4`, `||a||_2 = ||q||_2 = 1`).
+//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel real per-slot contractive Householder heads (`beta = gamma = 2g^2/(1+g^2)`, `||a||_2 = ||q||_2 = 1`).
 
 const std = @import("std");
 
@@ -106,18 +106,24 @@ pub inline fn step1d(h: Quat, u: Quat, gate: CayleyGate) Quat {
     return Quat.add(Quat.mul(gate.mu, h), Quat.mul(gate.gamma, u));
 }
 
+/// Real-slice Tustin Householder step size `beta(g) = gamma(g) = 2g^2 / (1 + g^2) in [0, 2)` (`mu = 1 - beta in (-1, 1]`).
+pub inline fn realBeta(g: f32) f32 {
+    const r = g * g;
+    return (2.0 * r) / (1.0 + r);
+}
+
 /// Clamp-free per-slot Cauchy contraction `alpha(d) = 1 / (1 + d^2) in (0, 1]` (`alpha(0) = 1`).
 pub inline fn globalDecay(d: f32) f32 {
     return 1.0 / (1.0 + d * d);
 }
 
-/// Per-head `2D` Slot-Gated Householder recurrence: `H = (I - beta a a^T) Diag(alpha) H + gamma a u^T`, `y = q^T H`.
+/// Per-head `2D` Real Slot-Gated Householder recurrence: `H = (I - beta a a^T) Diag(alpha) H + beta a u^T`, `y = q^T H`.
 pub fn step2d(
     H: []f32,
     u: []const f32,
     a: []const f32,
     q: []const f32,
-    gate: CayleyGate,
+    beta: f32,
     alpha: []const f32,
     kv: []f32,
     dlt: []f32,
@@ -131,16 +137,7 @@ pub fn step2d(
         const row = H[mi * D ..][0..D];
         for (0..D) |j| kv[j] = @mulAdd(f32, aam, row[j], kv[j]);
     }
-    const qd = D >> 2;
-    for (0..qd) |k| {
-        const uq = Quat{ .r = u[4 * k], .x = u[4 * k + 1], .y = u[4 * k + 2], .z = u[4 * k + 3] };
-        const kvq = Quat{ .r = kv[4 * k], .x = kv[4 * k + 1], .y = kv[4 * k + 2], .z = kv[4 * k + 3] };
-        const qv = Quat.sub(Quat.mul(gate.gamma, uq), Quat.mul(gate.beta, kvq));
-        dlt[4 * k] = qv.r;
-        dlt[4 * k + 1] = qv.x;
-        dlt[4 * k + 2] = qv.y;
-        dlt[4 * k + 3] = qv.z;
-    }
+    for (0..D) |j| dlt[j] = beta * (u[j] - kv[j]);
     @memset(y, 0.0);
     for (0..M) |mi| {
         const am = a[mi];

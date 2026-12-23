@@ -163,11 +163,11 @@ const GpuMuonOptimizer = struct {
                     push(op_R, op_off, op_layer, &k, M, wo + 2 * dd, l);
                     push(op_R, op_off, op_layer, &k, M, wo + (2 * D + M) * D, l);
                 }
-                push(op_R, op_off, op_layer, &k, 4 * H, wo + (2 * D + 2 * M) * D, l);
+                push(op_R, op_off, op_layer, &k, 8, wo + (2 * D + 2 * M) * D, l);
                 if (split_m) {
-                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + 4 * H + h * m_h) * D, l);
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + 8 + h * m_h) * D, l);
                 } else {
-                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + 4 * H) * D, l);
+                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + 8) * D, l);
                 }
             }
         }
