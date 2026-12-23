@@ -144,6 +144,9 @@ const GpuMuonOptimizer = struct {
         }.go;
         for (0..lay.L) |l| {
             push(op_R, op_off, op_layer, &k, D, lay.offWOut(l), l);
+            push(op_R, op_off, op_layer, &k, D, lay.offWGate(l), l);
+            push(op_R, op_off, op_layer, &k, D, lay.offWUp(l), l);
+            push(op_R, op_off, op_layer, &k, D, lay.offWDown(l), l);
             const wo = lay.offWIn(l);
             if (lay.is1d(l)) {
                 push(op_R, op_off, op_layer, &k, D, wo, l);
@@ -177,7 +180,7 @@ const GpuMuonOptimizer = struct {
 
     pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
         const cap_toks = @max(@as(usize, 1), max_batch_tokens);
-        const max_ops = (8 + lay.nHeads()) * lay.L + 8;
+        const max_ops = (12 + 4 * lay.nHeads()) * lay.L + 8;
         const op_R = try gpa.alloc(u32, max_ops);
         defer gpa.free(op_R);
         const op_off = try gpa.alloc(u64, max_ops);
@@ -269,7 +272,7 @@ const GpuMuonOptimizer = struct {
             self.graph_exec = null;
         }
         self.emb_lr_mult = emb_mult;
-        const max_ops = (8 + self.lay.nHeads()) * self.lay.L + 8;
+        const max_ops = (12 + 4 * self.lay.nHeads()) * self.lay.L + 8;
         const op_R = try gpa.alloc(u32, max_ops);
         defer gpa.free(op_R);
         const op_off = try gpa.alloc(u64, max_ops);

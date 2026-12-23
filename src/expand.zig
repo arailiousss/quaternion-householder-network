@@ -32,6 +32,24 @@ fn writeBlockDiagLayer(
     const d_wout = dst.lay.offWOut(dl);
     @memset(dst.W[d_wout .. d_wout + db * db], 0.0);
 
+    // Block-diagonal full-square `0D Q-GLU` (`W_gate`, `W_up` @ 1.0x; `W_down` @ wout_scale)
+    const a_ff = src_a.lay.offWGu(sl);
+    const b_ff = src_b.lay.offWGu(sl);
+    const d_ff = dst.lay.offWGu(dl);
+    @memset(dst.W[d_ff .. d_ff + 3 * db * db], 0.0);
+    for (0..3) |p| {
+        const sc: f32 = if (p == 2) wout_scale else 1.0;
+        const as = a_ff + p * ds * ds;
+        const bs = b_ff + p * ds * ds;
+        const dd = d_ff + p * db * db;
+        for (0..ds) |r| {
+            for (0..ds) |c| {
+                dst.W[dd + r * db + c] = src_a.W[as + r * ds + c] * sc;
+                dst.W[dd + (ds + r) * db + (ds + c)] = src_b.W[bs + r * ds + c] * sc;
+            }
+        }
+    }
+
     if (is_1d) {
         // W_u (0..D), W_z (2D..3D), and W_out block diagonal [ds, ds] (+) [ds, ds]
         for (0..ds) |r| {
@@ -188,6 +206,8 @@ pub fn expandBlockDiag2x(
         } else if (upper_wout_scale != 1.0) {
             const d_wout = dst.lay.offWOut(l);
             for (dst.W[d_wout .. d_wout + db * db]) |*w| w.* *= upper_wout_scale;
+            const d_wdown = dst.lay.offWDown(l);
+            for (dst.W[d_wdown .. d_wdown + db * db]) |*w| w.* *= upper_wout_scale;
         }
     }
 }

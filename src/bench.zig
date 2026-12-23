@@ -480,7 +480,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
             if (lane_cur[bi] == 0) started[bi] = true;
         }
         const cfg = optim.MuonConfig{ .lr = 3.0e-3, .wd = 0.01 };
-        for (0..1200) |_| {
+        for (0..1600) |_| {
             for (0..B) |bi| {
                 for (0..C) |ci| {
                     const c = lane_cur[bi];

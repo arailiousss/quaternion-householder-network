@@ -1,11 +1,12 @@
-//! Core Quaternion (`H`) algebra, dissipative Cayley map, and unified `1D`/`2D` Householder operator.
+//! Core Quaternion (`H`) algebra, dissipative Cayley map, `2D`/`1D` Householder-Cayley recurrence, and `0D Q-GLU`.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
 //!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)
 //!   H_t = (I_M - beta_t a_t a_t^T) Diag(alpha_t) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
 //!   z_hat_{t,k} = (1 + (W_z x_n)_k) / sqrt(1 + |1 + (W_z x_n)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}  (contractive right-H gate, |z_hat| < 1)
-//!   - `3:1` 1D layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1, alpha_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
-//!   - `2D` layers (`l mod 4 == 3`, M = 32 * 2^(k-1), H = 4): H parallel real per-slot contractive Householder heads (`beta = gamma = 2g^2/(1+g^2)`, `||a||_2 = ||q||_2 = 1`).
+//!   - `2D` layers (`l mod 4 == 3`, M = D/4, H = max(4, D/512)): H parallel real per-slot contractive Householder heads (`beta = gamma = 2g^2/(1+g^2)`, `||a||_2 = ||q||_2 = 1`).
+//!   - `1D` layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1, alpha_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
+//!   - `0D` Q-GLU (`D_ff = D`, pure `D x D` squares): `z_tilde = z / sqrt(1 + |z|^2)`, `h = ((1 + z_tilde_r) / (2*sqrt(4))) * (u *_{H} z)`.
 
 const std = @import("std");
 
@@ -78,6 +79,32 @@ pub const Quat = struct {
                 .z = r * (bw.db.z - dot * zh.z),
             },
             .dy = bw.da,
+        };
+    }
+
+    /// `0D` Klein-ball half-space Quaternionic GLU: `h = ((1 + z_r / sqrt(1 + |z|^2)) / 4) * (u *_{H} z)`.
+    pub inline fn qgluFwd(z: Quat, u: Quat) Quat {
+        const r = 1.0 / @sqrt(1.0 + z.normSq());
+        const s = 0.25 * (1.0 + z.r * r);
+        return mul(u, .{ .r = z.r * s, .x = z.x * s, .y = z.y * s, .z = z.z * s });
+    }
+
+    /// Exact adjoint of `qgluFwd`.
+    pub inline fn qgluBwd(z: Quat, u: Quat, dh: Quat) struct { dz: Quat, du: Quat } {
+        const r = 1.0 / @sqrt(1.0 + z.normSq());
+        const s = 0.25 * (1.0 + z.r * r);
+        const bw = mulBwd(u, .{ .r = z.r * s, .x = z.x * s, .y = z.y * s, .z = z.z * s }, dh);
+        const ds = bw.db.r * z.r + bw.db.x * z.x + bw.db.y * z.y + bw.db.z * z.z;
+        const alpha = 0.25 * ds * r;
+        const beta = -alpha * z.r * r * r;
+        return .{
+            .dz = .{
+                .r = s * bw.db.r + alpha + beta * z.r,
+                .x = s * bw.db.x + beta * z.x,
+                .y = s * bw.db.y + beta * z.y,
+                .z = s * bw.db.z + beta * z.z,
+            },
+            .du = bw.da,
         };
     }
 };

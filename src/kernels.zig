@@ -1,8 +1,8 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`37` kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`39` kernels — zero dead ablations).
 //!
-//!   - Common (9):     f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
+//!   - Common (11):    f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
 //!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
-//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, quat_readout_{fwd,bwd}.
+//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, quat_readout_{fwd,bwd}, qglu_{fwd,bwd}_bf16.
 //!   - 1D Cayley (6):  quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
 //!   - 2D WY (7):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_elem_op,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
@@ -490,6 +490,60 @@ inline fn readoutGateBwd(z0: Quat, y: Quat, dyg: Quat) struct { dy: Quat, dz: Qu
             .z = z.r * fmaF32(-dot, z.zh.z, dzh.z),
         },
     };
+}
+
+/// `0D` Klein-ball half-space Quaternionic GLU on fused `GU[T, 2D]`: `out_H = bf16(((1 + z_r / sqrt(1 + |z|^2)) / 4) * (u *_{H} z))`.
+export fn qglu_fwd_bf16(
+    GU_f32: [*]addrspace(.global) const f32,
+    out_H_bf16: [*]addrspace(.global) u16,
+    T: u32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= T * qd) return;
+    const t = idx / qd;
+    const k = idx - t * qd;
+    const d_u: usize = D;
+    const gu_off: usize = @as(usize, t) * (2 * d_u) + 4 * @as(usize, k);
+    const z = ldQuat(GU_f32, gu_off);
+    const u = ldQuat(GU_f32, gu_off + d_u);
+    const s = 0.25 * (1.0 + z.r * rsqrtExactF32(1.0 + quatNormSq(z)));
+    stQuatBf16(out_H_bf16, @as(usize, t) * d_u + 4 * @as(usize, k), qMul(u, qScale(z, s)));
+}
+
+/// Exact adjoint of `qglu_fwd_bf16`, writing fused `dGU_bf16[T, 2D]` (`[dG || dU]`).
+export fn qglu_bwd_bf16(
+    dH_f32: [*]addrspace(.global) const f32,
+    GU_f32: [*]addrspace(.global) const f32,
+    out_dGU_bf16: [*]addrspace(.global) u16,
+    T: u32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= T * qd) return;
+    const t = idx / qd;
+    const k = idx - t * qd;
+    const d_u: usize = D;
+    const gu_off: usize = @as(usize, t) * (2 * d_u) + 4 * @as(usize, k);
+    const z = ldQuat(GU_f32, gu_off);
+    const u = ldQuat(GU_f32, gu_off + d_u);
+    const dh = ldQuat(dH_f32, @as(usize, t) * d_u + 4 * @as(usize, k));
+    const r = rsqrtExactF32(1.0 + quatNormSq(z));
+    const s = 0.25 * (1.0 + z.r * r);
+    const psi = qScale(z, s);
+    const du = qMul(dh, qConj(psi));
+    const dpsi = qMul(qConj(u), dh);
+    const alpha = 0.25 * qDot(dpsi, z) * r;
+    const beta = -alpha * z.r * r * r;
+    stQuatBf16(out_dGU_bf16, gu_off, .{
+        .r = fmaF32(s, dpsi.r, fmaF32(beta, z.r, alpha)),
+        .x = fmaF32(s, dpsi.x, beta * z.x),
+        .y = fmaF32(s, dpsi.y, beta * z.y),
+        .z = fmaF32(s, dpsi.z, beta * z.z),
+    });
+    stQuatBf16(out_dGU_bf16, gu_off + d_u, du);
 }
 
 /// Identity-centered contractive right-hand quaternion readout gate: `out_Yb = bf16(Y_raw * z_hat)` (`|z_hat| < 1`).

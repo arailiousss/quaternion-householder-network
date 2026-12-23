@@ -21,7 +21,7 @@ pub inline fn headsForD(D: usize) usize {
     return @max(@as(usize, 4), D / 512);
 }
 
-/// Official frontier tier ladder (`T1 = 529M`, `T2 = 4.23B`, `T3 = 33.8B`, `T4 = 270.6B`; `D/L = 64`, `M = D/4`, `128x512` heads).
+/// Official full-square frontier tier ladder (`T1 = 932M`, `T2 = 7.45B`, `T3 = 59.6B`, `T4 = 476.8B`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
 pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     std.debug.assert(tier >= 1);
     const s = tier - 1;
@@ -39,6 +39,7 @@ pub const Layout = struct {
     P: usize,
     base_W_in: usize,
     base_W_out: usize,
+    base_W_ffn: usize,
     n_decay: usize,
     n_total: usize,
 
@@ -54,7 +55,8 @@ pub const Layout = struct {
         }
         const base_W_in = len_E;
         const base_W_out = base_W_in + sum_win;
-        const n_decay = base_W_out + L * D * D;
+        const base_W_ffn = base_W_out + L * D * D;
+        const n_decay = base_W_ffn + L * 3 * D * D;
         const n_total = n_decay + L * D;
         return .{
             .D = D,
@@ -63,6 +65,7 @@ pub const Layout = struct {
             .P = P,
             .base_W_in = base_W_in,
             .base_W_out = base_W_out,
+            .base_W_ffn = base_W_ffn,
             .n_decay = n_decay,
             .n_total = n_total,
         };
@@ -134,6 +137,18 @@ pub const Layout = struct {
     }
     pub inline fn offWOut(self: Layout, l: usize) usize {
         return self.base_W_out + l * self.D * self.D;
+    }
+    pub inline fn offWGu(self: Layout, l: usize) usize {
+        return self.base_W_ffn + 3 * l * self.D * self.D;
+    }
+    pub inline fn offWGate(self: Layout, l: usize) usize {
+        return self.offWGu(l);
+    }
+    pub inline fn offWUp(self: Layout, l: usize) usize {
+        return self.offWGu(l) + self.D * self.D;
+    }
+    pub inline fn offWDown(self: Layout, l: usize) usize {
+        return self.offWGu(l) + 2 * self.D * self.D;
     }
     pub inline fn offBG(self: Layout, l: usize) usize {
         return self.n_decay + l * self.D;
@@ -273,6 +288,15 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h:
         try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{ lay.D, lay.D }, W[lay.offWOut(l)..][0 .. lay.D * lay.D]);
     }
     for (0..lay.L) |l| {
+        const dd = lay.D * lay.D;
+        const ng = std.fmt.bufPrint(&name_buf, "layers.{d}.W_gate", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, ng, &.{ lay.D, lay.D }, W[lay.offWGate(l)..][0..dd]);
+        const nu = std.fmt.bufPrint(&name_buf, "layers.{d}.W_up", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nu, &.{ lay.D, lay.D }, W[lay.offWUp(l)..][0..dd]);
+        const nd = std.fmt.bufPrint(&name_buf, "layers.{d}.W_down", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nd, &.{ lay.D, lay.D }, W[lay.offWDown(l)..][0..dd]);
+    }
+    for (0..lay.L) |l| {
         const nm = std.fmt.bufPrint(&name_buf, "layers.{d}.b_g", .{l}) catch unreachable;
         try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{lay.D}, W[lay.offBG(l)..][0..lay.D]);
     }
@@ -300,6 +324,15 @@ pub fn saveWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, lay: La
     for (0..lay.L) |l| {
         const b0 = lay.offWOut(l) * @sizeOf(f32);
         try hdr.print(gpa, ",\"layers.{d}.W_out\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, b0, b0 + lay.D * lay.D * @sizeOf(f32) });
+    }
+    for (0..lay.L) |l| {
+        const sz = lay.D * lay.D * @sizeOf(f32);
+        const bg0 = lay.offWGate(l) * @sizeOf(f32);
+        const bu0 = lay.offWUp(l) * @sizeOf(f32);
+        const bd0 = lay.offWDown(l) * @sizeOf(f32);
+        try hdr.print(gpa, ",\"layers.{d}.W_gate\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bg0, bg0 + sz });
+        try hdr.print(gpa, ",\"layers.{d}.W_up\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bu0, bu0 + sz });
+        try hdr.print(gpa, ",\"layers.{d}.W_down\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bd0, bd0 + sz });
     }
     for (0..lay.L) |l| {
         const b0 = lay.offBG(l) * @sizeOf(f32);
