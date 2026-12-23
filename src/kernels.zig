@@ -52,6 +52,15 @@ inline fn stSharedF32(base: u32, idx: u32, val: f32) void {
 inline fn shflXorF32(val: f32, mask: u32) f32 {
     return asm volatile ("shfl.sync.bfly.b32 %[ret], %[v], %[m], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [m] "r" (mask));
 }
+inline fn shflIdxF32(val: f32, src_lane: u32) f32 {
+    return asm volatile ("shfl.sync.idx.b32 %[ret], %[v], %[s], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [s] "r" (src_lane));
+}
+inline fn shflUpF32(val: f32, delta: u32) f32 {
+    return asm volatile ("shfl.sync.up.b32 %[ret], %[v], %[d], 0, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [d] "r" (delta));
+}
+inline fn shflDownF32(val: f32, delta: u32) f32 {
+    return asm volatile ("shfl.sync.down.b32 %[ret], %[v], %[d], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [d] "r" (delta));
+}
 inline fn fmaF32(a: f32, b: f32, c: f32) f32 {
     return @mulAdd(f32, a, b, c);
 }
@@ -868,10 +877,8 @@ export fn quat_1d_bwd_emit(
 // =============================================================================
 
 var sm_q2d_ti: [8192]f32 align(16) addrspace(.shared) = undefined;
-var sm_q2d_strip: [512]f32 align(16) addrspace(.shared) = undefined;
-var sm_q2d_bqa: [1024]f32 align(16) addrspace(.shared) = undefined;
-var sm_q2d_baa: [1024]f32 align(16) addrspace(.shared) = undefined;
-var sm_q2d_bsl: [8 * 32 * 7]f32 align(16) addrspace(.shared) = undefined;
+var sm_q2d_bqa: [1056]f32 align(16) addrspace(.shared) = undefined;
+var sm_q2d_baa: [1056]f32 align(16) addrspace(.shared) = undefined;
 
 export fn q2d_prep_fwd_wy(
     P_f32: [*]addrspace(.global) const f32,
@@ -981,11 +988,10 @@ export fn q2d_build_T_inv_L_and_QA(
     const t0: usize = @as(usize, ch) * 32;
     const m_usz: usize = M;
     const sm = smemPtrU32(&sm_q2d_ti);
-    const sm_st = smemPtrU32(&sm_q2d_strip);
     const t_off: u32 = 0;
     const ti_off: u32 = 1056;
 
-    // Phase 1: warps 0..3 accumulate QA(m=g+4k), warps 4..7 accumulate AA(m=g+4k) in sm_q2d_ti[0..8192]
+    // Phase 1: warps 0..3 accumulate QA and emit A_init/Q_init/A_end/G_end; warps 4..7 accumulate AA
     {
         var i: u32 = 0;
         while (i < 32) : (i += 1) stSharedF32(sm, warp * 1024 + i * 32 + lane, 0.0);
@@ -999,19 +1005,35 @@ export fn q2d_build_T_inv_L_and_QA(
         const al = rcpExactF32(fmaF32(dv, dv, 1.0));
         const aj = A_f32[o_l];
         const xv = if (is_aa) aj else Q_f32[o_l];
-        stSharedF32(sm_st, warp * 64 + lane, al);
-        stSharedF32(sm_st, warp * 64 + 32 + lane, xv);
-        syncWarp();
+        if (!is_aa) {
+            var gs = al;
+            inline for (.{ 1, 2, 4, 8, 16 }) |d| {
+                const t = shflUpF32(gs, d);
+                if (lane >= d) gs *= t;
+            }
+            var es_inc = al;
+            inline for (.{ 1, 2, 4, 8, 16 }) |d| {
+                const t = shflDownF32(es_inc, d);
+                if (lane + d < 32) es_inc *= t;
+            }
+            const es_dn = shflDownF32(es_inc, 1);
+            const es: f32 = if (lane < 31) es_dn else 1.0;
+            out_A_init[o_l] = gs * aj;
+            out_Q_init[o_l] = gs * xv;
+            out_A_end[o_l] = es * aj;
+            if (lane == 31) out_G_end[@as(usize, ch) * m_usz + @as(usize, m_it)] = gs;
+        }
         var p: f32 = 1.0;
-        var i: u32 = lane;
+        var i: u32 = 0;
         while (i < 32) : (i += 1) {
-            if (i > lane) p *= ldSharedF32(sm_st, warp * 64 + i);
-            if (!is_aa or i > lane) {
+            const ali = shflIdxF32(al, i);
+            const xvi = shflIdxF32(xv, i);
+            if (i > lane) p *= ali;
+            if (i > lane or (!is_aa and i == lane)) {
                 const idx = warp * 1024 + i * 32 + lane;
-                stSharedF32(sm, idx, fmaF32(ldSharedF32(sm_st, warp * 64 + 32 + i), p * aj, ldSharedF32(sm, idx)));
+                stSharedF32(sm, idx, fmaF32(xvi, p * aj, ldSharedF32(sm, idx)));
             }
         }
-        syncWarp();
     }
     barSync();
 
@@ -1071,32 +1093,6 @@ export fn q2d_build_T_inv_L_and_QA(
         const j: u32 = lane;
         out_Tinv_L[ch_base + @as(usize, i) * 32 + @as(usize, j)] = ldSharedF32(sm, ti_off + i * 33 + j);
     }
-
-    // Per-slot prefix/suffix scans for A_init, Q_init, A_end, and G_end
-    var ms: u32 = tid;
-    while (ms < M) : (ms += 256) {
-        var gp: f32 = 1.0;
-        var i: u32 = 0;
-        while (i < 32) : (i += 1) {
-            const ti: usize = t0 + @as(usize, i);
-            const o = ti * m_usz + @as(usize, ms);
-            const dv = d_f32[o];
-            gp *= rcpExactF32(fmaF32(dv, dv, 1.0));
-            const ga = gp * A_f32[o];
-            out_A_init[o] = ga;
-            out_Q_init[o] = gp * Q_f32[o];
-        }
-        out_G_end[@as(usize, ch) * m_usz + @as(usize, ms)] = gp;
-        var ep: f32 = 1.0;
-        var ir: u32 = 32;
-        while (ir > 0) {
-            ir -= 1;
-            const o = (t0 + @as(usize, ir)) * m_usz + @as(usize, ms);
-            out_A_end[o] = ep * A_f32[o];
-            const dv = d_f32[o];
-            ep *= rcpExactF32(fmaF32(dv, dv, 1.0));
-        }
-    }
 }
 
 inline fn ldSharedU32(base: u32, idx: u32) u32 {
@@ -1150,7 +1146,7 @@ export fn q2d_elem_op(
     stQuat(out_f32, base, res);
 }
 
-/// Fused zero-division per-slot backward for `dQ`, `dA`, and `dd[t, m]` (replaces mask+scale+3 GEMMs).
+/// Fused O(32^2) zero-division per-slot backward for `dQ`, `dA`, and `dd[t, m]`.
 export fn q2d_bwd_slot_decay(
     dQA_f32: [*]addrspace(.global) const f32,
     dAA_f32: [*]addrspace(.global) const f32,
@@ -1166,6 +1162,7 @@ export fn q2d_bwd_slot_decay(
     NC: u32,
     M: u32,
     D_h: u32,
+    n_ch: u32,
 ) callconv(.nvptx_kernel) void {
     const ch = ctaidX();
     if (ch >= NC) return;
@@ -1177,97 +1174,141 @@ export fn q2d_bwd_slot_decay(
     const m_base: usize = @as(usize, ch) * 1024;
     const sm_qa = smemPtrU32(&sm_q2d_bqa);
     const sm_aa = smemPtrU32(&sm_q2d_baa);
-    const sm_sl = smemPtrU32(&sm_q2d_bsl);
-    const has_dH = dH_hist_f32 != null;
+    const has_dH = (dH_hist_f32 != null) and ((ch % n_ch) + 1 < n_ch);
 
     inline for (0..4) |r| {
         const i: u32 = warp * 4 + @as(u32, @intCast(r));
         const j: u32 = lane;
-        const ij = i * 32 + j;
-        stSharedF32(sm_qa, ij, if (i >= j) dQA_f32[m_base + @as(usize, ij)] else 0.0);
-        stSharedF32(sm_aa, ij, if (i > j) dAA_f32[m_base + @as(usize, ij)] else 0.0);
+        const g_ij = i * 32 + j;
+        const s_ij = i * 33 + j;
+        stSharedF32(sm_qa, s_ij, if (i >= j) dQA_f32[m_base + @as(usize, g_ij)] else 0.0);
+        stSharedF32(sm_aa, s_ij, if (i > j) dAA_f32[m_base + @as(usize, g_ij)] else 0.0);
     }
     barSync();
 
-    const sb: u32 = warp * 224;
-    var m: u32 = warp;
-    while (m < M) : (m += 8) {
+    const m_blk: u32 = ctaidY() * 16;
+    const m_end: u32 = @min(m_blk + 16, M);
+    const qd_h: u32 = D_h >> 2;
+    var m: u32 = m_blk + warp;
+    while (m < m_end) : (m += 8) {
         var gh_loc: f32 = 0.0;
-        if (dH_hist_f32) |dhh| {
+        if (has_dH) {
+            const dhh = dH_hist_f32.?;
             const h_row: usize = (@as(usize, ch) * m_u + @as(usize, m)) * @as(usize, D_h);
             var c: u32 = lane;
-            while (c < D_h) : (c += 32) gh_loc = fmaF32(dhh[h_row + c], H_h_f32[h_row + c], gh_loc);
+            while (c < qd_h) : (c += 32) {
+                const dhq = ldQuat(dhh, h_row + 4 * @as(usize, c));
+                const hq = ldQuat(H_h_f32, h_row + 4 * @as(usize, c));
+                gh_loc = fmaF32(dhq.r, hq.r, fmaF32(dhq.x, hq.x, fmaF32(dhq.y, hq.y, fmaF32(dhq.z, hq.z, gh_loc))));
+            }
         }
         const gh_dot = warpSumF32(gh_loc);
 
-        const s = lane;
-        const o = (t0 + @as(usize, s)) * m_u + @as(usize, m);
+        const o = (t0 + @as(usize, lane)) * m_u + @as(usize, m);
+        const a_s = A_f32[o];
+        const q_s = Q_f32[o];
         const dv = d_f32[o];
         const al = rcpExactF32(fmaF32(dv, dv, 1.0));
-        stSharedF32(sm_sl, sb + s, A_f32[o]);
-        stSharedF32(sm_sl, sb + 32 + s, Q_f32[o]);
-        stSharedF32(sm_sl, sb + 64 + s, al);
-        stSharedF32(sm_sl, sb + 96 + s, inout_dQ[o]);
-        stSharedF32(sm_sl, sb + 128 + s, dA_init_f32[o]);
-        stSharedF32(sm_sl, sb + 160 + s, if (has_dH) inout_dA[o] else 0.0);
-        syncWarp();
+        const dq0 = inout_dQ[o];
+        const dai = dA_init_f32[o];
+        const dae: f32 = if (has_dH) inout_dA[o] else 0.0;
 
-        var gm1: f32 = 1.0;
-        var r_i: u32 = 0;
-        while (r_i < s) : (r_i += 1) gm1 *= ldSharedF32(sm_sl, sb + 64 + r_i);
-        const gs = gm1 * al;
-        var es: f32 = 1.0;
-        r_i = s + 1;
-        while (r_i < 32) : (r_i += 1) es *= ldSharedF32(sm_sl, sb + 64 + r_i);
+        var gs = al;
+        inline for (.{ 1, 2, 4, 8, 16 }) |d| {
+            const t = shflUpF32(gs, d);
+            if (lane >= d) gs *= t;
+        }
+        const gs_up = shflUpF32(gs, 1);
+        const gm1: f32 = if (lane > 0) gs_up else 1.0;
 
-        var dq_sum: f32 = ldSharedF32(sm_qa, s * 32 + s) * ldSharedF32(sm_sl, sb + s);
-        var da_low: f32 = 0.0;
+        var es_inc = al;
+        inline for (.{ 1, 2, 4, 8, 16 }) |d| {
+            const t = shflDownF32(es_inc, d);
+            if (lane + d < 32) es_inc *= t;
+        }
+        const es_dn = shflDownF32(es_inc, 1);
+        const es: f32 = if (lane < 31) es_dn else 1.0;
+
+        const up0: f32 = if (lane > 0) al else 0.0;
+        const up1 = up0 * shflUpF32(up0, 1);
+        const up2 = up1 * shflUpF32(up1, 2);
+        const up3 = up2 * shflUpF32(up2, 4);
+        const up4 = up3 * shflUpF32(up3, 8);
+
         var end_sum: f32 = 0.0;
-        var p_sm1: f32 = 1.0;
-        var jb: u32 = s;
-        while (jb > 0) {
-            jb -= 1;
-            const aj = ldSharedF32(sm_sl, sb + jb);
-            const p_sj = p_sm1 * al;
-            dq_sum = fmaF32(ldSharedF32(sm_qa, s * 32 + jb), p_sj * aj, dq_sum);
-            da_low = fmaF32(ldSharedF32(sm_aa, s * 32 + jb), p_sj * aj, da_low);
-            if (has_dH) end_sum = fmaF32(ldSharedF32(sm_sl, sb + 160 + jb), aj * p_sm1, end_sum);
-            p_sm1 *= ldSharedF32(sm_sl, sb + 64 + jb);
+        if (has_dH) {
+            var ev = dae * a_s;
+            ev = fmaF32(up0, shflUpF32(ev, 1), ev);
+            ev = fmaF32(up1, shflUpF32(ev, 2), ev);
+            ev = fmaF32(up2, shflUpF32(ev, 4), ev);
+            ev = fmaF32(up3, shflUpF32(ev, 8), ev);
+            ev = fmaF32(up4, shflUpF32(ev, 16), ev);
+            const ev_up = shflUpF32(ev, 1);
+            end_sum = if (lane > 0) ev_up else 0.0;
         }
 
+        const al_dn = shflDownF32(al, 1);
+        const dn0: f32 = if (lane < 31) al_dn else 0.0;
+        const dn1 = dn0 * shflDownF32(dn0, 1);
+        const dn2 = dn1 * shflDownF32(dn1, 2);
+        const dn3 = dn2 * shflDownF32(dn2, 4);
+        const dn4 = dn3 * shflDownF32(dn3, 8);
+        var init_sum = fmaF32(dq0, q_s, dai * a_s);
+        init_sum = fmaF32(dn0, shflDownF32(init_sum, 1), init_sum);
+        init_sum = fmaF32(dn1, shflDownF32(init_sum, 2), init_sum);
+        init_sum = fmaF32(dn2, shflDownF32(init_sum, 4), init_sum);
+        init_sum = fmaF32(dn3, shflDownF32(init_sum, 8), init_sum);
+        init_sum = fmaF32(dn4, shflDownF32(init_sum, 16), init_sum);
+
+        // Downward recurrence R(s, j) = W[s, j] + al[s+1] * R(s+1, j) yields da_hi[s] = R(s, s) and gram_sum[s]
+        var r_col: f32 = 0.0;
         var da_hi: f32 = 0.0;
-        var init_sum: f32 = 0.0;
-        var gram_sum: f32 = 0.0;
-        var p_r: f32 = 1.0;
-        var i: u32 = s;
-        while (i < 32) : (i += 1) {
-            if (i > s) p_r *= ldSharedF32(sm_sl, sb + 64 + i);
-            const ai = ldSharedF32(sm_sl, sb + i);
-            const qi = ldSharedF32(sm_sl, sb + 32 + i);
-            da_hi = fmaF32(ldSharedF32(sm_qa, i * 32 + s), p_r * qi, da_hi);
-            if (i > s) da_hi = fmaF32(ldSharedF32(sm_aa, i * 32 + s), p_r * ai, da_hi);
-            init_sum = fmaF32(p_r, fmaF32(ldSharedF32(sm_sl, sb + 96 + i), qi, ldSharedF32(sm_sl, sb + 128 + i) * ai), init_sum);
+        var gs_prev: f32 = 0.0;
+        var al_next: f32 = 0.0;
+        var s: u32 = 32;
+        while (s > 0) {
+            s -= 1;
+            const qs = shflIdxF32(q_s, s);
+            const as_v = shflIdxF32(a_s, s);
+            const s_row = s * 33 + lane;
+            const w_sj = fmaF32(ldSharedF32(sm_qa, s_row), qs, ldSharedF32(sm_aa, s_row) * as_v);
+            r_col = fmaF32(al_next, r_col, w_sj);
+            if (lane == s) da_hi = r_col;
             if (s > 0) {
-                var inner: f32 = 0.0;
-                var pm: f32 = 1.0;
-                var j: u32 = s;
-                while (j > 0) {
-                    j -= 1;
-                    const w_ij = fmaF32(ldSharedF32(sm_qa, i * 32 + j), qi, ldSharedF32(sm_aa, i * 32 + j) * ai);
-                    inner = fmaF32(w_ij, ldSharedF32(sm_sl, sb + j) * pm, inner);
-                    pm *= ldSharedF32(sm_sl, sb + 64 + j);
-                }
-                gram_sum = fmaF32(p_r, inner, gram_sum);
+                var gv = a_s * r_col;
+                gv = fmaF32(up0, shflUpF32(gv, 1), gv);
+                gv = fmaF32(up1, shflUpF32(gv, 2), gv);
+                gv = fmaF32(up2, shflUpF32(gv, 4), gv);
+                gv = fmaF32(up3, shflUpF32(gv, 8), gv);
+                gv = fmaF32(up4, shflUpF32(gv, 16), gv);
+                if (lane == s - 1) gs_prev = gv;
+            }
+            al_next = shflIdxF32(al, s);
+        }
+        const gs_up2 = shflUpF32(gs_prev, 1);
+        const gram_sum: f32 = if (lane > 0) gs_up2 else 0.0;
+
+        var lq: f32 = 0.0;
+        var la: f32 = 0.0;
+        var j: u32 = 0;
+        while (j < 31) : (j += 1) {
+            const aj = shflIdxF32(a_s, j);
+            const alj = shflIdxF32(al, j);
+            if (lane > j) {
+                const ij = lane * 33 + j;
+                lq = fmaF32(alj, lq, ldSharedF32(sm_qa, ij) * aj);
+                la = fmaF32(alj, la, ldSharedF32(sm_aa, ij) * aj);
             }
         }
+        const dq_sum = fmaF32(al, lq, ldSharedF32(sm_qa, lane * 33 + lane) * a_s);
+        const da_low = al * la;
 
-        inout_dQ[o] = fmaF32(gs, ldSharedF32(sm_sl, sb + 96 + s), dq_sum);
-        const da_bnd = if (has_dH) fmaF32(es, ldSharedF32(sm_sl, sb + 160 + s), gs * ldSharedF32(sm_sl, sb + 128 + s)) else gs * ldSharedF32(sm_sl, sb + 128 + s);
+        inout_dQ[o] = fmaF32(gs, dq0, dq_sum);
+        const da_bnd = if (has_dH) fmaF32(es, dae, gs * dai) else gs * dai;
         inout_dA[o] = da_bnd + da_low + da_hi;
         var d_al = fmaF32(gm1, init_sum, gram_sum);
         if (has_dH) d_al = fmaF32(es, fmaF32(gm1, gh_dot, end_sum), d_al);
         out_dd_f32[o] = (-2.0 * dv * al * al) * d_al;
-        syncWarp();
     }
 }
 
@@ -1390,9 +1431,6 @@ inline fn gridDimZ() u32 {
 }
 inline fn sqrtExactF32(x: f32) f32 {
     return asm ("sqrt.rn.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x));
-}
-inline fn shflIdxF32(val: f32, src_lane: u32) f32 {
-    return asm volatile ("shfl.sync.idx.b32 %[ret], %[v], %[s], 31, 0xffffffff;" : [ret] "=f" (-> f32) : [v] "f" (val), [s] "r" (src_lane));
 }
 inline fn f16BitsToF32(bits: u16) f32 {
     return asm ("cvt.f32.f16 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "h" (bits));
