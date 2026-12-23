@@ -3,7 +3,7 @@
 [![CI](https://github.com/arailiousss/quaternion-householder-network/actions/workflows/ci.yml/badge.svg)](https://github.com/arailiousss/quaternion-householder-network/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Minimal standalone pure-Zig (`0.17.1`) implementation of the canonical **Quaternion Householder Network (`ℍ × ℍ`)** — `0` Python, `0` clamps, `0` MLP, `0` Attention, `0` dead ablations, and constant `O(1)` recurrent state.
+Minimal standalone pure-Zig (`0.17.1`) implementation of the canonical **Quaternion Householder Network (`ℍ × ℍ`)** — `0` Python, `0` clamps, `0` MLP, `0` Attention, `0` dead ablations, and `O(1)`-in-sequence-length inference state.
 
 ## Master Equation
 
@@ -13,13 +13,13 @@ $$\mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \beta = 1 - \mu, \qquad \gamm
 
 $$\alpha_{t,m}^{(h)} = \frac{1}{1 + (d_{t,m}^{(h)})^2} \in (0, 1], \qquad H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big)\mathrm{Diag}\!\big(\boldsymbol{\alpha}_t^{(h)}\big) H_{t-1}^{(h)} + \gamma_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}, \qquad h \in \{0, 1, 2, 3\}$$
 
-$$\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \mathbb{H} \; (|\hat{z}_{t,k}| < 1), \qquad y_{t,k}^{\text{out}} = y_{t,k} \cdot_{\mathbb{H}} \hat{z}_{t,k}, \qquad k \in \{0, \dots, D/4 - 1\} \qquad \big(\mathrm{SU}(2)_L \times \mathrm{SU}(2)_R = \mathrm{SO}(4);\; W_z = 0 \text{ at init, fused in } W_{\text{in}}\big)$$
+$$\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \mathbb{H} \; (|\hat{z}_{t,k}| < 1), \qquad y_{t,k}^{\text{out}} = y_{t,k} \cdot_{\mathbb{H}} \hat{z}_{t,k}, \qquad k \in \{0, \dots, D/4 - 1\} \qquad \big(\text{contractive right-hand gate};\; |\hat{z}| = 1/\sqrt{2} \text{ at } W_z = 0\big)$$
 
 - **`3:1` `1D` layers (`l mod 4 != 3`, $M = 1, a_t = q_t = 1, \alpha_t = 1$):** $D/4$ quaternion Cayley channels $h_t = \mu_t \cdot_{\mathbb{H}} h_{t-1} + \gamma_t \cdot_{\mathbb{H}} u_t$ (exact $\mathrm{SU}(2)$ at $g = 0$; hierarchical non-Abelian state-transition & multi-scale synthesis).
 - **`2D` layers (`l mod 4 == 3`, $H = 4, m_h = M/4, d_h = D/4$):** `4` parallel contractive gated quaternion Householder heads with conserved total slots $H m_h = M$ ($\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1$, per-slot real positive Cauchy contraction $\mathrm{Diag}(\boldsymbol{\alpha}_t^{(h)}) \in (0, 1]^{m_h \times m_h}$; multi-timescale rank-4 content-addressed associative memory & $k$-hop retrieval across tiers).
-- **Temporal credit assignment & GPU solver:** Exact zero-noise `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{H}^{(H \cdot m_h)\times D}$, stored in `BF16`, $C = \infty$, zero PRNG) updated on a concurrent CUDA-Graph stream (`rtrl_stream || compute_stream`) via `128`-bit coalesced XOR-swizzled `BF16` Tensor-Core (`mma.sync.aligned.m16n8k16`) kernels (`rtrl_q1d_fused_update`, in-place `BF16` `rtrl_q2d_innov_tinv_bf16`, `rtrl_q2d_fused_advance`) with direct multi-chunk `C_CHUNK = 32` Compact WY collapse ($H_{32} = \mathrm{Diag}(G_{\text{end}}) H_0 + A_{\text{end}}^\top W$, rank-8 triangular `mma.sync` for $T^{-1}$, fused division-free `q2d_bwd_slot_decay` backward, zero `4 m_h × 4 m_h` tree expansion for any tile $C = 32 n_{\text{ch}}$).
+- **Temporal credit assignment & GPU solver:** Exact zero-noise input-projection ($W_u$) `1D + 2D` Quaternion `RTRL` ($Z_t^{(1\text{D})} = \partial h_t / \partial W_u \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} = \partial H_t / \partial W_u \in \mathbb{H}^{(H \cdot m_h)\times D}$, stored in `BF16`; untruncated $C = \infty$ cross-tile credit on memory-write projections paired with exact tile-$C$ BPTT on nonlinear gate/address projections, zero PRNG) updated on a concurrent CUDA-Graph stream (`rtrl_stream || compute_stream`) via `128`-bit coalesced XOR-swizzled `BF16` Tensor-Core (`mma.sync.aligned.m16n8k16`) kernels (`rtrl_q1d_fused_update`, in-place `BF16` `rtrl_q2d_innov_tinv_bf16`, `rtrl_q2d_fused_advance`) with direct multi-chunk `C_CHUNK = 32` Compact WY collapse ($H_{32} = \mathrm{Diag}(G_{\text{end}}) H_0 + A_{\text{end}}^\top W$, rank-8 triangular `mma.sync` for $T^{-1}$, fused division-free `q2d_bwd_slot_decay` backward, zero `4 m_h × 4 m_h` tree expansion for any tile $C = 32 n_{\text{ch}}$).
 - **Optimizer:** `Resolvent Muon` (Nesterov + `5`-step Polar Express Remez minimax quintic schedule with `1.02` Frobenius safety pre-scale, pure-Zig PTX `FP16-FP16` symmetric `SYRK` `mma.sync.aligned.m16n8k16.f16` with fused $cA^2 + bA + aI$ epilogue and zero `DtoD` copies, orthogonalized per independent geometric operator & `2D` head block, decoupled weight decay `wd = 0.05`) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E` and `b_g` (`0` warmup, `0` grad clip, `0` clamps), captured in 1 CUDA Graph across `--accum K` streaming tiles.
-- **Dyadic expansion (`4:1`):** `expandBlockDiagVH` maps four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint with zero weight loss and $< 1/7$ asymptotic pre-expansion FLOP overhead:
+- **Dyadic expansion (`4:1`):** `expandBlockDiagVH` provides a norm-preserving block-diagonal warm-start embedding four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint without parameter truncation (preserves weight norms rather than exact function identity) and with $< 1/7$ asymptotic pre-expansion FLOP overhead:
 
 | Tier | Shape `(D, L, M)` | `1D:2D` | `2D` Heads `(H × m_h × d_h)` | Tight `P` | Parameters | `B = 1` State | Fits in RTX 3060 (12 GB) |
 | :--- | :--- | :---: | :---: | ---: | ---: | ---: | :--- |
@@ -30,12 +30,12 @@ $$\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \ma
 
 ## Verification & Throughput
 
-All `4` architectural validity gates run in ~`6 s` on a single RTX 5090 (`./zig-out/bin/qhn verify`):
+All `4` self-contained correctness & capability smoke gates run in ~`6 s` on a single RTX 5090 (`./zig-out/bin/qhn verify`) — these verify mathematical consistency and core mechanisms rather than general-corpus language modeling (large-scale multi-domain pretraining lives in [`qhn-train`](https://github.com/arailiousss/qhn-train)):
 
-- **Gate 1 (WY & Exact RTRL Parity):** `T1`/`T2` Compact WY gradient cosine `0.99993` / `0.99990` vs analytical FP32 CPU BPTT; single-pass exact `1D` / `2D` Quaternion `RTRL` cross-tile gradient cosine `0.999998` / `0.999958` (`norm_ratio ≈ 1.000`).
-- **Gate 2 (Hurwitz Non-Abelian $S_5$ Composition):** `T1` (`1.08M`) achieves `99.9–100.0%` ID and `~53%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
-- **Gate 3 (Cross-Tile MQAR & `64 KiB` $O(1)$ Stability):** `~85–96%` cross-tile recall (median `~91%`, threshold `>= 65%`) at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`11 KiB` constant state, zero clamps).
-- **Gate 4 (Muon Streaming & `4:1` Dyadic Expansion):** raw-byte `val_BPB` `7.90 → ~2.81` (`W_out` stable rank `~0.25 D`), lossless `4:1` `T1 → T2` expansion.
+- **Gate 1 (WY & `W_u`-RTRL Gradient Parity):** `T1`/`T2` Compact WY full-parameter gradient cosine `0.99993` / `0.99990` vs analytical FP32 CPU BPTT; single-pass `BF16` `1D` / `2D` Quaternion `W_u`-RTRL two-chunk cross-tile gradient cosine `0.999998` / `0.999958` (`norm_ratio ≈ 1.000`).
+- **Gate 2 (Synthetic Non-Abelian $S_5$ Composition):** `T1` (`1.08M`) on 2-generator $S_5$ (`48` ID / `32` OOD episodes) achieves `99.9–100.0%` ID and `~53%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
+- **Gate 3 (Synthetic Cross-Tile MQAR & `64 KiB` Boundedness):** `~85–96%` cross-tile recall (median `~91%`, threshold `>= 65%`) at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`11 KiB` sequence-length-independent state, zero clamps).
+- **Gate 4 (Convergence Smoke Test & `4:1` Expansion):** `300`-step self-contained streaming smoke test on embedded Zig source (`kernels.zig` + `gpu.zig`, 85/15 split; raw-byte `val_BPB` `7.90 → ~2.81`, `W_out` stable rank `~0.25 D`), plus norm-preserving `4:1` `T1 → T2` expansion check.
 
 Measured full training step latency (forward + backward + dual-stream exact `1D+2D` `RTRL` + `Resolvent Muon`, RTX 5090, `ReleaseFast`):
 
@@ -84,14 +84,14 @@ qhn verify
 
 ## Zig Module Map
 
-- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate + bilinear fluctuation-dissipation drive (`cayley`), per-slot Cauchy contraction (`globalDecay`), right-hand $\mathrm{SO}(4)$ readout gate (`readoutGateFwd`, `readoutGateBwd`), unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
+- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate + bilinear fluctuation-dissipation drive (`cayley`), per-slot Cauchy contraction (`globalDecay`), bounded contractive right-hand readout gate (`readoutGateFwd`, `readoutGateBwd`), unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
 - `src/ckpt.zig` — Zero-dependency pure-Zig `.safetensors` reader & writer, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`launch`, `VramArena`, L2 persistence, dual-stream events, `gemmRowMajor`, `FP16`/`BF16` strided batched GEMMs).
 - `src/kernels.zig` — `39` pure-Zig `nvptx64-cuda` kernels (`9` common, `6` `1D` Cayley, `8` `2D` Compact WY / Rank-8 `mma.sync` / fused slot-decay backward, `6` single-pass `BF16` Tensor-Core Exact `RTRL`, `10` `FP16-FP16` symmetric `SYRK` `Muon NS-5` / `Resolvent Adam`).
 - `src/gpu.zig` — `GpuEngine`, `GpuModel` (direct multi-chunk `C_CHUNK = 32` Compact WY + dual-stream `BF16` Exact Quaternion `RTRL`).
 - `src/optim.zig` — `computeDepthLrDecay`, `stableRank`, `meanWOutStableRankRatio`, CUDA-graph-captured `MuonOptimizer` (`stepBatch`, `stepBatchTiles`).
-- `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).
+- `src/expand.zig` — Norm-preserving `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`).
 - `src/bench.zig` — Self-contained 4-gate GPU validity suite (`qhn verify`).
 - `src/main.zig` — Minimal `qhn` CLI entrypoint.
 - `src/root.zig` — Public library root (`@import("qhn")`) and `15` unit/integration tests.
