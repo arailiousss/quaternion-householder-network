@@ -9,6 +9,7 @@ pub const CUcontext = ?*anyopaque;
 pub const CUmodule = ?*anyopaque;
 pub const CUfunction = ?*anyopaque;
 pub const CUstream = ?*anyopaque;
+pub const CUevent = ?*anyopaque;
 pub const CUgraph = ?*anyopaque;
 pub const CUgraphExec = ?*anyopaque;
 pub const CUdeviceptr = u64;
@@ -16,6 +17,7 @@ pub const cublasHandle_t = ?*anyopaque;
 pub const cublasStatus_t = c_int;
 
 pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
+pub const CU_EVENT_DISABLE_TIMING: c_uint = 2;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: c_int = 75;
 pub const CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: c_int = 76;
 pub const CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE: c_int = 108;
@@ -34,7 +36,6 @@ pub const CUBLAS_OP_T: c_int = 1;
 pub const CUBLAS_COMPUTE_16F: c_int = 64;
 pub const CUBLAS_COMPUTE_32F: c_int = 68;
 pub const CUBLAS_COMPUTE_32F_FAST_16BF: c_int = 75;
-pub const CUBLAS_COMPUTE_32F_FAST_TF32: c_int = 77;
 pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
 
 pub const CUaccessPolicyWindow = extern struct {
@@ -77,6 +78,10 @@ pub extern "c" fn cuLaunchKernel(f: CUfunction, gx: c_uint, gy: c_uint, gz: c_ui
 pub extern "c" fn cuStreamCreate(phStream: *CUstream, Flags: c_uint) CUresult;
 pub extern "c" fn cuStreamDestroy_v2(hStream: CUstream) CUresult;
 pub extern "c" fn cuStreamSynchronize(hStream: CUstream) CUresult;
+pub extern "c" fn cuStreamWaitEvent(hStream: CUstream, hEvent: CUevent, Flags: c_uint) CUresult;
+pub extern "c" fn cuEventCreate(phEvent: *CUevent, Flags: c_uint) CUresult;
+pub extern "c" fn cuEventDestroy_v2(hEvent: CUevent) CUresult;
+pub extern "c" fn cuEventRecord(hEvent: CUevent, hStream: CUstream) CUresult;
 pub extern "c" fn cuStreamSetAttribute(hStream: CUstream, attr: c_int, value: *const CUstreamAttrValue) CUresult;
 pub extern "c" fn cuStreamBeginCapture_v2(hStream: CUstream, mode: c_int) CUresult;
 pub extern "c" fn cuStreamEndCapture(hStream: CUstream, phGraph: *CUgraph) CUresult;
@@ -155,12 +160,6 @@ pub inline fn gemmStridedBatchedRowMajorFP16(blas: cublasHandle_t, opA_row: c_in
     var al: f16 = @floatCast(alpha);
     var be: f16 = @floatCast(beta);
     gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_16F, strideA, d_B, CUDA_R_16F, strideB, @ptrCast(&be), d_C, CUDA_R_16F, strideC, batch_count, CUBLAS_COMPUTE_16F, "cublasGemmStridedBatchedEx(FP16)");
-}
-
-pub inline fn gemmStridedBatchedRowMajorTF32(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
-    var al = alpha;
-    var be = beta;
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, @ptrCast(&be), d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_TF32, "cublasGemmStridedBatchedEx(TF32)");
 }
 
 pub inline fn gemmStridedBatchedRowMajorBF16Fast(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {

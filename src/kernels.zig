@@ -1,12 +1,12 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`40` kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`39` kernels — zero dead ablations).
 //!
 //!   - Common (9):     f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
 //!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
 //!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, quat_readout_{fwd,bwd}.
 //!   - 1D Cayley (6):  quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
-//!   - 2D WY (9):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_tinv_rank8_mma,
-//!                     q2d_expand_M_to_A256, q2d_elem_op, q2d_planar_interleave,
-//!                     q2d_readout_bwd_to_planar, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
+//!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_tinv_rank8_mma,
+//!                     q2d_elem_op, q2d_planar_interleave, q2d_readout_bwd_to_planar,
+//!                     q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
 //!   - RTRL (6):       rtrl_q1d_{fused_update,prep_tile}, rtrl_q2d_{pack_dH0,scale_G,innov_tinv_bf16,fused_advance}.
 //!   - Optimizer (10): grad_norm_partial_sq, finalize_step_telemetry, resolvent_adam_*, muon_*.
 
@@ -863,7 +863,6 @@ export fn q2d_prep_fwd_wy(
     out_gw: [*]addrspace(.global) f32,
     out_beta: [*]addrspace(.global) f32,
     out_d: [*]addrspace(.global) f32,
-    out_U_sc: ?[*]addrspace(.global) f32,
     B: u32,
     C: u32,
     H: u32,
@@ -912,13 +911,6 @@ export fn q2d_prep_fwd_wy(
         out_U[u_base + qd_u + k] = u.x;
         out_U[u_base + 2 * qd_u + k] = u.y;
         out_U[u_base + 3 * qd_u + k] = u.z;
-        if (out_U_sc) |usc| {
-            const bu = qMul(qm.gamma, u);
-            usc[u_base + k] = bu.r;
-            usc[u_base + qd_u + k] = bu.x;
-            usc[u_base + 2 * qd_u + k] = bu.y;
-            usc[u_base + 3 * qd_u + k] = bu.z;
-        }
     }
 
     var a_sq: f32 = 0.0;
@@ -956,7 +948,6 @@ export fn q2d_build_T_inv_L_and_QA(
     out_Tinv_L: [*]addrspace(.global) f32,
     out_QA_tril_f32: [*]addrspace(.global) f32,
     out_AA_strict_f32: [*]addrspace(.global) f32,
-    out_A_sc: ?[*]addrspace(.global) f32,
     out_A_init: [*]addrspace(.global) f32,
     out_A_end: [*]addrspace(.global) f32,
     out_Q_init: [*]addrspace(.global) f32,
@@ -1102,14 +1093,6 @@ export fn q2d_build_T_inv_L_and_QA(
             const ga = gp * A_f32[o];
             out_A_init[o] = ga;
             out_Q_init[o] = gp * Q_f32[o];
-            if (out_A_sc) |asc| {
-                const bt = ldQuat(beta_f32, ti * 4);
-                const asc_base: usize = ti * 4 * m_usz + @as(usize, ms);
-                asc[asc_base] = bt.r * ga;
-                asc[asc_base + m_usz] = bt.x * ga;
-                asc[asc_base + 2 * m_usz] = bt.y * ga;
-                asc[asc_base + 3 * m_usz] = bt.z * ga;
-            }
         }
         out_G_end[@as(usize, ch) * m_usz + @as(usize, ms)] = gp;
         var ep: f32 = 1.0;
@@ -1275,7 +1258,7 @@ export fn q2d_tinv_rank8_mma(
     const smB = smemPtrU32(&sm_r8_B);
     const ti_base: usize = @as(usize, ch) * @as(usize, ti_stride_chunks) * 4096;
     const n_u: usize = N;
-    const x_base: usize = @as(usize, ch) * 128 * n_u;
+    const x_base: usize = @as(usize, ch) * @as(usize, ti_stride_chunks) * 128 * n_u;
 
     loadRank8TinvA(smA, Tinv_f32, ti_base, tid, is_conj_t);
 
@@ -1320,63 +1303,34 @@ export fn q2d_tinv_rank8_mma(
     }
 }
 
-export fn q2d_expand_M_to_A256(
-    M_mats_f32: [*]addrspace(.global) const f32,
-    G_end_f32: [*]addrspace(.global) const f32,
-    out_A256: [*]addrspace(.global) f32,
-    NC: u32,
-    M: u32,
-) callconv(.nvptx_kernel) void {
-    const m_sq: u32 = M * M;
-    const blocks_per_ch: u32 = (m_sq + 255) >> 8;
-    const ch: u32 = ctaidX() / blocks_per_ch;
-    if (ch >= NC) return;
-    const local_idx: u32 = (ctaidX() - ch * blocks_per_ch) * 256 + tidX();
-    if (local_idx >= m_sq) return;
-    const r: u32 = local_idx / M;
-    const c: u32 = local_idx - r * M;
-
-    const m_usz: usize = M;
-    const m4: usize = 4 * m_usz;
-    const m_base: usize = @as(usize, ch) * m4 * m_usz + @as(usize, r) * m4 + @as(usize, c);
-    var qr = M_mats_f32[m_base];
-    const qx = M_mats_f32[m_base + m_usz];
-    const qy = M_mats_f32[m_base + 2 * m_usz];
-    const qz = M_mats_f32[m_base + 3 * m_usz];
-    if (r == c) qr += G_end_f32[@as(usize, ch) * m_usz + @as(usize, r)];
-
-    const a_base: usize = @as(usize, ch) * m4 * m4 + @as(usize, 4 * r) * m4 + @as(usize, 4 * c);
-    stQuat(out_A256, a_base, .{ .r = qr, .x = -qx, .y = -qy, .z = -qz });
-    stQuat(out_A256, a_base + m4, .{ .r = qx, .x = qr, .y = -qz, .z = qy });
-    stQuat(out_A256, a_base + 2 * m4, .{ .r = qy, .x = qz, .y = qr, .z = -qx });
-    stQuat(out_A256, a_base + 3 * m4, .{ .r = qz, .x = -qy, .y = qx, .z = qr });
-}
-
 export fn q2d_elem_op(
     A_f32: [*]addrspace(.global) const f32,
     B_f32: [*]addrspace(.global) const f32,
     beta_f32: [*]addrspace(.global) const f32,
     out_f32: [*]addrspace(.global) f32,
-    T: u32,
+    B_h: u32,
     D: u32,
     mode: u32,
+    n_ch: u32,
+    ch_idx: u32,
 ) callconv(.nvptx_kernel) void {
     const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();
-    if (idx >= T * qd) return;
-    const t = idx / qd;
-    const k = idx - t * qd;
-    const base: usize = @as(usize, t) * @as(usize, D) + @as(usize, k);
+    if (idx >= B_h * 32 * qd) return;
+    const t_loc = idx / qd;
+    const k = idx - t_loc * qd;
+    const t: usize = (@as(usize, t_loc >> 5) * @as(usize, n_ch) + @as(usize, ch_idx)) * 32 + @as(usize, t_loc & 31);
+    const base: usize = t * @as(usize, D) + @as(usize, k);
     const qd_u: usize = qd;
 
     const a = Quat{ .r = A_f32[base], .x = A_f32[base + qd_u], .y = A_f32[base + 2 * qd_u], .z = A_f32[base + 3 * qd_u] };
     const res: Quat = if (mode == 0) blk: {
         const b = Quat{ .r = B_f32[base], .x = B_f32[base + qd_u], .y = B_f32[base + 2 * qd_u], .z = B_f32[base + 3 * qd_u] };
-        const gw = ldQuat(beta_f32, @as(usize, t) * 4);
+        const gw = ldQuat(beta_f32, t * 4);
         const qm = quatCayleyMu(gw.r, gw.x, gw.y, gw.z);
         const bt = Quat{ .r = 1.0 - qm.mu.r, .x = -qm.mu.x, .y = -qm.mu.y, .z = -qm.mu.z };
         break :blk qSub(qMul(qm.gamma, a), qMul(bt, b));
-    } else qMul(qConj(ldQuat(beta_f32, @as(usize, t) * 4)), a);
+    } else qMul(qConj(ldQuat(beta_f32, t * 4)), a);
     out_f32[base] = res.r;
     out_f32[base + qd_u] = res.x;
     out_f32[base + 2 * qd_u] = res.y;
@@ -1401,7 +1355,11 @@ export fn q2d_planar_interleave(
     const th = idx / qd_h;
     const k = idx - th * qd_h;
     const qd_u: usize = qd_h;
-    const p_base: usize = @as(usize, th) * @as(usize, D_h) + @as(usize, k);
+    const p_base: usize = if (H == 1 and C > 1) blk: {
+        const bh: u32 = th / B;
+        const m: u32 = th - bh * B;
+        break :blk (@as(usize, bh) * @as(usize, C) * @as(usize, B) + @as(usize, m)) * @as(usize, D_h) + @as(usize, k);
+    } else @as(usize, th) * @as(usize, D_h) + @as(usize, k);
     const i_base: usize = if (H == 1)
         @as(usize, th) * @as(usize, D_h) + 4 * @as(usize, k)
     else blk: {
@@ -2078,7 +2036,7 @@ export fn rtrl_q2d_pack_dH0(
     stQuatBf16(out_Dpack_bf16, r0 + 3 * d_usz, .{ .r = dz, .x = dy, .y = -dx, .z = -dr });
 }
 
-/// Scales `dst[bh, m, d] = src[bh, m, d] * G_end[bh, m]` (`n_ch == 1` slot-wise contraction).
+/// Strided slot-wise decay carry `dst[bh, m, d] = src[bh, m, d] * G_end[bh, m]` across chunk boundaries.
 export fn rtrl_q2d_scale_G(
     src_f32: [*]addrspace(.global) const f32,
     dst_f32: [*]addrspace(.global) f32,
@@ -2086,10 +2044,19 @@ export fn rtrl_q2d_scale_G(
     B_h: u32,
     M_h: u32,
     D_h: u32,
+    src_st_ch: u32,
+    dst_st_ch: u32,
+    g_st_ch: u32,
 ) callconv(.nvptx_kernel) void {
     const idx = ctaidX() * 256 + tidX();
-    if (idx >= B_h * M_h * D_h) return;
-    dst_f32[idx] = src_f32[idx] * G_end_f32[idx / D_h];
+    const md: u32 = M_h * D_h;
+    if (idx >= B_h * md) return;
+    const bh: u32 = idx / md;
+    const rem: u32 = idx - bh * md;
+    const m: u32 = rem / D_h;
+    dst_f32[@as(usize, bh) * @as(usize, dst_st_ch) * @as(usize, md) + @as(usize, rem)] =
+        src_f32[@as(usize, bh) * @as(usize, src_st_ch) * @as(usize, md) + @as(usize, rem)] *
+        G_end_f32[@as(usize, bh) * @as(usize, g_st_ch) * @as(usize, M_h) + @as(usize, m)];
 }
 
 /// Fused in-place 2D RTRL innovation + Rank-8 `T^{-1}` solve (`AZ_bf16 <- bf16(T^{-1}*(gamma*Xn - beta*AZ_bf16))`), `64` cols/CTA.

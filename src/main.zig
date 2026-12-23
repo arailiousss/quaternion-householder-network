@@ -11,7 +11,7 @@ fn printUsage() void {
         \\  expand <lo_a> <lo_b> <hi_a> <hi_b> <out.rckpt>
         \\  eval   <ckpt.rckpt> <data_file> [--cpu]
         \\  gen    <ckpt.rckpt> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
-        \\  train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--accum <K>] [--lr <f32>] [--wd <f32>]
+        \\  train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--tile <C>] [--accum <K>] [--lr <f32>] [--wd <f32>]
         \\  verify
         \\
     , .{});
@@ -156,6 +156,7 @@ pub fn main(init: std.process.Init) !void {
         var out_path: []const u8 = ckpt_path;
         var steps: usize = 100;
         var B: u32 = 16;
+        var C: u32 = 128;
         var K: u32 = 1;
         var lr: f32 = qhn.optim.CANONICAL_LR;
         var wd: f32 = qhn.optim.CANONICAL_WD;
@@ -166,6 +167,9 @@ pub fn main(init: std.process.Init) !void {
                 steps = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
             } else if (std.mem.eql(u8, flag, "--batch")) {
                 B = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+            } else if (std.mem.eql(u8, flag, "--tile")) {
+                C = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                if (C < qhn.gpu.C_CHUNK or (C % qhn.gpu.C_CHUNK) != 0) return error.InvalidTile;
             } else if (std.mem.eql(u8, flag, "--accum")) {
                 K = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
                 if (K == 0) return error.InvalidAccum;
@@ -175,7 +179,6 @@ pub fn main(init: std.process.Init) !void {
                 wd = try std.fmt.parseFloat(f32, args_it.next() orelse return error.MissingArgument);
             } else return error.UnknownFlag;
         }
-        const C: u32 = qhn.gpu.C_CHUNK;
         const KC: usize = @as(usize, K) * @as(usize, C);
         const data = try readFileAll(gpa, io, data_path);
         defer gpa.free(data);
