@@ -10,7 +10,9 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const io = b.graph.io;
 
-    const cuda_dir_opt = b.option([]const u8, "cuda-dir", "CUDA directory containing ptxas / libcublas");
+    const cuda_dir_opt = b.option([]const u8, "cuda-dir", "CUDA directory containing ptxas / libcublas") orelse
+        b.graph.environ_map.get("CUDA_HOME") orelse
+        b.graph.environ_map.get("CUDA_PATH");
     const ptxas_user = b.option([]const u8, "ptxas", "Explicit path to ptxas binary");
     const cublas_dir_user = b.option([]const u8, "cublas-dir", "Explicit directory containing libcublas");
     const cublas_so_user = b.option([]const u8, "cublas-so", "Explicit libcublas filename (e.g. libcublas.so.13)");
@@ -33,8 +35,6 @@ pub fn build(b: *std.Build) void {
         cands[n] = "/usr/bin/ptxas";
         n += 1;
         cands[n] = b.root.joinString(b.allocator, "vendor/cuda/ptxas") catch @panic("OOM");
-        n += 1;
-        cands[n] = b.root.joinString(b.allocator, "../neumann-love-resolvent-v5/vendor/cuda/ptxas") catch @panic("OOM");
         n += 1;
         for (cands[0..n]) |cand| {
             if (pathExists(io, cand)) {
@@ -71,8 +71,6 @@ pub fn build(b: *std.Build) void {
         dirs[nd] = "/usr/lib";
         nd += 1;
         dirs[nd] = b.root.joinString(b.allocator, "vendor/cuda") catch @panic("OOM");
-        nd += 1;
-        dirs[nd] = b.root.joinString(b.allocator, "../neumann-love-resolvent-v5/vendor/cuda") catch @panic("OOM");
         nd += 1;
         outer: for (dirs[0..nd]) |dir| {
             for (sonames) |so| {
