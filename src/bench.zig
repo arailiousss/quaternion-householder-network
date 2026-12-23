@@ -1,7 +1,7 @@
 //! 4-Gate GPU Architectural Validity Suite (`qhn verify`, `src/bench.zig`).
 //!
 //! Self-contained — embeds `src/kernels.zig` + `src/gpu.zig` as its raw UTF-8 corpus (0 external files).
-//!   Gate 1/4: C=32 Compact WY / Blelloch parity + Exact Zero-Noise 1D & 2D Quaternion RTRL parity.
+//!   Gate 1/4: Direct multi-chunk C=32 Compact WY parity + Exact Zero-Noise 1D & 2D Quaternion RTRL parity.
 //!   Gate 2/4: Hurwitz Non-Abelian S_5 permutation tracking across C=32 RTRL tiles & 3x OOD (Thm 3).
 //!   Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability (Thms 1,2,4).
 //!   Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 T1 -> T2 expansion (Thms 5,7).

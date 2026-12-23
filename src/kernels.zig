@@ -842,7 +842,7 @@ export fn quat_1d_bwd_emit(
 }
 
 // =============================================================================
-// 3. 2D Quaternion Householder Compact WY (`C = 32`) Kernels (8 + 1 above = 9)
+// 3. 2D Quaternion Householder Compact WY (`C = 32`) Kernels (7 + 1 above = 8)
 // =============================================================================
 
 var sm_q2d_ti: [8256]f32 align(16) addrspace(.shared) = undefined;
@@ -1080,7 +1080,7 @@ export fn q2d_build_T_inv_L_and_QA(
         out_Tinv_L[ch_base + 3072 + ij] = ldSharedF32(sm, src_o + 3);
     }
 
-    // Per-slot prefix/suffix scans for A_init, Q_init, A_end, G_end, and optional A_sc
+    // Per-slot prefix/suffix scans for A_init, Q_init, A_end, and G_end
     var ms: u32 = tid;
     while (ms < M) : (ms += 256) {
         var gp: f32 = 1.0;
@@ -2004,9 +2004,9 @@ export fn rtrl_q1d_prep_tile(
     stQuat(out_P_f32, @as(usize, idx) * 4, s);
 }
 
-/// Packs planar tile-entry `dH0` (`dQ_mats` chunk 0) into `BF16` `[4*B*M, D]` so `Dpack^T @ Z2d` accumulates `conj(Z2d) * dH0`.
+/// Packs planar tile-entry `dH0` (`[B_h, m_h, d_h]`) into `BF16` `[4*B_h*m_h, d_h]` so `Dpack^T @ Z2d` accumulates `conj(Z2d) * dH0`.
 export fn rtrl_q2d_pack_dH0(
-    noalias dQ_mats_f32: [*]addrspace(.global) const f32,
+    noalias dH0_f32: [*]addrspace(.global) const f32,
     noalias out_Dpack_bf16: [*]addrspace(.global) u16,
     B: u32,
     n_ch: u32,
@@ -2024,10 +2024,10 @@ export fn rtrl_q2d_pack_dH0(
     const qd_u: usize = qd;
 
     const src: usize = (@as(usize, b) * @as(usize, n_ch) * @as(usize, M) + @as(usize, m)) * d_usz + @as(usize, k);
-    const dr = dQ_mats_f32[src];
-    const dx = dQ_mats_f32[src + qd_u];
-    const dy = dQ_mats_f32[src + 2 * qd_u];
-    const dz = dQ_mats_f32[src + 3 * qd_u];
+    const dr = dH0_f32[src];
+    const dx = dH0_f32[src + qd_u];
+    const dy = dH0_f32[src + 2 * qd_u];
+    const dz = dH0_f32[src + 3 * qd_u];
 
     const r0: usize = @as(usize, 4 * n) * d_usz + @as(usize, 4 * k);
     stQuatBf16(out_Dpack_bf16, r0, .{ .r = dr, .x = dx, .y = dy, .z = dz });

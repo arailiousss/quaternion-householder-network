@@ -480,7 +480,7 @@ pub const GpuModel = struct {
         const d_Hh = eng.work_arena.alloc(n2d * nch_md);
         const d_W_eff = eng.work_arena.alloc(n2d * td_f32);
         const d_U_sc = eng.work_arena.alloc(td_f32);
-        const d_Q_mats = if (do_backward) eng.work_arena.alloc(bh_u * mhdh_bytes) else 0;
+        const d_dH0_2d = if (do_backward) eng.work_arena.alloc(bh_u * mhdh_bytes) else 0;
         const d_st_p = eng.work_arena.alloc(bh_u * mhdh_bytes);
 
         // 1. Embed + RMSNorm(0)
@@ -702,7 +702,7 @@ pub const GpuModel = struct {
                     cu.launch(eng.k.q2d_elem_op, .{ (B_h * 32 * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dB, d_dB, d_bt_l, d_dU, B_h, d_h, @as(u32, 1), n_ch, ch_u32 }, "q2d_dU_ch");
                     if (ch_b > 0 or do_rtrl) {
                         const prev_st_ch: u32 = if (ch_b > 0) n_ch else 1;
-                        const d_dH_prev = if (ch_b > 0) (d_dH_hist + (ch_b - 1) * mhdh_bytes) else d_Q_mats;
+                        const d_dH_prev = if (ch_b > 0) (d_dH_hist + (ch_b - 1) * mhdh_bytes) else d_dH0_2d;
                         if (ch_b == 0 and has_2d_rtrl) cu.checkCu(cu.cuStreamWaitEvent(eng.stream, eng.ev_rtrl_2d_done, 0), "wait_2d_q");
                         if (has_next) {
                             cu.launch(eng.k.rtrl_q2d_scale_G, .{ (B_h * m_h * d_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dH_next, d_dH_prev, d_Ge_ch, B_h, m_h, d_h, n_ch, prev_st_ch, n_ch }, "q2d_dh_scG");
@@ -729,7 +729,7 @@ pub const GpuModel = struct {
                     const d_z2d_l = self.d_rtrl_z2d + idx2 * bh_u * st_z2d * @sizeOf(u16);
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_go, eng.stream), "ev_2d_go");
                     cu.checkCu(cu.cuStreamWaitEvent(eng.rtrl_stream, eng.ev_rtrl_go, 0), "wait_2d_go");
-                    cu.launch(eng.k.rtrl_q2d_pack_dH0, .{ (B_h * m_h * qd_h + 255) / 256, 1, 1 }, 256, eng.rtrl_stream, .{ d_Q_mats, d_rtrl_tmp1, B_h, @as(u32, 1), m_h, d_h }, "rtrl_q2d_pack");
+                    cu.launch(eng.k.rtrl_q2d_pack_dH0, .{ (B_h * m_h * qd_h + 255) / 256, 1, 1 }, 256, eng.rtrl_stream, .{ d_dH0_2d, d_rtrl_tmp1, B_h, @as(u32, 1), m_h, d_h }, "rtrl_q2d_pack");
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_2d_done, eng.rtrl_stream), "ev_2d_q");
                     has_2d_rtrl = true;
                     cu.gemmStridedBatchedRowMajor(eng.rtrl_blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_h, D, 4 * B * m_h, 1.0, d_rtrl_tmp1, cu.CUDA_R_16BF, 4 * b_u * mh_u * dh_u, d_z2d_l, cu.CUDA_R_16BF, 4 * b_u * mh_u * d_u, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F, dh_u * d_u, H);

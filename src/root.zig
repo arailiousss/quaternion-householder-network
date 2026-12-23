@@ -1,6 +1,6 @@
 //! Quaternion Householder Network (`qhn`) — canonical `3:1` (`1D-1D-1D-2D`) core architecture.
 //!   Part 1: Master Equation + CPU reference + `RTRANCKP` v4 (`quat`, `ckpt`, `cpu`).
-//!   Part 2: Minimal CUDA engine + `C = 32` Compact WY / Blelloch scan (`cuda`, `gpu`).
+//!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
 //!   Part 4: `Resolvent Muon NS-5` + Spectral-uP + `phi^(-age_l)` (`optim`).
 //!   Part 5: Lossless `4:1` block-diagonal dyadic expansion (`expand`).
@@ -235,9 +235,11 @@ test "RTRANCKP v4 round-trip checkpoint compatibility" {
     model.opt_step = 123;
     model.h_init[0] = 0.42;
 
-    const tmp_path = "/tmp/qhn_part1_roundtrip.rckpt";
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buf: [128]u8 = undefined;
+    const tmp_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/roundtrip.rckpt", .{tmp.sub_path});
     try model.saveCkpt(io, tmp_path, true);
-    defer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
 
     var reloaded = try cpu.CpuModel.loadCkpt(gpa, io, tmp_path, false);
     defer reloaded.deinit(gpa);
@@ -482,7 +484,7 @@ test "Part 2B: GPU C=32 Compact WY forward+backward parity vs CPU analytical BPT
     try checkGpuVsCpuParity(gpa, 512, 8, 64, 2, 32, 2, 888);
 }
 
-test "Part 2C: GPU multi-chunk Blelloch tree scan (C=64, C=256) & large-M parity" {
+test "Part 2C: GPU direct multi-chunk Compact WY (C=64, C=256) & large-M parity" {
     if (!build_options.enable_cuda) return;
     const gpa = std.testing.allocator;
     try checkGpuVsCpuParity(gpa, 64, 4, 32, 2, 256, 1, 901);
@@ -496,7 +498,7 @@ test "Part 2D: T1 GPU vs CPU evalBytesBpb parity" {
     defer t1.deinit(gpa);
     activate2dRotorsForTest(&t1);
 
-    const sample = "Quaternion Householder Network: exact C=32 Compact WY and multi-chunk Blelloch parallel prefix scan!";
+    const sample = "Quaternion Householder Network: exact direct multi-chunk C=32 Compact WY recurrence!";
     var logits: [256]f32 = undefined;
     const bpb_cpu = try t1.evalBytesBpb(gpa, sample, &logits);
 
