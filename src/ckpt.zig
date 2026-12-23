@@ -1,5 +1,4 @@
 //! Zero-dependency `RTRANCKP` v4 checkpoint header, `3:1` (`1D-1D-1D-2D`, `H = 4` split-slot `2D`) layout, and `std.Io` reader/writer.
-//! Canonical extension is `.rckpt`; transparently falls back to legacy `.v6ckpt` on read.
 
 const std = @import("std");
 
@@ -7,7 +6,6 @@ pub const MAGIC = "RTRANCKP";
 pub const VERSION: u32 = 4;
 pub const H_2D: usize = 4;
 pub const EXT = ".rckpt";
-pub const LEGACY_EXT = ".v6ckpt";
 
 pub const Header = extern struct {
     magic: [8]u8,
@@ -40,16 +38,9 @@ pub const Layout = struct {
     n_total: usize,
 
     pub fn compute(D: usize, L: usize, M: usize) Layout {
-        return computeEx(D, L, M, true);
-    }
-
-    pub fn computeEx(D: usize, L: usize, M: usize, tight_2d: bool) Layout {
         const len_E = 256 * D;
         const m_h: usize = @max(@as(usize, 1), M / H_2D);
-        const rows_2d_act: usize = 2 * D + H_2D * (3 * m_h + 4);
-        const p_pad: usize = @max(3 * D, ((rows_2d_act + 4 + D - 1) / D) * D);
-        const p_tight: usize = 2 * D + ((H_2D * (3 * m_h + 4) + 15) / 16) * 16;
-        const P = if (tight_2d) p_tight else p_pad;
+        const P: usize = 2 * D + ((H_2D * (3 * m_h + 4) + 15) / 16) * 16;
         var sum_win: usize = 0;
         for (0..L) |l| {
             sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
@@ -73,11 +64,9 @@ pub const Layout = struct {
     pub fn fromHeader(hdr: Header) !Layout {
         if (!std.mem.eql(u8, &hdr.magic, MAGIC)) return error.BadCheckpointMagic;
         if (hdr.version != VERSION) return error.UnsupportedCheckpointVersion;
-        const tight = computeEx(hdr.D, hdr.L, hdr.M, true);
-        if (hdr.n_total == tight.n_total) return tight;
-        const padded = computeEx(hdr.D, hdr.L, hdr.M, false);
-        if (hdr.n_total == padded.n_total) return padded;
-        return error.CkptShapeMismatch;
+        const lay = compute(hdr.D, hdr.L, hdr.M);
+        if (hdr.n_total != lay.n_total) return error.CkptShapeMismatch;
+        return lay;
     }
 
     pub inline fn is1d(_: Layout, l: usize) bool {
@@ -150,34 +139,8 @@ pub const Layout = struct {
     }
 };
 
-pub fn alternateExtPath(path: []const u8, buf: []u8) ?[]const u8 {
-    if (std.mem.endsWith(u8, path, EXT)) {
-        return std.fmt.bufPrint(buf, "{s}{s}", .{ path[0 .. path.len - EXT.len], LEGACY_EXT }) catch null;
-    }
-    if (std.mem.endsWith(u8, path, LEGACY_EXT)) {
-        return std.fmt.bufPrint(buf, "{s}{s}", .{ path[0 .. path.len - LEGACY_EXT.len], EXT }) catch null;
-    }
-    return null;
-}
-
-pub fn resolveExistingPath(io: std.Io, path: []const u8, buf: []u8) []const u8 {
-    if (std.Io.Dir.cwd().openFile(io, path, .{})) |f| {
-        f.close(io);
-        return path;
-    } else |_| {}
-    if (alternateExtPath(path, buf)) |alt| {
-        if (std.Io.Dir.cwd().openFile(io, alt, .{})) |f| {
-            f.close(io);
-            return alt;
-        } else |_| {}
-    }
-    return path;
-}
-
 pub fn readHeader(io: std.Io, path: []const u8) !Header {
-    var alt_buf: [512]u8 = undefined;
-    const use_path = resolveExistingPath(io, path, &alt_buf);
-    const file = try std.Io.Dir.cwd().openFile(io, use_path, .{});
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var hdr: Header = undefined;
     var r = file.reader(io, &.{});
@@ -195,9 +158,7 @@ pub const LoadedCkpt = struct {
 };
 
 pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h: bool) !LoadedCkpt {
-    var alt_buf: [512]u8 = undefined;
-    const use_path = resolveExistingPath(io, path, &alt_buf);
-    const file = try std.Io.Dir.cwd().openFile(io, use_path, .{});
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
 
     var hdr: Header = undefined;

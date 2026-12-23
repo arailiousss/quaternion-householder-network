@@ -2,7 +2,6 @@
 zig-out/
 vendor/
 *.rckpt
-*.v6ckpt
 *.ptx
 *.cubin
 *.tsv
