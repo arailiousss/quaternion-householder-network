@@ -88,7 +88,8 @@ pub const CpuModel = struct {
                     for (win[(D + k) * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_g);
                 }
             } else {
-                const H = ckpt.H_2D;
+                const H = lay.nHeads();
+                const wg_r = lay.wgRows();
                 const m_h = lay.mHead();
                 const hm = H * m_h;
                 for (win[0 .. D * D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
@@ -100,7 +101,7 @@ pub const CpuModel = struct {
                     bg[h] = 1.0;
                     for (0..m_h) |mi| {
                         bg[H + h * m_h + mi] = @floatCast(d_init);
-                        const d_row = 2 * D + 2 * hm + 8 + h * m_h + mi;
+                        const d_row = 2 * D + 2 * hm + wg_r + h * m_h + mi;
                         for (win[d_row * D ..][0..D]) |*v| v.* = @floatCast(rng.floatNorm(f64) * (d_init * std_u));
                     }
                 }
@@ -134,7 +135,8 @@ pub const CpuModel = struct {
     pub fn stepByte(self: *const CpuModel, s: *Scratch, h_state: []f32, byte: u8, logits_out: *[256]f32) void {
         const D = self.lay.D;
         const qd = D >> 2;
-        const H = ckpt.H_2D;
+        const H = self.lay.nHeads();
+        const wg_r = self.lay.wgRows();
         const m_h = self.lay.mHead();
         const d_h = self.lay.dHead();
         const hm = H * m_h;
@@ -182,7 +184,7 @@ pub const CpuModel = struct {
                     _ = quat.l2Normalize(s.ug[2 * D + hm + h * m_h ..][0..m_h], s.q[0..m_h]);
                     const g_off = 2 * D + 2 * hm + h;
                     const beta = quat.realBeta(s.ug[g_off] + bg[h]);
-                    const d_off = 2 * D + 2 * hm + 8 + h * m_h;
+                    const d_off = 2 * D + 2 * hm + wg_r + h * m_h;
                     for (0..m_h) |mi| s.al[mi] = quat.globalDecay(s.ug[d_off + mi] + bg[H + h * m_h + mi]);
                     quat.step2d(H_lh, s.ug[h * d_h ..][0..d_h], s.a[0..m_h], s.q[0..m_h], beta, s.al[0..m_h], s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h]);
                 }
@@ -293,7 +295,8 @@ pub const CpuModel = struct {
     ) !void {
         const D = self.lay.D;
         const L = self.lay.L;
-        const H = ckpt.H_2D;
+        const H = self.lay.nHeads();
+        const wg_r = self.lay.wgRows();
         const m_h = self.lay.mHead();
         const d_h = self.lay.dHead();
         const hm = H * m_h;
@@ -429,7 +432,7 @@ pub const CpuModel = struct {
                             q_rs_all[slot2 * H + h] = quat.l2Normalize(ug[2 * D + hm + h * m_h ..][0..m_h], q_buf);
                             const g_off = 2 * D + 2 * hm + h;
                             const beta = quat.realBeta(ug[g_off] + bg[h]);
-                            const d_off = 2 * D + 2 * hm + 8 + h * m_h;
+                            const d_off = 2 * D + 2 * hm + wg_r + h * m_h;
                             for (0..m_h) |mi| al_buf[mi] = quat.globalDecay(ug[d_off + mi] + bg[H + h * m_h + mi]);
                             const kv = kv_all[slot2 * D + h * d_h ..][0..d_h];
                             quat.step2d(H_lh, ug[h * d_h ..][0..d_h], a_buf, q_buf, beta, al_buf, kv, d_dlt, y[h * d_h ..][0..d_h]);
@@ -646,7 +649,7 @@ pub const CpuModel = struct {
                             const p_v = 1.0 + r_v;
                             const beta = (2.0 * r_v) / p_v;
 
-                            const d_off = 2 * D + 2 * hm + 8 + h * m_h;
+                            const d_off = 2 * D + 2 * hm + wg_r + h * m_h;
                             for (0..m_h) |mi| al_buf[mi] = quat.globalDecay(ug[d_off + mi] + bg[H + h * m_h + mi]);
 
                             @memset(d_dlt, 0.0);

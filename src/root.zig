@@ -183,16 +183,28 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
     try std.testing.expectApproxEqAbs(norm0, @sqrt(froSq(&H_u)), 1.0e-4);
 }
 
-test "Theorem 7: dyadic parameter counts & tier state sizes" {
+test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state sizes" {
     const t1 = ckpt.tierDims(1);
     const t2 = ckpt.tierDims(2);
     const t3 = ckpt.tierDims(3);
-    try std.testing.expectEqual(@as(usize, 1_078_272), ckpt.Layout.compute(t1.D, t1.L, t1.M).n_total);
-    try std.testing.expectEqual(@as(usize, 8_212_480), ckpt.Layout.compute(t2.D, t2.L, t2.M).n_total);
-    try std.testing.expectEqual(@as(usize, 64_831_488), ckpt.Layout.compute(t3.D, t3.L, t3.M).n_total);
-    try std.testing.expectEqual(@as(usize, 11_264), ckpt.Layout.compute(t1.D, t1.L, t1.M).stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 77_824), ckpt.Layout.compute(t2.D, t2.L, t2.M).stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 573_440), ckpt.Layout.compute(t3.D, t3.L, t3.M).stateFloats() * 4);
+    const t4 = ckpt.tierDims(4);
+    const l1 = ckpt.Layout.compute(t1.D, t1.L, t1.M);
+    const l2 = ckpt.Layout.compute(t2.D, t2.L, t2.M);
+    const l3 = ckpt.Layout.compute(t3.D, t3.L, t3.M);
+    const l4 = ckpt.Layout.compute(t4.D, t4.L, t4.M);
+    try std.testing.expectEqual(@as(usize, 529_334_272), l1.n_total);
+    try std.testing.expectEqual(@as(usize, 4_230_217_728), l2.n_total);
+    try std.testing.expectEqual(@as(usize, 33_830_207_488), l3.n_total);
+    try std.testing.expectEqual(@as(usize, 270_624_882_688), l4.n_total);
+    try std.testing.expectEqual(@as(usize, 8_585_216), l1.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 34_340_864), l2.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 137_363_456), l3.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 549_453_824), l4.stateFloats() * 4);
+    for ([_]ckpt.Layout{ l1, l2, l3, l4 }, [_]usize{ 4, 8, 16, 32 }) |lay, exp_h| {
+        try std.testing.expectEqual(exp_h, lay.nHeads());
+        try std.testing.expectEqual(@as(usize, 128), lay.mHead());
+        try std.testing.expectEqual(@as(usize, 512), lay.dHead());
+    }
 }
 
 test "Zero-clamp Lyapunov boundedness: 64 KiB random stream with b_g = 0" {
@@ -258,7 +270,7 @@ test "Safetensors round-trip checkpoint compatibility" {
 }
 
 fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
-    const H = ckpt.H_2D;
+    const H = m.lay.nHeads();
     for (0..m.lay.L) |l| {
         if (m.lay.is1d(l)) continue;
         const bg = m.W[m.lay.offBG(l)..];
@@ -300,7 +312,9 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     @memset(grad, 0.0);
     try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
 
-    const hm3 = ckpt.H_2D * model.lay.mHead();
+    const H3 = model.lay.nHeads();
+    const hm3 = H3 * model.lay.mHead();
+    const wg3 = model.lay.wgRows();
     const probe_indices = [_]usize{
         @as(usize, 'i') * D + 3,
         model.lay.offWIn(0) + 5,
@@ -320,15 +334,15 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offWIn(3) + (2 * D + hm3 / 2) * D + 3,
         model.lay.offWIn(3) + (2 * D + hm3 + 1) * D + 4,
         model.lay.offWIn(3) + (2 * D + 2 * hm3) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 3) * D + 1,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 8) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + 8 + hm3 - 1) * D + 5,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + H3 - 1) * D + 1,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + wg3) * D + 2,
+        model.lay.offWIn(3) + (2 * D + 2 * hm3 + wg3 + hm3 - 1) * D + 5,
         model.lay.offWOut(3) + 9,
         model.lay.offBG(3) + 0,
         model.lay.offBG(3) + 2,
-        model.lay.offBG(3) + 3,
-        model.lay.offBG(3) + 4,
-        model.lay.offBG(3) + 4 + hm3 - 1,
+        model.lay.offBG(3) + H3 - 1,
+        model.lay.offBG(3) + H3,
+        model.lay.offBG(3) + H3 + hm3 - 1,
     };
 
     const eps: f32 = 2.0e-3;
@@ -663,13 +677,13 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     try std.testing.expectApproxEqAbs(bpb_a, bpb_2x, 1.0e-3);
     for (log_a, log_2x) |la, l2| try std.testing.expectApproxEqAbs(la, l2, 1.0e-3);
 
-    // T1 (256xL4xM32) -> T2 (512xL8xM64) 4:1 dyadic expansion parameter & forward sanity
-    var t1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 32, 77);
-    defer t1.deinit(gpa);
-    var t2 = try expand.expandBlockDiagVH(gpa, &t1, &t1, &t1, &t1);
-    defer t2.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 8_212_480), t2.lay.n_total);
+    // 256xL4xM64 -> 512xL8xM128 4:1 dyadic expansion parameter & forward sanity
+    var s1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 64, 77);
+    defer s1.deinit(gpa);
+    var s2 = try expand.expandBlockDiagVH(gpa, &s1, &s1, &s1, &s1);
+    defer s2.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 8_409_088), s2.lay.n_total);
     var logits: [256]f32 = undefined;
-    const bpb = try t2.evalBytesBpb(gpa, sample, &logits);
+    const bpb = try s2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);
 }

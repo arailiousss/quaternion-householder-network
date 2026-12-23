@@ -70,7 +70,7 @@ pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const muon_bytes = lay.n_total * @sizeOf(f32) + (256 + lay.D + lay.L * lay.D + 64) * @sizeOf(f32) + b_u * 4096 * 12;
     const n1d: usize = lay.n1d();
     const n2d: usize = lay.n2d();
-    const h_u: usize = ckpt.H_2D;
+    const h_u: usize = lay.nHeads();
     const mh_u: usize = lay.mHead();
     const rtrl_bytes = (n1d * b_u * lay.D * lay.D + n2d * h_u * mh_u * b_u * lay.D) * @sizeOf(u16) + 512;
     return param_bytes + muon_bytes + rtrl_bytes + state_bytes_1 * (b_u + extra_states) + 48 * 1024 * 1024;
@@ -81,7 +81,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const c_u: usize = C;
     const t_u: usize = b_u * c_u;
     const n_ch: usize = @max(@as(usize, 1), c_u / C_CHUNK);
-    const h_u: usize = ckpt.H_2D;
+    const h_u: usize = lay.nHeads();
     const mh_u: usize = lay.mHead();
     const dh_u: usize = lay.dHead();
     const bh_u: usize = b_u * h_u;
@@ -276,7 +276,7 @@ pub const GpuModel = struct {
         const b_u: usize = B;
         const n1d: usize = self.lay.n1d();
         const n2d: usize = self.lay.n2d();
-        const h_u: usize = ckpt.H_2D;
+        const h_u: usize = self.lay.nHeads();
         const mh_u: usize = self.lay.mHead();
         self.d_rtrl_z1d = eng.perm_arena.alloc(n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16));
         self.d_rtrl_z2d = eng.perm_arena.alloc(n2d * h_u * b_u * mh_u * self.lay.D * @sizeOf(u16));
@@ -291,7 +291,7 @@ pub const GpuModel = struct {
         const b_u: usize = self.rtrl_b_cap;
         const n1d: usize = self.lay.n1d();
         const n2d: usize = self.lay.n2d();
-        const h_u: usize = ckpt.H_2D;
+        const h_u: usize = self.lay.nHeads();
         const mh_u: usize = self.lay.mHead();
         cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d, 0, n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16), eng.stream), "z rtrl1d");
         cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z2d, 0, n2d * h_u * b_u * mh_u * self.lay.D * @sizeOf(u16), eng.stream), "z rtrl2d");
@@ -300,7 +300,7 @@ pub const GpuModel = struct {
     pub fn resetLane(self: *const GpuModel, eng: *const GpuEngine, d_batch_state: cu.CUdeviceptr, B: u32, lane: u32) void {
         const b_u: usize = B;
         const ln: usize = lane;
-        const h_u: usize = ckpt.H_2D;
+        const h_u: usize = self.lay.nHeads();
         const mh_u: usize = self.lay.mHead();
         const dh_u: usize = self.lay.dHead();
         for (0..self.lay.L) |l| {
@@ -383,7 +383,7 @@ pub const GpuModel = struct {
         const D: u32 = @intCast(self.lay.D);
         const L: u32 = @intCast(self.lay.L);
         const P: u32 = @intCast(self.lay.P);
-        const H: u32 = @intCast(ckpt.H_2D);
+        const H: u32 = @intCast(self.lay.nHeads());
         const m_h: u32 = @intCast(self.lay.mHead());
         const d_h: u32 = @intCast(self.lay.dHead());
         const qd: u32 = D >> 2;

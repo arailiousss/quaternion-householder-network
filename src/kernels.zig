@@ -916,8 +916,9 @@ export fn q2d_prep_fwd_wy(
     const dh_off: usize = h_u * @as(usize, D_h);
     const a_off: usize = 2 * @as(usize, D) + h_u * m_u;
     const q_off: usize = 2 * @as(usize, D) + @as(usize, hm) + h_u * m_u;
+    const wg_rows: u32 = ((H + 7) / 8) * 8;
     const g_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + h_u;
-    const d_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + 8 + h_u * m_u;
+    const d_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + @as(usize, wg_rows) + h_u * m_u;
 
     const g_val = P_f32[p_base + g_off] + b_g_f32[h_u];
     const r_val = g_val * g_val;
@@ -1311,8 +1312,9 @@ export fn q2d_chunk_prep_bwd(
     const dh_off: usize = h_u * @as(usize, D_h);
     const a_off: usize = 2 * @as(usize, D) + h_u * m_u;
     const q_off: usize = 2 * @as(usize, D) + @as(usize, hm) + h_u * m_u;
+    const wg_rows: u32 = ((H + 7) / 8) * 8;
     const g_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + h_u;
-    const d_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + 8 + h_u * m_u;
+    const d_off: usize = 2 * @as(usize, D) + 2 * @as(usize, hm) + @as(usize, wg_rows) + h_u * m_u;
 
     const p_base: usize = @as(usize, t_tok) * @as(usize, P_stride);
     const u_base: usize = @as(usize, th) * @as(usize, D_h);
@@ -1338,8 +1340,8 @@ export fn q2d_chunk_prep_bwd(
         acc_b = fmaF32(db.z, uq.z - (ah.z + aw.z), acc_b);
     }
     if (h == 0) {
-        if (H + lane < 8) out_dP_bf16[p_base + 2 * @as(usize, D) + 2 * @as(usize, hm) + H + lane] = 0;
-        var zp: u32 = 2 * D + 3 * hm + 8 + lane;
+        if (H + lane < wg_rows) out_dP_bf16[p_base + 2 * @as(usize, D) + 2 * @as(usize, hm) + H + lane] = 0;
+        var zp: u32 = 2 * D + 3 * hm + wg_rows + lane;
         while (zp < P_stride) : (zp += 32) out_dP_bf16[p_base + zp] = 0;
     }
 

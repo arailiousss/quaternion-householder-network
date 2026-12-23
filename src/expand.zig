@@ -60,56 +60,103 @@ fn writeBlockDiagLayer(
             }
         }
     } else {
-        const H = ckpt.H_2D;
+        const H_s = src_a.lay.nHeads();
+        const H_b = dst.lay.nHeads();
         const d_hs = src_a.lay.dHead();
         const d_hb = dst.lay.dHead();
         const m_hs = src_a.lay.mHead();
         const m_hb = dst.lay.mHead();
-        const hm_s = H * m_hs;
-        const hm_b = H * m_hb;
-        for (0..H) |h| {
-            for (0..d_hs) |j| {
-                for (0..ds) |c| {
-                    dst.W[d_win + (h * d_hb + j) * db + c] = src_a.W[a_win + (h * d_hs + j) * ds + c];
-                    dst.W[d_win + (h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (h * d_hs + j) * ds + c];
-                    dst.W[d_win + (db + h * d_hb + j) * db + c] = src_a.W[a_win + (ds + h * d_hs + j) * ds + c];
-                    dst.W[d_win + (db + h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (ds + h * d_hs + j) * ds + c];
-                }
-            }
-            for (0..m_hs) |mi| {
-                for (0..ds) |c| {
-                    dst.W[d_win + (2 * db + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (2 * db + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (2 * db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
-                    dst.W[d_win + (2 * db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
-                }
-            }
-            {
-                const sr = 2 * ds + 2 * hm_s + h;
-                const dr = 2 * db + 2 * hm_b + h;
-                for (0..ds) |c| {
-                    dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
-                    dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
-                }
-                dst.W[dst.lay.offBG(dl) + h] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + h] + src_b.W[src_b.lay.offBG(sl) + h]);
-            }
-            for (0..m_hs) |mi| {
-                const sr_d = 2 * ds + 2 * hm_s + 8 + h * m_hs + mi;
-                const dr_da = 2 * db + 2 * hm_b + 8 + h * m_hb + mi;
-                const dr_db = dr_da + m_hs;
-                for (0..ds) |c| {
-                    dst.W[d_win + dr_da * db + c] = src_a.W[a_win + sr_d * ds + c];
-                    dst.W[d_win + dr_db * db + (ds + c)] = src_b.W[b_win + sr_d * ds + c];
-                }
-                dst.W[dst.lay.offBG(dl) + H + h * m_hb + mi] = src_a.W[src_a.lay.offBG(sl) + H + h * m_hs + mi];
-                dst.W[dst.lay.offBG(dl) + H + h * m_hb + m_hs + mi] = src_b.W[src_b.lay.offBG(sl) + H + h * m_hs + mi];
-            }
-        }
-        for (0..ds) |r| {
-            for (0..H) |h| {
+        const hm_s = H_s * m_hs;
+        const hm_b = H_b * m_hb;
+        const wg_s = src_a.lay.wgRows();
+        const wg_b = dst.lay.wgRows();
+        if (H_b == 2 * H_s) {
+            // Exact head-disjoint expansion at fixed 128x512 head quantum (T_k -> T_{k+1}):
+            // heads 0..H_s-1 <- src_a (cols 0..ds), heads H_s..2*H_s-1 <- src_b (cols ds..2*ds).
+            std.debug.assert(d_hb == d_hs and m_hb == m_hs);
+            for (0..H_s) |h| {
+                const hb = H_s + h;
                 for (0..d_hs) |j| {
-                    dst.W[d_wout + r * db + (h * d_hb + j)] = src_a.W[a_wout + r * ds + (h * d_hs + j)] * wout_scale;
-                    dst.W[d_wout + (ds + r) * db + (h * d_hb + d_hs + j)] = src_b.W[b_wout + r * ds + (h * d_hs + j)] * wout_scale;
+                    for (0..ds) |c| {
+                        dst.W[d_win + (h * d_hb + j) * db + c] = src_a.W[a_win + (h * d_hs + j) * ds + c];
+                        dst.W[d_win + (hb * d_hb + j) * db + (ds + c)] = src_b.W[b_win + (h * d_hs + j) * ds + c];
+                        dst.W[d_win + (db + h * d_hb + j) * db + c] = src_a.W[a_win + (ds + h * d_hs + j) * ds + c];
+                        dst.W[d_win + (db + hb * d_hb + j) * db + (ds + c)] = src_b.W[b_win + (ds + h * d_hs + j) * ds + c];
+                    }
+                }
+                for (0..m_hs) |mi| {
+                    const sr_d = 2 * ds + 2 * hm_s + wg_s + h * m_hs + mi;
+                    for (0..ds) |c| {
+                        dst.W[d_win + (2 * db + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + hb * m_hb + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + hm_b + hb * m_hb + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + 2 * hm_b + wg_b + h * m_hb + mi) * db + c] = src_a.W[a_win + sr_d * ds + c];
+                        dst.W[d_win + (2 * db + 2 * hm_b + wg_b + hb * m_hb + mi) * db + (ds + c)] = src_b.W[b_win + sr_d * ds + c];
+                    }
+                    dst.W[dst.lay.offBG(dl) + H_b + h * m_hb + mi] = src_a.W[src_a.lay.offBG(sl) + H_s + h * m_hs + mi];
+                    dst.W[dst.lay.offBG(dl) + H_b + hb * m_hb + mi] = src_b.W[src_b.lay.offBG(sl) + H_s + h * m_hs + mi];
+                }
+                const sr_g = 2 * ds + 2 * hm_s + h;
+                for (0..ds) |c| {
+                    dst.W[d_win + (2 * db + 2 * hm_b + h) * db + c] = src_a.W[a_win + sr_g * ds + c];
+                    dst.W[d_win + (2 * db + 2 * hm_b + hb) * db + (ds + c)] = src_b.W[b_win + sr_g * ds + c];
+                }
+                dst.W[dst.lay.offBG(dl) + h] = src_a.W[src_a.lay.offBG(sl) + h];
+                dst.W[dst.lay.offBG(dl) + hb] = src_b.W[src_b.lay.offBG(sl) + h];
+            }
+            for (0..ds) |r| {
+                for (0..ds) |c| {
+                    dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
+                    dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
+                }
+            }
+        } else {
+            std.debug.assert(H_b == H_s);
+            for (0..H_s) |h| {
+                for (0..d_hs) |j| {
+                    for (0..ds) |c| {
+                        dst.W[d_win + (h * d_hb + j) * db + c] = src_a.W[a_win + (h * d_hs + j) * ds + c];
+                        dst.W[d_win + (h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (h * d_hs + j) * ds + c];
+                        dst.W[d_win + (db + h * d_hb + j) * db + c] = src_a.W[a_win + (ds + h * d_hs + j) * ds + c];
+                        dst.W[d_win + (db + h * d_hb + d_hs + j) * db + (ds + c)] = src_b.W[b_win + (ds + h * d_hs + j) * ds + c];
+                    }
+                }
+                for (0..m_hs) |mi| {
+                    for (0..ds) |c| {
+                        dst.W[d_win + (2 * db + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + hm_b + h * m_hb + mi) * db + c] = src_a.W[a_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
+                        dst.W[d_win + (2 * db + hm_b + h * m_hb + m_hs + mi) * db + (ds + c)] = src_b.W[b_win + (2 * ds + hm_s + h * m_hs + mi) * ds + c];
+                    }
+                }
+                {
+                    const sr = 2 * ds + 2 * hm_s + h;
+                    const dr = 2 * db + 2 * hm_b + h;
+                    for (0..ds) |c| {
+                        dst.W[d_win + dr * db + c] = 0.5 * src_a.W[a_win + sr * ds + c];
+                        dst.W[d_win + dr * db + (ds + c)] = 0.5 * src_b.W[b_win + sr * ds + c];
+                    }
+                    dst.W[dst.lay.offBG(dl) + h] = 0.5 * (src_a.W[src_a.lay.offBG(sl) + h] + src_b.W[src_b.lay.offBG(sl) + h]);
+                }
+                for (0..m_hs) |mi| {
+                    const sr_d = 2 * ds + 2 * hm_s + wg_s + h * m_hs + mi;
+                    const dr_da = 2 * db + 2 * hm_b + wg_b + h * m_hb + mi;
+                    const dr_db = dr_da + m_hs;
+                    for (0..ds) |c| {
+                        dst.W[d_win + dr_da * db + c] = src_a.W[a_win + sr_d * ds + c];
+                        dst.W[d_win + dr_db * db + (ds + c)] = src_b.W[b_win + sr_d * ds + c];
+                    }
+                    dst.W[dst.lay.offBG(dl) + H_b + h * m_hb + mi] = src_a.W[src_a.lay.offBG(sl) + H_s + h * m_hs + mi];
+                    dst.W[dst.lay.offBG(dl) + H_b + h * m_hb + m_hs + mi] = src_b.W[src_b.lay.offBG(sl) + H_s + h * m_hs + mi];
+                }
+            }
+            for (0..ds) |r| {
+                for (0..H_s) |h| {
+                    for (0..d_hs) |j| {
+                        dst.W[d_wout + r * db + (h * d_hb + j)] = src_a.W[a_wout + r * ds + (h * d_hs + j)] * wout_scale;
+                        dst.W[d_wout + (ds + r) * db + (h * d_hb + d_hs + j)] = src_b.W[b_wout + r * ds + (h * d_hs + j)] * wout_scale;
+                    }
                 }
             }
         }

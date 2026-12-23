@@ -1,10 +1,9 @@
-//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & `3:1` (`1D-1D-1D-2D`, `H = 4` split-slot `2D`) layout.
+//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & `3:1` (`1D-1D-1D-2D`, `128x512` head-quantum `2D`) layout.
 
 const std = @import("std");
 
 pub const ARCH = "qhn";
 pub const VERSION: u32 = 1;
-pub const H_2D: usize = 4;
 pub const EXT = ".safetensors";
 const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
 
@@ -17,13 +16,19 @@ pub const Header = struct {
     n_total: u64,
 };
 
+/// Canonical `2D` head count: `H = max(4, D / 512)` (`H = 4` for `D <= 2048`, then `8, 16, 32` locking `128 x 512` heads across `T1..T4`).
+pub inline fn headsForD(D: usize) usize {
+    return @max(@as(usize, 4), D / 512);
+}
+
+/// Official frontier tier ladder (`T1 = 529M`, `T2 = 4.23B`, `T3 = 33.8B`, `T4 = 270.6B`; `D/L = 64`, `M = D/4`, `128x512` heads).
 pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     std.debug.assert(tier >= 1);
     const s = tier - 1;
     return .{
-        .D = @as(usize, 256) << @intCast(s),
-        .L = @as(usize, 4) << @intCast(s),
-        .M = @as(usize, 32) << @intCast(s),
+        .D = @as(usize, 2048) << @intCast(s),
+        .L = @as(usize, 32) << @intCast(s),
+        .M = @as(usize, 512) << @intCast(s),
     };
 }
 
@@ -39,8 +44,10 @@ pub const Layout = struct {
 
     pub fn compute(D: usize, L: usize, M: usize) Layout {
         const len_E = 256 * D;
-        const m_h: usize = @max(@as(usize, 1), M / H_2D);
-        const P: usize = 2 * D + ((3 * H_2D * m_h + 8 + 15) / 16) * 16;
+        const H = headsForD(D);
+        const m_h: usize = @max(@as(usize, 1), M / H);
+        const wg_r: usize = ((H + 7) / 8) * 8;
+        const P: usize = 2 * D + ((3 * H * m_h + wg_r + 15) / 16) * 16;
         var sum_win: usize = 0;
         for (0..L) |l| {
             sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
@@ -99,17 +106,23 @@ pub const Layout = struct {
         };
         return c;
     }
+    pub inline fn nHeads(self: Layout) usize {
+        return headsForD(self.D);
+    }
+    pub inline fn wgRows(self: Layout) usize {
+        return ((self.nHeads() + 7) / 8) * 8;
+    }
     pub inline fn mHead(self: Layout) usize {
-        return @max(@as(usize, 1), self.M / H_2D);
+        return @max(@as(usize, 1), self.M / self.nHeads());
     }
     pub inline fn dHead(self: Layout) usize {
-        return self.D / H_2D;
+        return self.D / self.nHeads();
     }
     pub inline fn wInRows(self: Layout, l: usize) usize {
         return if (self.is1d(l)) 3 * self.D else self.P;
     }
     pub inline fn activeWInRows(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) 3 * self.D else 2 * self.D + 3 * H_2D * self.mHead() + 8;
+        return if (self.is1d(l)) 3 * self.D else 2 * self.D + 3 * self.nHeads() * self.mHead() + self.wgRows();
     }
     pub inline fn offE(_: Layout) usize {
         return 0;
@@ -126,7 +139,7 @@ pub const Layout = struct {
         return self.n_decay + l * self.D;
     }
     pub inline fn layerStateFloats(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) self.D else H_2D * self.mHead() * self.dHead();
+        return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead();
     }
     pub inline fn offState(self: Layout, l: usize) usize {
         var off: usize = 0;

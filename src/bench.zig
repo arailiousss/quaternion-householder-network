@@ -44,7 +44,7 @@ fn normRatio(a: []const f32, b: []const f32) f64 {
 
 fn activate2dRotors(m: *cpu.CpuModel) void {
     const D = m.lay.D;
-    const H = ckpt.H_2D;
+    const H = m.lay.nHeads();
     const hm = H * m.lay.mHead();
     const scale: f32 = 0.25 / @sqrt(@as(f32, @floatFromInt(D)));
     for (0..m.lay.L) |l| {
@@ -280,9 +280,9 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     std.debug.print("[QHN VERIFY] 4-Gate Canonical Validity Suite (C=32 WY + Exact RTRL + Muon)\n", .{});
     std.debug.print("===========================================================================\n", .{});
 
-    // Gate 1/4: Compact WY parity (T1, T2) + Exact Zero-Noise 1D & 2D Quaternion RTRL cross-tile parity
-    std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D Quaternion RTRL Parity ---\n", .{});
-    for ([_][3]usize{ .{ 256, 4, 32 }, .{ 512, 8, 64 } }) |cfg| {
+    // Gate 1/4: Compact WY parity (256xL4xM64, 512xL8xM128) + Exact Zero-Noise 1D & 2D RTRL cross-tile parity
+    std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D RTRL Parity ---\n", .{});
+    for ([_][3]usize{ .{ 256, 4, 64 }, .{ 512, 8, 128 } }) |cfg| {
         const D = cfg[0];
         const L = cfg[1];
         const M = cfg[2];
@@ -334,7 +334,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 RTRL + Muon NS-5, 3x OOD) ---\n", .{});
     {
         const tab = S5Table.init();
-        const lay = ckpt.Layout.compute(256, 4, 32);
+        const lay = ckpt.Layout.compute(256, 4, 64);
         const B: u32 = 32;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -393,7 +393,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         eng.sync();
         const id_acc = try evalS5(gpa, &tab, &mod, &eng, d_ev, d_sc, 18, 48, 0x99990001);
         const ood_acc = try evalS5(gpa, &tab, &mod, &eng, d_ev, d_sc, 54, 32, 0x99990002);
-        std.debug.print("  [S5]   T1 (256xL4xM32): ID={d:5.1}% | 3x-OOD={d:5.1}% (chance=0.83%, Abelian=31.1%/11.2%)\n", .{ id_acc * 100.0, ood_acc * 100.0 });
+        std.debug.print("  [S5]   Diag (256xL4xM64): ID={d:5.1}% | 3x-OOD={d:5.1}% (chance=0.83%, Abelian=31.1%/11.2%)\n", .{ id_acc * 100.0, ood_acc * 100.0 });
         if (id_acc < 0.78 or ood_acc < 0.25) return error.Gate2S5Failed;
         std.debug.print("  [GATE 2 PASS]\n", .{});
     }
@@ -401,7 +401,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     // Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability
     std.debug.print("\n--- Gate 3/4: Cross-Tile C=32 RTRL MQAR & 64 KiB O(1) Stability ---\n", .{});
     {
-        const lay = ckpt.Layout.compute(256, 4, 32);
+        const lay = ckpt.Layout.compute(256, 4, 64);
         const B: u32 = 32;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -574,13 +574,13 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         std.debug.print("  [GATE 3 PASS]\n", .{});
     }
 
-    // Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 T1 -> T2 expansion
-    std.debug.print("\n--- Gate 4/4: Muon NS-5 Raw-Byte Streaming & 4:1 T1->T2 Expansion ---\n", .{});
+    // Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 dyadic expansion
+    std.debug.print("\n--- Gate 4/4: Muon NS-5 Raw-Byte Streaming & 4:1 Dyadic Expansion ---\n", .{});
     {
         const split = (EMBEDDED_CORPUS.len * 85) / 100;
         const tr = EMBEDDED_CORPUS[0..split];
         const va = EMBEDDED_CORPUS[split..];
-        const lay = ckpt.Layout.compute(256, 4, 32);
+        const lay = ckpt.Layout.compute(256, 4, 64);
         const B: u32 = 16;
         const C: u32 = 32;
         const T: usize = B * C;
@@ -630,8 +630,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         const mod2 = gpu.GpuModel.initFromCpu(&eng2, &t2);
         const t2_bpb = mod2.evalBytesBpb(&eng2, va[0..@min(va.len, 2048)]);
 
-        std.debug.print("  [MUON] T1 val_BPB: {d:.4} -> {d:.4} (delta={d:.4}) | W_out stable_rank/D={d:.3}\n", .{ init_bpb, val_bpb, val_bpb - init_bpb, sr });
-        std.debug.print("  [4:1]  T2 (512xL8xM64, {d} params) Step-0 BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
+        std.debug.print("  [MUON] Diag val_BPB: {d:.4} -> {d:.4} (delta={d:.4}) | W_out stable_rank/D={d:.3}\n", .{ init_bpb, val_bpb, val_bpb - init_bpb, sr });
+        std.debug.print("  [4:1]  512xL8xM128 ({d} params) Step-0 BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
         if (val_bpb >= init_bpb - 1.5 or sr <= 0.15 or !std.math.isFinite(t2_bpb)) return error.Gate4MuonExpandFailed;
         std.debug.print("  [GATE 4 PASS]\n", .{});
     }

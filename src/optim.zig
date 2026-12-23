@@ -150,7 +150,8 @@ const GpuMuonOptimizer = struct {
                 for (0..4) |p| push(op_R, op_off, op_layer, &k, qd, wo + (D + p * qd) * D, l);
                 push(op_R, op_off, op_layer, &k, D, wo + 2 * dd, l);
             } else {
-                const H = ckpt.H_2D;
+                const H = lay.nHeads();
+                const wg_r = lay.wgRows();
                 const d_h = lay.dHead();
                 const m_h = lay.mHead();
                 const split_m = (m_h >= 8 and (m_h & 7) == 0);
@@ -163,11 +164,11 @@ const GpuMuonOptimizer = struct {
                     push(op_R, op_off, op_layer, &k, M, wo + 2 * dd, l);
                     push(op_R, op_off, op_layer, &k, M, wo + (2 * D + M) * D, l);
                 }
-                push(op_R, op_off, op_layer, &k, 8, wo + (2 * D + 2 * M) * D, l);
+                push(op_R, op_off, op_layer, &k, wg_r, wo + (2 * D + 2 * M) * D, l);
                 if (split_m) {
-                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + 8 + h * m_h) * D, l);
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + wg_r + h * m_h) * D, l);
                 } else {
-                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + 8) * D, l);
+                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + wg_r) * D, l);
                 }
             }
         }
@@ -176,7 +177,7 @@ const GpuMuonOptimizer = struct {
 
     pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
         const cap_toks = @max(@as(usize, 1), max_batch_tokens);
-        const max_ops = 20 * lay.L + 8;
+        const max_ops = (8 + lay.nHeads()) * lay.L + 8;
         const op_R = try gpa.alloc(u32, max_ops);
         defer gpa.free(op_R);
         const op_off = try gpa.alloc(u64, max_ops);
@@ -268,7 +269,7 @@ const GpuMuonOptimizer = struct {
             self.graph_exec = null;
         }
         self.emb_lr_mult = emb_mult;
-        const max_ops = 20 * self.lay.L + 8;
+        const max_ops = (8 + self.lay.nHeads()) * self.lay.L + 8;
         const op_R = try gpa.alloc(u32, max_ops);
         defer gpa.free(op_R);
         const op_off = try gpa.alloc(u64, max_ops);

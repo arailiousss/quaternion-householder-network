@@ -7,7 +7,7 @@ fn printUsage() void {
     std.debug.print(
         \\Usage: qhn <command> [args]
         \\  info   <ckpt.safetensors>
-        \\  init   <out.safetensors> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
+        \\  init   <out.safetensors> [--tier <1..4> | --d <D> --l <L> --m <M>] [--seed <u64>]
         \\  expand <lo_a> <lo_b> <hi_a> <hi_b> <out.safetensors>
         \\  eval   <ckpt.safetensors> <data_file> [--cpu]
         \\  gen    <ckpt.safetensors> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
@@ -46,19 +46,20 @@ pub fn main(init: std.process.Init) !void {
         const path = args_it.next() orelse return error.MissingArgument;
         const hdr = try qhn.ckpt.readHeader(gpa, io, path);
         const lay = try qhn.ckpt.Layout.fromHeader(hdr);
-        std.debug.print("ckpt={s} format=safetensors arch={s} v={d} D={d} L={d} M={d} P={d} params={d} opt_step={d} state_bytes={d}\n", .{
-            path, qhn.ckpt.ARCH, hdr.version, lay.D, lay.L, lay.M, lay.P, lay.n_total, hdr.opt_step, lay.stateFloats() * 4,
+        std.debug.print("ckpt={s} format=safetensors arch={s} v={d} D={d} L={d} M={d} H={d} P={d} params={d} opt_step={d} state_bytes={d}\n", .{
+            path, qhn.ckpt.ARCH, hdr.version, lay.D, lay.L, lay.M, lay.nHeads(), lay.P, lay.n_total, hdr.opt_step, lay.stateFloats() * 4,
         });
     } else if (std.mem.eql(u8, cmd, "init")) {
         const out_path = args_it.next() orelse return error.MissingArgument;
-        var D: usize = 256;
-        var L: usize = 4;
-        var M: usize = 32;
+        const d1 = qhn.ckpt.tierDims(1);
+        var D: usize = d1.D;
+        var L: usize = d1.L;
+        var M: usize = d1.M;
         var seed: u64 = 2026;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--tier")) {
                 const t = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
-                if (t < 1 or t > 7) return error.InvalidTier;
+                if (t < 1 or t > 4) return error.InvalidTier;
                 const dims = qhn.ckpt.tierDims(t);
                 D = dims.D;
                 L = dims.L;
