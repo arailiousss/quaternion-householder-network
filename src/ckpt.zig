@@ -1,14 +1,14 @@
-//! Zero-dependency `RTRANCKP` v4 checkpoint header, `3:1` (`1D-1D-1D-2D`, `H = 4` split-slot `2D`) layout, and `std.Io` reader/writer.
+//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & `3:1` (`1D-1D-1D-2D`, `H = 4` split-slot `2D`) layout.
 
 const std = @import("std");
 
-pub const MAGIC = "RTRANCKP";
-pub const VERSION: u32 = 4;
+pub const ARCH = "qhn";
+pub const VERSION: u32 = 1;
 pub const H_2D: usize = 4;
-pub const EXT = ".rckpt";
+pub const EXT = ".safetensors";
+const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
 
-pub const Header = extern struct {
-    magic: [8]u8,
+pub const Header = struct {
     version: u32,
     D: u32,
     L: u32,
@@ -62,7 +62,6 @@ pub const Layout = struct {
     }
 
     pub fn fromHeader(hdr: Header) !Layout {
-        if (!std.mem.eql(u8, &hdr.magic, MAGIC)) return error.BadCheckpointMagic;
         if (hdr.version != VERSION) return error.UnsupportedCheckpointVersion;
         const lay = compute(hdr.D, hdr.L, hdr.M);
         if (hdr.n_total != lay.n_total) return error.CkptShapeMismatch;
@@ -139,15 +138,90 @@ pub const Layout = struct {
     }
 };
 
-pub fn readHeader(io: std.Io, path: []const u8) !Header {
+fn jsonStr(obj: std.json.ObjectMap, key: []const u8) ![]const u8 {
+    return switch (obj.get(key) orelse return error.InvalidSafetensorsHeader) {
+        .string => |s| s,
+        else => error.InvalidSafetensorsHeader,
+    };
+}
+
+fn jsonU64(v: std.json.Value) !u64 {
+    return switch (v) {
+        .integer => |i| if (i >= 0) @intCast(i) else error.InvalidSafetensorsHeader,
+        else => error.InvalidSafetensorsHeader,
+    };
+}
+
+fn metaInt(comptime T: type, meta: std.json.ObjectMap, key: []const u8) !T {
+    return std.fmt.parseInt(T, try jsonStr(meta, key), 10) catch return error.InvalidSafetensorsHeader;
+}
+
+fn parseHeaderObject(root_obj: std.json.ObjectMap) !Header {
+    const meta = switch (root_obj.get("__metadata__") orelse return error.InvalidSafetensorsHeader) {
+        .object => |o| o,
+        else => return error.InvalidSafetensorsHeader,
+    };
+    if (!std.mem.eql(u8, try jsonStr(meta, "arch"), ARCH)) return error.BadCheckpointMagic;
+    const ver = try metaInt(u32, meta, "version");
+    if (ver != VERSION) return error.UnsupportedCheckpointVersion;
+    const D = try metaInt(u32, meta, "D");
+    const L = try metaInt(u32, meta, "L");
+    const M = try metaInt(u32, meta, "M");
+    const opt_step: u64 = if (meta.get("opt_step") != null) try metaInt(u64, meta, "opt_step") else 0;
+    return .{ .version = ver, .D = D, .L = L, .M = M, .opt_step = opt_step, .n_total = Layout.compute(D, L, M).n_total };
+}
+
+fn readJsonHeader(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, r: *std.Io.File.Reader) !struct {
+    parsed: std.json.Parsed(std.json.Value),
+    data_base: u64,
+    payload_size: u64,
+} {
+    const fsize = (try file.stat(io)).size;
+    if (fsize < 8) return error.InvalidSafetensorsHeader;
+    var len_buf: [8]u8 = undefined;
+    try r.interface.readSliceAll(&len_buf);
+    const hdr_len = std.mem.readInt(u64, &len_buf, .little);
+    if (hdr_len < 2 or hdr_len > MAX_HEADER_BYTES or 8 + hdr_len > fsize) return error.InvalidSafetensorsHeader;
+    const raw = try gpa.alloc(u8, @intCast(hdr_len));
+    defer gpa.free(raw);
+    try r.interface.readSliceAll(raw);
+    const parsed = std.json.parseFromSlice(std.json.Value, gpa, raw, .{}) catch return error.InvalidSafetensorsHeader;
+    errdefer parsed.deinit();
+    if (parsed.value != .object) return error.InvalidSafetensorsHeader;
+    return .{ .parsed = parsed, .data_base = 8 + hdr_len, .payload_size = fsize - (8 + hdr_len) };
+}
+
+fn readTensorF32(root_obj: std.json.ObjectMap, r: *std.Io.File.Reader, data_base: u64, payload_size: u64, name: []const u8, expected_shape: []const usize, dst: []f32) !void {
+    const entry = switch (root_obj.get(name) orelse return error.MissingTensor) {
+        .object => |o| o,
+        else => return error.InvalidSafetensorsHeader,
+    };
+    if (!std.mem.eql(u8, try jsonStr(entry, "dtype"), "F32")) return error.UnsupportedDtype;
+    const shape_arr = switch (entry.get("shape") orelse return error.InvalidSafetensorsHeader) {
+        .array => |a| a.items,
+        else => return error.InvalidSafetensorsHeader,
+    };
+    if (shape_arr.len != expected_shape.len) return error.CkptShapeMismatch;
+    for (shape_arr, expected_shape) |sv, exp| if ((try jsonU64(sv)) != exp) return error.CkptShapeMismatch;
+    const offs = switch (entry.get("data_offsets") orelse return error.InvalidSafetensorsHeader) {
+        .array => |a| a.items,
+        else => return error.InvalidSafetensorsHeader,
+    };
+    if (offs.len != 2) return error.InvalidSafetensorsHeader;
+    const start = try jsonU64(offs[0]);
+    const end = try jsonU64(offs[1]);
+    if (end < start or end > payload_size or (end - start) != @as(u64, @intCast(dst.len * @sizeOf(f32)))) return error.CkptShapeMismatch;
+    try r.seekTo(data_base + start);
+    try r.interface.readSliceAll(std.mem.sliceAsBytes(dst));
+}
+
+pub fn readHeader(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !Header {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
-    var hdr: Header = undefined;
     var r = file.reader(io, &.{});
-    try r.interface.readSliceAll(std.mem.asBytes(&hdr));
-    if (!std.mem.eql(u8, &hdr.magic, MAGIC)) return error.BadCheckpointMagic;
-    if (hdr.version != VERSION) return error.UnsupportedCheckpointVersion;
-    return hdr;
+    const jh = try readJsonHeader(gpa, io, file, &r);
+    defer jh.parsed.deinit();
+    return try parseHeaderObject(jh.parsed.value.object);
 }
 
 pub const LoadedCkpt = struct {
@@ -160,52 +234,81 @@ pub const LoadedCkpt = struct {
 pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h: bool) !LoadedCkpt {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
-
-    var hdr: Header = undefined;
     var r = file.reader(io, &.{});
-    try r.interface.readSliceAll(std.mem.asBytes(&hdr));
+    const jh = try readJsonHeader(gpa, io, file, &r);
+    defer jh.parsed.deinit();
+
+    const root_obj = jh.parsed.value.object;
+    const hdr = try parseHeaderObject(root_obj);
     const lay = try Layout.fromHeader(hdr);
 
     const W = try gpa.alloc(f32, lay.n_total);
     errdefer gpa.free(W);
-    try r.interface.readSliceAll(std.mem.sliceAsBytes(W));
-
     const h_init = try gpa.alloc(f32, lay.stateFloats());
     errdefer gpa.free(h_init);
     @memset(h_init, 0.0);
 
-    if (!zero_h) {
-        const fsize = (try file.stat(io)).size;
-        const w_bytes: u64 = @intCast(lay.n_total * @sizeOf(f32));
-        const st_bytes: u64 = @intCast(h_init.len * @sizeOf(f32));
-        if (fsize >= @sizeOf(Header) + w_bytes + st_bytes) {
-            try r.seekTo(fsize - st_bytes);
-            try r.interface.readSliceAll(std.mem.sliceAsBytes(h_init));
-        }
+    try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, "embed", &.{ 256, lay.D }, W[lay.offE()..][0 .. 256 * lay.D]);
+    var name_buf: [64]u8 = undefined;
+    for (0..lay.L) |l| {
+        const rows = lay.wInRows(l);
+        const nm = std.fmt.bufPrint(&name_buf, "layers.{d}.W_in", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{ rows, lay.D }, W[lay.offWIn(l)..][0 .. rows * lay.D]);
+    }
+    for (0..lay.L) |l| {
+        const nm = std.fmt.bufPrint(&name_buf, "layers.{d}.W_out", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{ lay.D, lay.D }, W[lay.offWOut(l)..][0 .. lay.D * lay.D]);
+    }
+    for (0..lay.L) |l| {
+        const nm = std.fmt.bufPrint(&name_buf, "layers.{d}.b_g", .{l}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{lay.D}, W[lay.offBG(l)..][0..lay.D]);
+    }
+    if (!zero_h and root_obj.get("h_init") != null) {
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, "h_init", &.{lay.stateFloats()}, h_init);
     }
     return .{ .lay = lay, .opt_step = hdr.opt_step, .W = W, .h_init = h_init };
 }
 
-pub fn saveWeights(io: std.Io, path: []const u8, lay: Layout, opt_step: u64, W: []const f32, h_init: ?[]const f32) !void {
+pub fn saveWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, lay: Layout, opt_step: u64, W: []const f32, h_init: ?[]const f32) !void {
     std.debug.assert(W.len == lay.n_total);
+    var hdr: std.ArrayList(u8) = .empty;
+    defer hdr.deinit(gpa);
+
+    try hdr.print(gpa, "{{\"__metadata__\":{{\"arch\":\"{s}\",\"version\":\"{d}\",\"D\":\"{d}\",\"L\":\"{d}\",\"M\":\"{d}\",\"opt_step\":\"{d}\"}}", .{
+        ARCH, VERSION, lay.D, lay.L, lay.M, opt_step,
+    });
+    const eb = lay.offE() * @sizeOf(f32);
+    try hdr.print(gpa, ",\"embed\":{{\"dtype\":\"F32\",\"shape\":[256,{d}],\"data_offsets\":[{d},{d}]}}", .{ lay.D, eb, eb + 256 * lay.D * @sizeOf(f32) });
+    for (0..lay.L) |l| {
+        const rows = lay.wInRows(l);
+        const b0 = lay.offWIn(l) * @sizeOf(f32);
+        try hdr.print(gpa, ",\"layers.{d}.W_in\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, rows, lay.D, b0, b0 + rows * lay.D * @sizeOf(f32) });
+    }
+    for (0..lay.L) |l| {
+        const b0 = lay.offWOut(l) * @sizeOf(f32);
+        try hdr.print(gpa, ",\"layers.{d}.W_out\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, b0, b0 + lay.D * lay.D * @sizeOf(f32) });
+    }
+    for (0..lay.L) |l| {
+        const b0 = lay.offBG(l) * @sizeOf(f32);
+        try hdr.print(gpa, ",\"layers.{d}.b_g\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, b0, b0 + lay.D * @sizeOf(f32) });
+    }
+    if (h_init) |h| {
+        std.debug.assert(h.len == lay.stateFloats());
+        const b0 = lay.n_total * @sizeOf(f32);
+        try hdr.print(gpa, ",\"h_init\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ h.len, b0, b0 + h.len * @sizeOf(f32) });
+    }
+    try hdr.append(gpa, '}');
+    while ((hdr.items.len & 7) != 0) try hdr.append(gpa, ' ');
+
     const file = try std.Io.Dir.cwd().createFile(io, path, .{});
     defer file.close(io);
     var buf: [4096]u8 = undefined;
     var w = file.writer(io, &buf);
-    const hdr = Header{
-        .magic = MAGIC.*,
-        .version = VERSION,
-        .D = @intCast(lay.D),
-        .L = @intCast(lay.L),
-        .M = @intCast(lay.M),
-        .opt_step = opt_step,
-        .n_total = lay.n_total,
-    };
-    try w.interface.writeAll(std.mem.asBytes(&hdr));
+    var len_buf: [8]u8 = undefined;
+    std.mem.writeInt(u64, &len_buf, @intCast(hdr.items.len), .little);
+    try w.interface.writeAll(&len_buf);
+    try w.interface.writeAll(hdr.items);
     try w.interface.writeAll(std.mem.sliceAsBytes(W));
-    if (h_init) |h| {
-        std.debug.assert(h.len == lay.stateFloats());
-        try w.interface.writeAll(std.mem.sliceAsBytes(h));
-    }
+    if (h_init) |h| try w.interface.writeAll(std.mem.sliceAsBytes(h));
     try w.interface.flush();
 }

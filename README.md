@@ -46,19 +46,19 @@ git config core.hooksPath .githooks && git config merge.ff only
 ## CLI (`zig-out/bin/qhn`)
 
 ```bash
-qhn info   <ckpt.rckpt>
-qhn init   <out.rckpt> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
-qhn expand <lo_a> <lo_b> <hi_a> <hi_b> <out.rckpt>
-qhn eval   <ckpt.rckpt> <data_file> [--cpu]
-qhn gen    <ckpt.rckpt> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
-qhn train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--tile <C>] [--accum <K>] [--lr <f32>] [--wd <f32>]
+qhn info   <ckpt.safetensors>
+qhn init   <out.safetensors> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
+qhn expand <lo_a> <lo_b> <hi_a> <hi_b> <out.safetensors>
+qhn eval   <ckpt.safetensors> <data_file> [--cpu]
+qhn gen    <ckpt.safetensors> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
+qhn train  <ckpt.safetensors> <corpus_file> [--out <out.safetensors>] [--steps <n>] [--batch <B>] [--tile <C>] [--accum <K>] [--lr <f32>] [--wd <f32>]
 qhn verify
 ```
 
 ## Zig Module Map
 
 - `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate + bilinear fluctuation-dissipation drive (`cayley`), per-slot Cauchy contraction (`globalDecay`), right-hand $\mathrm{SO}(4)$ readout gate (`readoutGateFwd`, `readoutGateBwd`), unified `step1d`/`step2d`, `rmsNorm`, `rmsNormBwdAdd`, `l2Normalize`.
-- `src/ckpt.zig` — 40-byte `RTRANCKP` v4 checkpoint header, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`, `.rckpt` `std.Io` reader & writer.
+- `src/ckpt.zig` — Zero-dependency pure-Zig `.safetensors` reader & writer, `Layout` (`3:1` `1D–1D–1D–2D`, `H = 4` split-slot `2D`), `tierDims`.
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`launch`, `VramArena`, L2 persistence, dual-stream events, `gemmRowMajor`, `FP16`/`BF16` strided batched GEMMs).
 - `src/kernels.zig` — `39` pure-Zig `nvptx64-cuda` kernels (`9` common, `6` `1D` Cayley, `8` `2D` Compact WY / Rank-8 `mma.sync` / fused slot-decay backward, `6` single-pass `BF16` Tensor-Core Exact `RTRL`, `10` `FP16-FP16` symmetric `SYRK` `Muon NS-5` / `Resolvent Adam`).

@@ -115,8 +115,8 @@ pub const CpuModel = struct {
         return .{ .lay = loaded.lay, .opt_step = loaded.opt_step, .W = loaded.W, .h_init = loaded.h_init };
     }
 
-    pub fn saveCkpt(self: *const CpuModel, io: std.Io, path: []const u8, include_h: bool) !void {
-        try ckpt.saveWeights(io, path, self.lay, self.opt_step, self.W, if (include_h) self.h_init else null);
+    pub fn saveCkpt(self: *const CpuModel, gpa: std.mem.Allocator, io: std.Io, path: []const u8, include_h: bool) !void {
+        try ckpt.saveWeights(gpa, io, path, self.lay, self.opt_step, self.W, if (include_h) self.h_init else null);
     }
 
     pub fn deinit(self: *CpuModel, gpa: std.mem.Allocator) void {

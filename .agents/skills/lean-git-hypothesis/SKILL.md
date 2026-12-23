@@ -44,7 +44,7 @@ Follow this exact 5-step procedure so no dead code, runtime flags, or log bloat 
      zig build -Dcuda=false && zig build test -Dcuda=false && \
      zig build -Doptimize=ReleaseFast && zig build test && ./zig-out/bin/qhn verify)
    ```
-2. Compare `./zig-out/bin/qhn` ($H_0$) vs `/tmp/qhn-<id>/zig-out/bin/qhn` ($H_k$) back-to-back on identical fixed seeds (`--seed`) and identical held-out byte slices in `/tmp`, then delete temporary `/tmp/*.rckpt` files.
+2. Compare `./zig-out/bin/qhn` ($H_0$) vs `/tmp/qhn-<id>/zig-out/bin/qhn` ($H_k$) back-to-back on identical fixed seeds (`--seed`) and identical held-out byte slices in `/tmp`, then delete temporary `/tmp/*.safetensors` files.
 3. **Pass Gate:** All `15/15` tests + `4/4` `qhn verify` gates + `sm_86` & `-Dcuda=false` builds pass, **and** $H_k$ achieves a clear win in held-out BPB, tok/s, VRAM, or net LoC reduction at iso-BPB.
 
 ## 4. Dichotomous Exit (No Limbo Code)

@@ -1,5 +1,5 @@
 //! Quaternion Householder Network (`qhn`) — canonical `3:1` (`1D-1D-1D-2D`) core architecture.
-//!   Part 1: Master Equation + CPU reference + `RTRANCKP` v4 (`quat`, `ckpt`, `cpu`).
+//!   Part 1: Master Equation + CPU reference + `.safetensors` (`quat`, `ckpt`, `cpu`).
 //!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
 //!   Part 4: `Resolvent Muon NS-5` + Spectral-uP + `phi^(-age_l)` (`optim`).
@@ -185,8 +185,7 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
     try std.testing.expectApproxEqAbs(norm0, @sqrt(froSq(&H_u)), 1.0e-4);
 }
 
-test "Theorem 7: dyadic parameter counts & 40-byte RTRANCKP header" {
-    try std.testing.expectEqual(@as(usize, 40), @sizeOf(ckpt.Header));
+test "Theorem 7: dyadic parameter counts & tier state sizes" {
     const t1 = ckpt.tierDims(1);
     const t2 = ckpt.tierDims(2);
     const t3 = ckpt.tierDims(3);
@@ -227,7 +226,7 @@ test "Zero-clamp Lyapunov boundedness: 64 KiB random stream with b_g = 0" {
     }
 }
 
-test "RTRANCKP v4 round-trip checkpoint compatibility" {
+test "Safetensors round-trip checkpoint compatibility" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
     var model = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 7);
@@ -238,8 +237,12 @@ test "RTRANCKP v4 round-trip checkpoint compatibility" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buf: [128]u8 = undefined;
-    const tmp_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/roundtrip.rckpt", .{tmp.sub_path});
-    try model.saveCkpt(io, tmp_path, true);
+    const tmp_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/roundtrip.safetensors", .{tmp.sub_path});
+    try model.saveCkpt(gpa, io, tmp_path, true);
+
+    const hdr = try ckpt.readHeader(gpa, io, tmp_path);
+    try std.testing.expectEqual(@as(u32, ckpt.VERSION), hdr.version);
+    try std.testing.expectEqual(@as(u64, 123), hdr.opt_step);
 
     var reloaded = try cpu.CpuModel.loadCkpt(gpa, io, tmp_path, false);
     defer reloaded.deinit(gpa);
@@ -247,6 +250,13 @@ test "RTRANCKP v4 round-trip checkpoint compatibility" {
     try std.testing.expectEqual(model.lay.n_total, reloaded.lay.n_total);
     try std.testing.expectEqualSlices(f32, model.W, reloaded.W);
     try std.testing.expectEqualSlices(f32, model.h_init, reloaded.h_init);
+
+    const no_h_path = try std.fmt.bufPrint(&path_buf, ".zig-cache/tmp/{s}/weights_only.safetensors", .{tmp.sub_path});
+    try model.saveCkpt(gpa, io, no_h_path, false);
+    var reloaded_noh = try cpu.CpuModel.loadCkpt(gpa, io, no_h_path, false);
+    defer reloaded_noh.deinit(gpa);
+    try std.testing.expectEqualSlices(f32, model.W, reloaded_noh.W);
+    try std.testing.expectEqual(@as(f32, 0.0), reloaded_noh.h_init[0]);
 }
 
 fn activate2dRotorsForTest(m: *cpu.CpuModel) void {

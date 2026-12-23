@@ -6,12 +6,12 @@ const qhn = @import("qhn");
 fn printUsage() void {
     std.debug.print(
         \\Usage: qhn <command> [args]
-        \\  info   <ckpt.rckpt>
-        \\  init   <out.rckpt> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
-        \\  expand <lo_a> <lo_b> <hi_a> <hi_b> <out.rckpt>
-        \\  eval   <ckpt.rckpt> <data_file> [--cpu]
-        \\  gen    <ckpt.rckpt> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
-        \\  train  <ckpt.rckpt> <corpus_file> [--out <out.rckpt>] [--steps <n>] [--batch <B>] [--tile <C>] [--accum <K>] [--lr <f32>] [--wd <f32>]
+        \\  info   <ckpt.safetensors>
+        \\  init   <out.safetensors> [--tier <1..7> | --d <D> --l <L> --m <M>] [--seed <u64>]
+        \\  expand <lo_a> <lo_b> <hi_a> <hi_b> <out.safetensors>
+        \\  eval   <ckpt.safetensors> <data_file> [--cpu]
+        \\  gen    <ckpt.safetensors> [--prompt <str>] [--bytes <n>] [--temp <f32>] [--seed <u64>]
+        \\  train  <ckpt.safetensors> <corpus_file> [--out <out.safetensors>] [--steps <n>] [--batch <B>] [--tile <C>] [--accum <K>] [--lr <f32>] [--wd <f32>]
         \\  verify
         \\
     , .{});
@@ -44,10 +44,10 @@ pub fn main(init: std.process.Init) !void {
         return;
     } else if (std.mem.eql(u8, cmd, "info")) {
         const path = args_it.next() orelse return error.MissingArgument;
-        const hdr = try qhn.ckpt.readHeader(io, path);
+        const hdr = try qhn.ckpt.readHeader(gpa, io, path);
         const lay = try qhn.ckpt.Layout.fromHeader(hdr);
-        std.debug.print("ckpt={s} magic={s} v={d} D={d} L={d} M={d} P={d} params={d} opt_step={d} state_bytes={d}\n", .{
-            path, hdr.magic, hdr.version, lay.D, lay.L, lay.M, lay.P, lay.n_total, hdr.opt_step, lay.stateFloats() * 4,
+        std.debug.print("ckpt={s} format=safetensors arch={s} v={d} D={d} L={d} M={d} P={d} params={d} opt_step={d} state_bytes={d}\n", .{
+            path, qhn.ckpt.ARCH, hdr.version, lay.D, lay.L, lay.M, lay.P, lay.n_total, hdr.opt_step, lay.stateFloats() * 4,
         });
     } else if (std.mem.eql(u8, cmd, "init")) {
         const out_path = args_it.next() orelse return error.MissingArgument;
@@ -74,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
         }
         var m = try qhn.cpu.CpuModel.initRandom(gpa, D, L, M, seed);
         defer m.deinit(gpa);
-        try m.saveCkpt(io, out_path, false);
+        try m.saveCkpt(gpa, io, out_path, false);
         std.debug.print("init -> {s} ({d}xL{d}xM{d}, {d} params, seed={d})\n", .{ out_path, D, L, M, m.lay.n_total, seed });
     } else if (std.mem.eql(u8, cmd, "expand")) {
         const p_la = args_it.next() orelse return error.MissingArgument;
@@ -92,7 +92,7 @@ pub fn main(init: std.process.Init) !void {
         defer hb.deinit(gpa);
         var dst = try qhn.expand.expandBlockDiagVH(gpa, &la, &lb, &ha, &hb);
         defer dst.deinit(gpa);
-        try dst.saveCkpt(io, out_path, false);
+        try dst.saveCkpt(gpa, io, out_path, false);
         std.debug.print("expand 4:1 -> {s} ({d}xL{d}xM{d}, {d} params)\n", .{ out_path, dst.lay.D, dst.lay.L, dst.lay.M, dst.lay.n_total });
     } else if (std.mem.eql(u8, cmd, "eval")) {
         const ckpt_path = args_it.next() orelse return error.MissingArgument;
@@ -237,7 +237,7 @@ pub fn main(init: std.process.Init) !void {
         eng.sync();
         mod.downloadWeights(&eng, m.W);
         m.opt_step = mod.opt_step;
-        try m.saveCkpt(io, out_path, false);
+        try m.saveCkpt(gpa, io, out_path, false);
         std.debug.print("saved -> {s} (opt_step={d})\n", .{ out_path, m.opt_step });
     } else if (std.mem.eql(u8, cmd, "verify")) {
         if (!qhn.build_options.enable_cuda) {
