@@ -728,7 +728,8 @@ export fn q2d_readout_bwd(
     const dz_off: usize = t_tok * @as(usize, P_stride) + D + h_off;
     const rg = readoutGateBwd(ldQuat(Z_f32, i_base), ldQuat(Y_raw_f32, i_base), ldQuat(dY_f32, i_base));
     stQuatBf16(out_dP_bf16, dz_off, rg.dz);
-    stQuat(out_dY_head, @as(usize, th) * @as(usize, D_h) + 4 * @as(usize, k), rg.dy);
+    const th_pair: usize = @as(usize, ((th & ~@as(u32, 31)) << 1) | (th & 31));
+    stQuat(out_dY_head, th_pair * @as(usize, D_h) + 4 * @as(usize, k), rg.dy);
 }
 
 // =============================================================================
@@ -1103,10 +1104,8 @@ export fn q2d_build_T_inv_L_and_QA(
     d_f32: [*]addrspace(.global) const f32,
     out_Tinv_L: [*]addrspace(.global) f32,
     out_QA_tril_f32: [*]addrspace(.global) f32,
-    out_AA_strict_f32: [*]addrspace(.global) f32,
-    out_A_init: [*]addrspace(.global) f32,
+    out_QA_init: [*]addrspace(.global) f32,
     out_A_end: [*]addrspace(.global) f32,
-    out_Q_init: [*]addrspace(.global) f32,
     out_G_end: [*]addrspace(.global) f32,
     NC: u32,
     M: u32,
@@ -1150,8 +1149,9 @@ export fn q2d_build_T_inv_L_and_QA(
             }
             const es_dn = shflDownF32(es_inc, 1);
             const es: f32 = if (lane < 31) es_dn else 1.0;
-            out_A_init[o_l] = gs * aj;
-            out_Q_init[o_l] = gs * xv;
+            const o_q = (@as(usize, ch) * 64 + @as(usize, lane)) * m_usz + @as(usize, m_it);
+            out_QA_init[o_q] = gs * xv;
+            out_QA_init[o_q + 32 * m_usz] = gs * aj;
             out_A_end[o_l] = es * aj;
             if (lane == 31) out_G_end[@as(usize, ch) * m_usz + @as(usize, m_it)] = gs;
         }
@@ -1187,7 +1187,6 @@ export fn q2d_build_T_inv_L_and_QA(
         const aa = aa_r[r];
         const out_idx = @as(usize, ch) * 1024 + @as(usize, i) * 32 + @as(usize, j);
         out_QA_tril_f32[out_idx] = qa;
-        out_AA_strict_f32[out_idx] = aa;
 
         const sm_ij = i * 33 + j;
         if (i == j) {
@@ -1266,25 +1265,26 @@ export fn q2d_elem_op(
     if (idx >= B_h * 32 * qd) return;
     const t_loc = idx / qd;
     const k = idx - t_loc * qd;
-    const t: usize = (@as(usize, t_loc >> 5) * @as(usize, n_ch) + @as(usize, ch_idx)) * 32 + @as(usize, t_loc & 31);
+    const ch_t: usize = @as(usize, t_loc >> 5) * @as(usize, n_ch) + @as(usize, ch_idx);
+    const loc: usize = @as(usize, t_loc & 31);
+    const t: usize = ch_t * 32 + loc;
     const base: usize = t * @as(usize, D) + 4 * @as(usize, k);
+    const out_base: usize = if (mode == 0) base else (ch_t * 64 + 32 + loc) * @as(usize, D) + 4 * @as(usize, k);
 
     const a = ldQuat(A_f32, base);
     const bt = beta_f32[t];
     const res: Quat = if (mode == 0) blk: {
         const b = ldQuat(B_f32, base);
         break :blk .{ .r = bt * (a.r - b.r), .x = bt * (a.x - b.x), .y = bt * (a.y - b.y), .z = bt * (a.z - b.z) };
-    } else .{ .r = bt * a.r, .x = bt * a.x, .y = bt * a.y, .z = bt * a.z };
-    stQuat(out_f32, base, res);
+    } else .{ .r = -bt * a.r, .x = -bt * a.x, .y = -bt * a.y, .z = -bt * a.z };
+    stQuat(out_f32, out_base, res);
 }
 
 /// Fused O(32^2) zero-division per-slot backward for `dQ`, `dA`, and `dd[t, m]`.
 export fn q2d_bwd_slot_decay(
-    dQA_f32: [*]addrspace(.global) const f32,
-    dAA_f32: [*]addrspace(.global) const f32,
-    inout_dQ: [*]addrspace(.global) f32,
+    dQAA_f32: [*]addrspace(.global) const f32,
+    inout_dQA_i: [*]addrspace(.global) f32,
     inout_dA: [*]addrspace(.global) f32,
-    dA_init_f32: [*]addrspace(.global) const f32,
     A_f32: [*]addrspace(.global) const f32,
     Q_f32: [*]addrspace(.global) const f32,
     H_h_f32: [*]addrspace(.global) const f32,
@@ -1303,7 +1303,7 @@ export fn q2d_bwd_slot_decay(
     const lane = tid & 31;
     const t0: usize = @as(usize, ch) * 32;
     const m_u: usize = M;
-    const m_base: usize = @as(usize, ch) * 1024;
+    const m_base: usize = @as(usize, ch) * 2048;
     const sm_qa = smemPtrU32(&sm_q2d_bqa);
     const sm_aa = smemPtrU32(&sm_q2d_baa);
     const has_dH = (dH_hist_f32 != null) and ((ch % n_ch) + 1 < n_ch);
@@ -1313,8 +1313,8 @@ export fn q2d_bwd_slot_decay(
         const j: u32 = lane;
         const g_ij = i * 32 + j;
         const s_ij = i * 33 + j;
-        stSharedF32(sm_qa, s_ij, if (i >= j) dQA_f32[m_base + @as(usize, g_ij)] else 0.0);
-        stSharedF32(sm_aa, s_ij, if (i > j) dAA_f32[m_base + @as(usize, g_ij)] else 0.0);
+        stSharedF32(sm_qa, s_ij, if (i >= j) dQAA_f32[m_base + @as(usize, g_ij)] else 0.0);
+        stSharedF32(sm_aa, s_ij, if (i > j) dQAA_f32[m_base + 1024 + @as(usize, g_ij)] else 0.0);
     }
     barSync();
 
@@ -1337,12 +1337,13 @@ export fn q2d_bwd_slot_decay(
         const gh_dot = warpSumF32(gh_loc);
 
         const o = (t0 + @as(usize, lane)) * m_u + @as(usize, m);
+        const o_q = (@as(usize, ch) * 64 + @as(usize, lane)) * m_u + @as(usize, m);
         const a_s = A_f32[o];
         const q_s = Q_f32[o];
         const dv = d_f32[o];
         const al = rcpExactF32(fmaF32(dv, dv, 1.0));
-        const dq0 = inout_dQ[o];
-        const dai = dA_init_f32[o];
+        const dq0 = inout_dQA_i[o_q];
+        const dai = inout_dQA_i[o_q + 32 * m_u];
         const dae: f32 = if (has_dH) inout_dA[o] else 0.0;
 
         var gs = al;
@@ -1435,7 +1436,7 @@ export fn q2d_bwd_slot_decay(
         const dq_sum = fmaF32(al, lq, ldSharedF32(sm_qa, lane * 33 + lane) * a_s);
         const da_low = al * la;
 
-        inout_dQ[o] = fmaF32(gs, dq0, dq_sum);
+        inout_dQA_i[o_q] = fmaF32(gs, dq0, dq_sum);
         const da_bnd = if (has_dH) fmaF32(es, dae, gs * dai) else gs * dai;
         inout_dA[o] = da_bnd + da_low + da_hi;
         var d_al = fmaF32(gm1, init_sum, gram_sum);
@@ -1446,11 +1447,9 @@ export fn q2d_bwd_slot_decay(
 
 export fn q2d_chunk_prep_bwd(
     dA_f32: [*]addrspace(.global) const f32,
-    dQ_f32: [*]addrspace(.global) const f32,
+    dQA_i_f32: [*]addrspace(.global) const f32,
     dB_f32: [*]addrspace(.global) const f32,
-    U_f32: [*]addrspace(.global) const f32,
-    saved_AH0_f32: [*]addrspace(.global) const f32,
-    AAW_f32: [*]addrspace(.global) const f32,
+    W_f32: [*]addrspace(.global) const f32,
     A_f32: [*]addrspace(.global) const f32,
     Q_f32: [*]addrspace(.global) const f32,
     a_rstd_f32: [*]addrspace(.global) const f32,
@@ -1504,13 +1503,8 @@ export fn q2d_chunk_prep_bwd(
         const po = u_base + 4 * @as(usize, k);
         const db = ldQuat(dB_f32, po);
         stQuatBf16(out_dP_bf16, p_base + dh_off + 4 * k, .{ .r = bt * db.r, .x = bt * db.x, .y = bt * db.y, .z = bt * db.z });
-        const uq = ldQuat(U_f32, po);
-        const ah = ldQuat(saved_AH0_f32, po);
-        const aw = ldQuat(AAW_f32, po);
-        acc_b = fmaF32(db.r, uq.r - (ah.r + aw.r), acc_b);
-        acc_b = fmaF32(db.x, uq.x - (ah.x + aw.x), acc_b);
-        acc_b = fmaF32(db.y, uq.y - (ah.y + aw.y), acc_b);
-        acc_b = fmaF32(db.z, uq.z - (ah.z + aw.z), acc_b);
+        const wq = ldQuat(W_f32, po);
+        acc_b = fmaF32(db.r, wq.r, fmaF32(db.x, wq.x, fmaF32(db.y, wq.y, fmaF32(db.z, wq.z, acc_b))));
     }
     if (h == 0) {
         if (H + lane < wg_rows) out_dP_bf16[p_base + 2 * @as(usize, D) + 2 * @as(usize, hm) + H + lane] = 0;
@@ -1533,19 +1527,20 @@ export fn q2d_chunk_prep_bwd(
         out_dg[dg_base + @as(usize, H) + h_u * m_u + m_idx] = ddv;
     }
 
+    const dq_base: usize = @as(usize, ((th & ~@as(u32, 31)) << 1) | (th & 31)) * m_u;
     var dot_q_s: f32 = 0.0;
     m_idx = lane;
-    while (m_idx < M_h) : (m_idx += 32) dot_q_s = fmaF32(dQ_f32[m_base + m_idx], Q_f32[m_base + m_idx], dot_q_s);
+    while (m_idx < M_h) : (m_idx += 32) dot_q_s = fmaF32(dQA_i_f32[dq_base + m_idx], Q_f32[m_base + m_idx], dot_q_s);
     const dot_q = warpSumF32(dot_q_s);
     const qrs = q_rstd_f32[th];
     m_idx = lane;
     while (m_idx < M_h) : (m_idx += 32) {
-        out_dP_bf16[p_base + q_off + m_idx] = f32ToBf16Bits(qrs * fmaF32(-Q_f32[m_base + m_idx], dot_q, dQ_f32[m_base + m_idx]));
+        out_dP_bf16[p_base + q_off + m_idx] = f32ToBf16Bits(qrs * fmaF32(-Q_f32[m_base + m_idx], dot_q, dQA_i_f32[dq_base + m_idx]));
     }
 
     const dbeta = warpSumF32(acc_b);
     if (lane == 0) {
-        const dg = (4.0 * g_val * inv_p * inv_p) * dbeta;
+        const dg: f32 = if (@abs(g_val) > 1.0e-12) (2.0 * inv_p / g_val) * dbeta else 0.0;
         out_dP_bf16[p_base + g_off] = f32ToBf16Bits(dg);
         out_dg[dg_base + h_u] = dg;
     }
