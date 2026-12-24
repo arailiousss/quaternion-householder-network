@@ -413,19 +413,9 @@ const GpuMuonOptimizer = struct {
         const n_tot: u32 = @intCast(self.lay.n_total);
         const n_blk: u32 = @min(@as(u32, 256), (n_tot + 255) / 256);
 
-        model.zeroGrad(eng);
         for (0..K) |ki| {
             const off = ki * tile_toks;
-            model.enqueueForwardBackwardDevice(
-                eng,
-                d_seq + off * @sizeOf(i16),
-                d_tgt + off * @sizeOf(i32),
-                d_batch_state,
-                B,
-                C,
-                true,
-                d_loss + off * @sizeOf(f32),
-            );
+            model.enqueueForwardBackwardDevice(eng, d_seq + off * @sizeOf(i16), d_tgt + off * @sizeOf(i32), d_batch_state, B, C, true, ki > 0, d_loss + off * @sizeOf(f32));
         }
         cu.launch(eng.k.grad_norm_partial_sq, .{ n_blk, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_partial_sq, n_tot, inv_toks }, "gnorm");
         cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, d_loss, self.d_scale_norm, n_blk, t_u32, inv_toks }, "telem");
