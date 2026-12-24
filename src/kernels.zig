@@ -1,8 +1,9 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`39` kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`41` kernels — zero dead ablations).
 //!
-//!   - Common (11):    f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
+//!   - Common (13):    f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
 //!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
-//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, quat_readout_{fwd,bwd}, qglu_{fwd,bwd}_bf16.
+//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, hamilton_{e_expand_bf16,de_fold_f32},
+//!                     quat_readout_{fwd,bwd}, qglu_{fwd,bwd}_bf16.
 //!   - 1D Cayley (6):  quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
 //!   - 2D WY (7):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_elem_op,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
@@ -423,18 +424,39 @@ export fn softmax_ce_fwd_bwd(
     out_loss_nats_f32: [*]addrspace(.global) f32,
     out_dScores_bf16: ?[*]addrspace(.global) u16,
     T: u32,
+    C: u32,
+    n_heads: u32,
     compute_grad: u32,
+    w1: f32,
+    w2: f32,
+    w3: f32,
 ) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const bt = ctaidX() * 4 + warp;
-    if (bt >= T) return;
+    const idx = ctaidX() * 4 + warp;
+    if (idx >= T * n_heads) return;
+    const bt: u32 = if (n_heads == 4) (idx >> 2) else idx;
+    const h: u32 = if (n_heads == 4) (idx & 3) else 0;
+    const row_base = (@as(usize, bt) * @as(usize, n_heads) + @as(usize, h)) * 256;
 
-    const row_base = @as(usize, bt) * 256;
-    const y = tgt_i32[bt];
-    if (y < 0 or y >= 256) {
-        if (lane == 0) out_loss_nats_f32[bt] = 0.0;
+    const c_pos = bt % C;
+    var y: i32 = -1;
+    if (c_pos + h < C) {
+        var ok_span = true;
+        var s_i: u32 = 0;
+        while (s_i <= h) : (s_i += 1) {
+            const tv = tgt_i32[bt + s_i];
+            if (tv < 0 or tv >= 256) {
+                ok_span = false;
+                break;
+            }
+        }
+        if (ok_span) y = tgt_i32[bt + h];
+    }
+    const w_h: f32 = if (h == 0) 1.0 else if (h == 1) w1 else if (h == 2) w2 else w3;
+    if (y < 0 or y >= 256 or w_h == 0.0) {
+        if (h == 0 and lane == 0) out_loss_nats_f32[bt] = 0.0;
         if (compute_grad != 0) {
             if (out_dScores_bf16) |ds| {
                 inline for (0..8) |k| ds[row_base + @as(usize, lane + @as(u32, @intCast(k)) * 32)] = 0;
@@ -462,7 +484,7 @@ export fn softmax_ce_fwd_bwd(
     const row_sum = warpSumF32(local_sum);
 
     const y_u32: u32 = @intCast(y);
-    if ((y_u32 & 31) == lane) {
+    if (h == 0 and (y_u32 & 31) == lane) {
         out_loss_nats_f32[bt] = (row_max - s[y_u32 >> 5]) + LN_2 * log2ApproxF32(row_sum);
     }
     if (compute_grad != 0) {
@@ -471,10 +493,57 @@ export fn softmax_ce_fwd_bwd(
             inline for (0..8) |k| {
                 const v = lane + @as(u32, @intCast(k)) * 32;
                 const ind: f32 = if (v == y_u32) 1.0 else 0.0;
-                ds[row_base + @as(usize, v)] = f32ToBf16Bits(fmaF32(e[k], inv_sum, -ind));
+                ds[row_base + @as(usize, v)] = f32ToBf16Bits(w_h * fmaF32(e[k], inv_sum, -ind));
             }
         }
     }
+}
+
+/// Expands `E_bf16[256, D]` into 4 orthonormal Hamilton frames `[1, -i, -j, -k] * E` (`[1024, D]`, 0 extra params).
+export fn hamilton_e_expand_bf16(
+    E_bf16: [*]addrspace(.global) const u16,
+    out_E4_bf16: [*]addrspace(.global) u16,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= 256 * qd) return;
+    const v = idx / qd;
+    const k = idx - v * qd;
+    const d_u: usize = D;
+    const off: usize = @as(usize, v) * d_u + 4 * @as(usize, k);
+    const s256: usize = 256 * d_u;
+    const q = ldQuatBf16(E_bf16, off);
+    stQuatBf16(out_E4_bf16, off, q);
+    stQuatBf16(out_E4_bf16, s256 + off, .{ .r = q.x, .x = -q.r, .y = q.z, .z = -q.y });
+    stQuatBf16(out_E4_bf16, 2 * s256 + off, .{ .r = q.y, .x = -q.z, .y = -q.r, .z = q.x });
+    stQuatBf16(out_E4_bf16, 3 * s256 + off, .{ .r = q.z, .x = q.y, .y = -q.x, .z = -q.r });
+}
+
+/// Exact adjoint of `hamilton_e_expand_bf16`: folds `dE4_f32[1024, D]` into `inout_dE_f32[256, D]`.
+export fn hamilton_de_fold_f32(
+    dE4_f32: [*]addrspace(.global) const f32,
+    inout_dE_f32: [*]addrspace(.global) f32,
+    D: u32,
+) callconv(.nvptx_kernel) void {
+    const qd: u32 = D >> 2;
+    const idx = ctaidX() * 256 + tidX();
+    if (idx >= 256 * qd) return;
+    const v = idx / qd;
+    const k = idx - v * qd;
+    const d_u: usize = D;
+    const off: usize = @as(usize, v) * d_u + 4 * @as(usize, k);
+    const s256: usize = 256 * d_u;
+    const g1 = ldQuat(dE4_f32, s256 + off);
+    const g2 = ldQuat(dE4_f32, 2 * s256 + off);
+    const g3 = ldQuat(dE4_f32, 3 * s256 + off);
+    const acc = qAdd(qAdd(ldQuat(inout_dE_f32, off), ldQuat(dE4_f32, off)), .{
+        .r = -g1.x - g2.y - g3.z,
+        .x = g1.r + g2.z - g3.y,
+        .y = -g1.z + g2.r + g3.x,
+        .z = g1.y - g2.x + g3.r,
+    });
+    stQuat(inout_dE_f32, off, acc);
 }
 
 inline fn readoutZHat(z0: Quat) struct { zh: Quat, r: f32 } {

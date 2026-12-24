@@ -4,6 +4,28 @@ const std = @import("std");
 const quat = @import("quat.zig");
 const ckpt = @import("ckpt.zig");
 
+inline fn ldQ(buf: []const f32, off: usize) quat.Quat {
+    return .{ .r = buf[off], .x = buf[off + 1], .y = buf[off + 2], .z = buf[off + 3] };
+}
+
+inline fn stQ(buf: []f32, off: usize, q: quat.Quat) void {
+    buf[off..][0..4].* = .{ q.r, q.x, q.y, q.z };
+}
+
+inline fn linearBwd(W: []const f32, gW: []f32, d_out: []const f32, x_in: []const f32, d_in: []f32, R: usize, D: usize) void {
+    @memset(d_in, 0.0);
+    for (0..R) |r| {
+        const g = d_out[r];
+        if (g == 0.0) continue;
+        const wrow = W[r * D ..][0..D];
+        const grow = gW[r * D ..][0..D];
+        for (0..D) |c| {
+            grow[c] = @mulAdd(f32, g, x_in[c], grow[c]);
+            d_in[c] = @mulAdd(f32, g, wrow[c], d_in[c]);
+        }
+    }
+}
+
 pub const Scratch = struct {
     x: []f32,
     x_n: []f32,
@@ -162,21 +184,9 @@ pub const CpuModel = struct {
                         s.ug[D + 2 * qd + k] + bg[2 * qd + k],
                         s.ug[D + 3 * qd + k] + bg[3 * qd + k],
                     );
-                    const h_next = quat.step1d(
-                        .{ .r = h_l[4 * k], .x = h_l[4 * k + 1], .y = h_l[4 * k + 2], .z = h_l[4 * k + 3] },
-                        .{ .r = s.ug[4 * k], .x = s.ug[4 * k + 1], .y = s.ug[4 * k + 2], .z = s.ug[4 * k + 3] },
-                        gate,
-                    );
-                    h_l[4 * k] = h_next.r;
-                    h_l[4 * k + 1] = h_next.x;
-                    h_l[4 * k + 2] = h_next.y;
-                    h_l[4 * k + 3] = h_next.z;
-                    const zq = quat.Quat{ .r = s.ug[2 * D + 4 * k], .x = s.ug[2 * D + 4 * k + 1], .y = s.ug[2 * D + 4 * k + 2], .z = s.ug[2 * D + 4 * k + 3] };
-                    const yg = quat.Quat.readoutGateFwd(zq, h_next);
-                    s.y[4 * k] = yg.r;
-                    s.y[4 * k + 1] = yg.x;
-                    s.y[4 * k + 2] = yg.y;
-                    s.y[4 * k + 3] = yg.z;
+                    const h_next = quat.step1d(ldQ(h_l, 4 * k), ldQ(s.ug, 4 * k), gate);
+                    stQ(h_l, 4 * k, h_next);
+                    stQ(s.y, 4 * k, quat.Quat.readoutGateFwd(ldQ(s.ug, 2 * D + 4 * k), h_next));
                 }
             } else {
                 const base_st = self.lay.offState(l);
@@ -192,15 +202,7 @@ pub const CpuModel = struct {
                     for (0..m_h) |mi| s.al[mi] = quat.globalDecay(s.ug[d_off + mi] + bg[H + h * m_h + mi]);
                     quat.step2d(H_lh, s.ug[h * d_h ..][0..d_h], s.a[0..m_h], s.q[0..m_h], beta, s.al[0..m_h], s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h]);
                 }
-                for (0..qd) |k| {
-                    const zq = quat.Quat{ .r = s.ug[D + 4 * k], .x = s.ug[D + 4 * k + 1], .y = s.ug[D + 4 * k + 2], .z = s.ug[D + 4 * k + 3] };
-                    const yq = quat.Quat{ .r = s.y[4 * k], .x = s.y[4 * k + 1], .y = s.y[4 * k + 2], .z = s.y[4 * k + 3] };
-                    const yg = quat.Quat.readoutGateFwd(zq, yq);
-                    s.y[4 * k] = yg.r;
-                    s.y[4 * k + 1] = yg.x;
-                    s.y[4 * k + 2] = yg.y;
-                    s.y[4 * k + 3] = yg.z;
-                }
+                for (0..qd) |k| stQ(s.y, 4 * k, quat.Quat.readoutGateFwd(ldQ(s.ug, D + 4 * k), ldQ(s.y, 4 * k)));
             }
             for (0..D) |r| s.x[r] += quat.dotSimd(W_out[r * D ..][0..D], s.y);
 
@@ -209,15 +211,7 @@ pub const CpuModel = struct {
             const W_gu = self.W[self.lay.offWGu(l) .. self.lay.offWGu(l) + 2 * D * D];
             const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
             for (0..2 * D) |r| s.ug[r] = quat.dotSimd(W_gu[r * D ..][0..D], s.x_n);
-            for (0..qd) |k| {
-                const zq = quat.Quat{ .r = s.ug[4 * k], .x = s.ug[4 * k + 1], .y = s.ug[4 * k + 2], .z = s.ug[4 * k + 3] };
-                const uq = quat.Quat{ .r = s.ug[D + 4 * k], .x = s.ug[D + 4 * k + 1], .y = s.ug[D + 4 * k + 2], .z = s.ug[D + 4 * k + 3] };
-                const hq = quat.Quat.qgluFwd(zq, uq);
-                s.y[4 * k] = hq.r;
-                s.y[4 * k + 1] = hq.x;
-                s.y[4 * k + 2] = hq.y;
-                s.y[4 * k + 3] = hq.z;
-            }
+            for (0..qd) |k| stQ(s.y, 4 * k, quat.Quat.qgluFwd(ldQ(s.ug, 4 * k), ldQ(s.ug, D + 4 * k)));
             for (0..D) |r| s.x[r] += quat.dotSimd(W_down[r * D ..][0..D], s.y);
         }
         _ = quat.rmsNorm(s.x, s.x_n);
@@ -312,7 +306,7 @@ pub const CpuModel = struct {
         C: usize,
         loss_nats_out: []f32,
         grad_accum: []f32,
-    ) !void {
+    ) !f64 {
         const D = self.lay.D;
         const L = self.lay.L;
         const H = self.lay.nHeads();
@@ -366,8 +360,9 @@ pub const CpuModel = struct {
         defer gpa.free(H2d_prev);
         const H2d_post = try gpa.alloc(f32, C * n2d * st2d);
         defer gpa.free(H2d_post);
-        const d_logits = try gpa.alloc(f32, C * 256);
+        const d_logits = try gpa.alloc(f32, C * 4 * 256);
         defer gpa.free(d_logits);
+        var total_loss: f64 = 0.0;
 
         const dh_1d = try gpa.alloc(f32, n1d * D);
         defer gpa.free(dh_1d);
@@ -432,19 +427,9 @@ pub const CpuModel = struct {
                                 ug[D + 2 * qd + k] + bg[2 * qd + k],
                                 ug[D + 3 * qd + k] + bg[3 * qd + k],
                             );
-                            const hn = quat.step1d(
-                                .{ .r = h_l[4 * k], .x = h_l[4 * k + 1], .y = h_l[4 * k + 2], .z = h_l[4 * k + 3] },
-                                .{ .r = ug[4 * k], .x = ug[4 * k + 1], .y = ug[4 * k + 2], .z = ug[4 * k + 3] },
-                                gate,
-                            );
-                            h_l[4 * k] = hn.r;
-                            h_l[4 * k + 1] = hn.x;
-                            h_l[4 * k + 2] = hn.y;
-                            h_l[4 * k + 3] = hn.z;
-                            y[4 * k] = hn.r;
-                            y[4 * k + 1] = hn.x;
-                            y[4 * k + 2] = hn.y;
-                            y[4 * k + 3] = hn.z;
+                            const hn = quat.step1d(ldQ(h_l, 4 * k), ldQ(ug, 4 * k), gate);
+                            stQ(h_l, 4 * k, hn);
+                            stQ(y, 4 * k, hn);
                         }
                     } else {
                         const idx2 = self.lay.idx2d(l);
@@ -468,15 +453,7 @@ pub const CpuModel = struct {
                         }
                     }
                     const z_off: usize = if (self.lay.is1d(l)) 2 * D else D;
-                    for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = ug[z_off + 4 * k], .x = ug[z_off + 4 * k + 1], .y = ug[z_off + 4 * k + 2], .z = ug[z_off + 4 * k + 3] };
-                        const yq = quat.Quat{ .r = y[4 * k], .x = y[4 * k + 1], .y = y[4 * k + 2], .z = y[4 * k + 3] };
-                        const yg = quat.Quat.readoutGateFwd(zq, yq);
-                        y_g[4 * k] = yg.r;
-                        y_g[4 * k + 1] = yg.x;
-                        y_g[4 * k + 2] = yg.y;
-                        y_g[4 * k + 3] = yg.z;
-                    }
+                    for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.readoutGateFwd(ldQ(ug, z_off + 4 * k), ldQ(y, 4 * k)));
                     const x_mid = xs_mid[(t * L + l) * D ..][0..D];
                     const xn_mid = xns_mid[(t * L + l) * D ..][0..D];
                     for (0..D) |r| x_mid[r] = x_in[r] + quat.dotSimd(W_out[r * D ..][0..D], y_g);
@@ -486,15 +463,7 @@ pub const CpuModel = struct {
                     const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gu = ff_gu[(t * L + l) * 2 * D ..][0 .. 2 * D];
                     for (0..2 * D) |r| gu[r] = quat.dotSimd(W_gu[r * D ..][0..D], xn_mid);
-                    for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = gu[4 * k], .x = gu[4 * k + 1], .y = gu[4 * k + 2], .z = gu[4 * k + 3] };
-                        const uq = quat.Quat{ .r = gu[D + 4 * k], .x = gu[D + 4 * k + 1], .y = gu[D + 4 * k + 2], .z = gu[D + 4 * k + 3] };
-                        const hq = quat.Quat.qgluFwd(zq, uq);
-                        y_g[4 * k] = hq.r;
-                        y_g[4 * k + 1] = hq.x;
-                        y_g[4 * k + 2] = hq.y;
-                        y_g[4 * k + 3] = hq.z;
-                    }
+                    for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.qgluFwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k)));
                     const x_next = xs[(t * (L + 1) + l + 1) * D ..][0..D];
                     for (0..D) |r| x_next[r] = x_mid[r] + quat.dotSimd(W_down[r * D ..][0..D], y_g);
                 }
@@ -503,11 +472,23 @@ pub const CpuModel = struct {
                 const xnL = xns[(t * (L + 1) + L) * D ..][0..D];
                 rstds[t * (L + 1) + L] = quat.rmsNorm(xL, xnL);
 
-                const tgt_tok = tgt[bt];
-                if (tgt_tok >= 0 and tgt_tok < 256) {
-                    const y_idx: usize = @intCast(tgt_tok);
+                loss_nats_out[bt] = 0.0;
+                for (0..4) |mh| {
+                    const w_h = quat.MTP_WEIGHTS[mh];
+                    if (w_h == 0.0 or t + mh >= C) continue;
+                    var ok_span = true;
+                    for (0..mh + 1) |si| {
+                        const tv = tgt[bt + si];
+                        if (tv < 0 or tv >= 256) {
+                            ok_span = false;
+                            break;
+                        }
+                    }
+                    if (!ok_span) continue;
+                    const y_idx: usize = @intCast(tgt[bt + mh]);
+                    quat.hamiltonUnitMul(mh, xnL, y_g);
                     var logits: [256]f32 = undefined;
-                    for (0..256) |v| logits[v] = quat.dotSimd(self.W[v * D ..][0..D], xnL);
+                    for (0..256) |v| logits[v] = quat.dotSimd(self.W[v * D ..][0..D], y_g);
                     var max_l = logits[0];
                     for (logits[1..]) |v| if (v > max_l) {
                         max_l = v;
@@ -519,14 +500,14 @@ pub const CpuModel = struct {
                         sum_e += probs[v];
                     }
                     const inv_s = 1.0 / sum_e;
-                    loss_nats_out[bt] = (max_l - logits[y_idx]) + @log(sum_e);
-                    const dl = d_logits[t * 256 ..][0..256];
+                    const ce = (max_l - logits[y_idx]) + @log(sum_e);
+                    if (mh == 0) loss_nats_out[bt] = ce;
+                    total_loss += @as(f64, w_h) * @as(f64, ce);
+                    const dl = d_logits[(t * 4 + mh) * 256 ..][0..256];
                     for (0..256) |v| {
                         const ind: f32 = if (v == y_idx) 1.0 else 0.0;
-                        dl[v] = probs[v] * inv_s - ind;
+                        dl[v] = w_h * (probs[v] * inv_s - ind);
                     }
-                } else {
-                    loss_nats_out[bt] = 0.0;
                 }
             }
 
@@ -540,16 +521,11 @@ pub const CpuModel = struct {
 
                 @memset(d_xn, 0.0);
                 const xnL = xns[(t * (L + 1) + L) * D ..][0..D];
-                const dl = d_logits[t * 256 ..][0..256];
-                for (0..256) |v| {
-                    const g = dl[v];
-                    if (g == 0.0) continue;
-                    const e_row = self.W[v * D ..][0..D];
-                    const ge_row = grad_accum[v * D ..][0..D];
-                    for (0..D) |j| {
-                        ge_row[j] = @mulAdd(f32, g, xnL[j], ge_row[j]);
-                        d_xn[j] = @mulAdd(f32, g, e_row[j], d_xn[j]);
-                    }
+                for (0..4) |mh| {
+                    const dl = d_logits[(t * 4 + mh) * 256 ..][0..256];
+                    quat.hamiltonUnitMul(mh, xnL, y_g);
+                    linearBwd(self.W, grad_accum, dl, y_g, d_y, 256, D);
+                    quat.hamiltonUnitConjAdd(mh, d_y, d_xn);
                 }
                 @memset(d_x, 0.0);
                 quat.rmsNormBwdAdd(xs[(t * (L + 1) + L) * D ..][0..D], rstds[t * (L + 1) + L], d_xn, d_x);
@@ -576,86 +552,25 @@ pub const CpuModel = struct {
                     const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gW_down = grad_accum[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gu = ff_gu[(t * L + l) * 2 * D ..][0 .. 2 * D];
+                    for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.qgluFwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k)));
+                    linearBwd(W_down, gW_down, d_x, y_g, d_y, D, D);
                     for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = gu[4 * k], .x = gu[4 * k + 1], .y = gu[4 * k + 2], .z = gu[4 * k + 3] };
-                        const uq = quat.Quat{ .r = gu[D + 4 * k], .x = gu[D + 4 * k + 1], .y = gu[D + 4 * k + 2], .z = gu[D + 4 * k + 3] };
-                        const hq = quat.Quat.qgluFwd(zq, uq);
-                        y_g[4 * k] = hq.r;
-                        y_g[4 * k + 1] = hq.x;
-                        y_g[4 * k + 2] = hq.y;
-                        y_g[4 * k + 3] = hq.z;
+                        const bw = quat.Quat.qgluBwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k), ldQ(d_y, 4 * k));
+                        stQ(d_ug, 4 * k, bw.dz);
+                        stQ(d_ug, D + 4 * k, bw.du);
                     }
-                    @memset(d_y, 0.0);
-                    for (0..D) |r| {
-                        const dxr = d_x[r];
-                        const wrow = W_down[r * D ..][0..D];
-                        const grow = gW_down[r * D ..][0..D];
-                        for (0..D) |c| {
-                            grow[c] = @mulAdd(f32, dxr, y_g[c], grow[c]);
-                            d_y[c] = @mulAdd(f32, dxr, wrow[c], d_y[c]);
-                        }
-                    }
-                    for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = gu[4 * k], .x = gu[4 * k + 1], .y = gu[4 * k + 2], .z = gu[4 * k + 3] };
-                        const uq = quat.Quat{ .r = gu[D + 4 * k], .x = gu[D + 4 * k + 1], .y = gu[D + 4 * k + 2], .z = gu[D + 4 * k + 3] };
-                        const dhq = quat.Quat{ .r = d_y[4 * k], .x = d_y[4 * k + 1], .y = d_y[4 * k + 2], .z = d_y[4 * k + 3] };
-                        const bw = quat.Quat.qgluBwd(zq, uq, dhq);
-                        d_ug[4 * k] = bw.dz.r;
-                        d_ug[4 * k + 1] = bw.dz.x;
-                        d_ug[4 * k + 2] = bw.dz.y;
-                        d_ug[4 * k + 3] = bw.dz.z;
-                        d_ug[D + 4 * k] = bw.du.r;
-                        d_ug[D + 4 * k + 1] = bw.du.x;
-                        d_ug[D + 4 * k + 2] = bw.du.y;
-                        d_ug[D + 4 * k + 3] = bw.du.z;
-                    }
-                    @memset(d_xn, 0.0);
-                    for (0..2 * D) |r| {
-                        const gr = d_ug[r];
-                        const wrow = W_gu[r * D ..][0..D];
-                        const grow = gW_gu[r * D ..][0..D];
-                        for (0..D) |c| {
-                            grow[c] = @mulAdd(f32, gr, xn_mid[c], grow[c]);
-                            d_xn[c] = @mulAdd(f32, gr, wrow[c], d_xn[c]);
-                        }
-                    }
+                    linearBwd(W_gu, gW_gu, d_ug, xn_mid, d_xn, 2 * D, D);
                     quat.rmsNormBwdAdd(x_mid, rstds_mid[t * L + l], d_xn, d_x);
 
                     const z_off: usize = if (self.lay.is1d(l)) 2 * D else D;
-                    for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = ug[z_off + 4 * k], .x = ug[z_off + 4 * k + 1], .y = ug[z_off + 4 * k + 2], .z = ug[z_off + 4 * k + 3] };
-                        const yq = quat.Quat{ .r = y[4 * k], .x = y[4 * k + 1], .y = y[4 * k + 2], .z = y[4 * k + 3] };
-                        const yg = quat.Quat.readoutGateFwd(zq, yq);
-                        y_g[4 * k] = yg.r;
-                        y_g[4 * k + 1] = yg.x;
-                        y_g[4 * k + 2] = yg.y;
-                        y_g[4 * k + 3] = yg.z;
-                    }
-                    @memset(d_y, 0.0);
-                    for (0..D) |r| {
-                        const dxr = d_x[r];
-                        const wrow = W_out[r * D ..][0..D];
-                        const grow = gW_out[r * D ..][0..D];
-                        for (0..D) |c| {
-                            grow[c] = @mulAdd(f32, dxr, y_g[c], grow[c]);
-                            d_y[c] = @mulAdd(f32, dxr, wrow[c], d_y[c]);
-                        }
-                    }
+                    for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.readoutGateFwd(ldQ(ug, z_off + 4 * k), ldQ(y, 4 * k)));
+                    linearBwd(W_out, gW_out, d_x, y_g, d_y, D, D);
                     const rows_act_l = self.lay.activeWInRows(l);
                     @memset(d_ug[0..rows_act_l], 0.0);
                     for (0..qd) |k| {
-                        const zq = quat.Quat{ .r = ug[z_off + 4 * k], .x = ug[z_off + 4 * k + 1], .y = ug[z_off + 4 * k + 2], .z = ug[z_off + 4 * k + 3] };
-                        const yq = quat.Quat{ .r = y[4 * k], .x = y[4 * k + 1], .y = y[4 * k + 2], .z = y[4 * k + 3] };
-                        const dyg = quat.Quat{ .r = d_y[4 * k], .x = d_y[4 * k + 1], .y = d_y[4 * k + 2], .z = d_y[4 * k + 3] };
-                        const bw = quat.Quat.readoutGateBwd(zq, yq, dyg);
-                        d_ug[z_off + 4 * k] = bw.dz.r;
-                        d_ug[z_off + 4 * k + 1] = bw.dz.x;
-                        d_ug[z_off + 4 * k + 2] = bw.dz.y;
-                        d_ug[z_off + 4 * k + 3] = bw.dz.z;
-                        d_y[4 * k] = bw.dy.r;
-                        d_y[4 * k + 1] = bw.dy.x;
-                        d_y[4 * k + 2] = bw.dy.y;
-                        d_y[4 * k + 3] = bw.dy.z;
+                        const bw = quat.Quat.readoutGateBwd(ldQ(ug, z_off + 4 * k), ldQ(y, 4 * k), ldQ(d_y, 4 * k));
+                        stQ(d_ug, z_off + 4 * k, bw.dz);
+                        stQ(d_y, 4 * k, bw.dy);
                     }
 
                     if (self.lay.is1d(l)) {
@@ -673,18 +588,10 @@ pub const CpuModel = struct {
                             const gate = quat.cayley(g, wx, wy, wz);
 
                             const d_tot = quat.Quat{ .r = d_y[4 * k] + dh[4 * k], .x = d_y[4 * k + 1] + dh[4 * k + 1], .y = d_y[4 * k + 2] + dh[4 * k + 2], .z = d_y[4 * k + 3] + dh[4 * k + 3] };
-                            const hp_q = quat.Quat{ .r = hp[4 * k], .x = hp[4 * k + 1], .y = hp[4 * k + 2], .z = hp[4 * k + 3] };
-                            const u_q = quat.Quat{ .r = ug[4 * k], .x = ug[4 * k + 1], .y = ug[4 * k + 2], .z = ug[4 * k + 3] };
-                            const bm = quat.Quat.mulBwd(gate.mu, hp_q, d_tot);
-                            const bgm = quat.Quat.mulBwd(gate.gamma, u_q, d_tot);
-                            dh[4 * k] = bm.db.r;
-                            dh[4 * k + 1] = bm.db.x;
-                            dh[4 * k + 2] = bm.db.y;
-                            dh[4 * k + 3] = bm.db.z;
-                            d_ug[4 * k] = bgm.db.r;
-                            d_ug[4 * k + 1] = bgm.db.x;
-                            d_ug[4 * k + 2] = bgm.db.y;
-                            d_ug[4 * k + 3] = bgm.db.z;
+                            const bm = quat.Quat.mulBwd(gate.mu, ldQ(hp, 4 * k), d_tot);
+                            const bgm = quat.Quat.mulBwd(gate.gamma, ldQ(ug, 4 * k), d_tot);
+                            stQ(dh, 4 * k, bm.db);
+                            stQ(d_ug, 4 * k, bgm.db);
 
                             const dmu = quat.Quat{ .r = bm.da.r + r_v * bgm.da.r, .x = bm.da.x + r_v * bgm.da.x, .y = bm.da.y + r_v * bgm.da.y, .z = bm.da.z + r_v * bgm.da.z };
                             const dp_ex = bgm.da.r * (2.0 * p_v * inv) + bgm.da.x * gate.mu.x + bgm.da.y * gate.mu.y + bgm.da.z * gate.mu.z;
@@ -704,16 +611,7 @@ pub const CpuModel = struct {
                             gbg[2 * qd + k] += dwy;
                             gbg[3 * qd + k] += dwz;
                         }
-                        @memset(d_xn, 0.0);
-                        for (0..3 * D) |r| {
-                            const gr = d_ug[r];
-                            const wrow = W_in[r * D ..][0..D];
-                            const grow = gW_in[r * D ..][0..D];
-                            for (0..D) |c| {
-                                grow[c] = @mulAdd(f32, gr, xn[c], grow[c]);
-                                d_xn[c] = @mulAdd(f32, gr, wrow[c], d_xn[c]);
-                            }
-                        }
+                        linearBwd(W_in, gW_in, d_ug, xn, d_xn, 3 * D, D);
                     } else {
                         const rows_act = self.lay.activeWInRows(l);
                         const idx2 = self.lay.idx2d(l);
@@ -810,16 +708,7 @@ pub const CpuModel = struct {
                             }
                         }
 
-                        @memset(d_xn, 0.0);
-                        for (0..rows_act) |r| {
-                            const gr = d_ug[r];
-                            const wrow = W_in[r * D ..][0..D];
-                            const grow = gW_in[r * D ..][0..D];
-                            for (0..D) |c| {
-                                grow[c] = @mulAdd(f32, gr, xn[c], grow[c]);
-                                d_xn[c] = @mulAdd(f32, gr, wrow[c], d_xn[c]);
-                            }
-                        }
+                        linearBwd(W_in, gW_in, d_ug, xn, d_xn, rows_act, D);
                     }
 
                     quat.rmsNormBwdAdd(xs[(t * (L + 1) + l) * D ..][0..D], rstds[t * (L + 1) + l], d_xn, d_x);
@@ -832,5 +721,6 @@ pub const CpuModel = struct {
                 }
             }
         }
+        return total_loss;
     }
 };

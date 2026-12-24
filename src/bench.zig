@@ -316,7 +316,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         defer gpa.free(lg);
         @memset(st_c, 0.0);
         @memset(g_c, 0.0);
-        try host_m.backwardBatch(gpa, seq, tgt, st_c, B, C, lc, g_c);
+        _ = try host_m.backwardBatch(gpa, seq, tgt, st_c, B, C, lc, g_c);
         mod.forwardBackwardBatch(&eng, seq, tgt, d_st, B, C, true, lg);
         mod.downloadGrad(&eng, g_g);
         const gcos = cosineSim(g_c, g_g);

@@ -7,6 +7,7 @@ const std = @import("std");
 pub const cu = @import("cuda.zig");
 const ckpt = @import("ckpt.zig");
 const cpu = @import("cpu.zig");
+const quat = @import("quat.zig");
 
 pub const C_CHUNK: u32 = 32;
 pub const qhn_cubin = @embedFile("qhn_cubin");
@@ -19,6 +20,8 @@ pub const KernelSuite = struct {
     rms_norm_bwd_add_f32: cu.CUfunction = null,
     reduce_rows_add_f32: cu.CUfunction = null,
     softmax_ce_fwd_bwd: cu.CUfunction = null,
+    hamilton_e_expand_bf16: cu.CUfunction = null,
+    hamilton_de_fold_f32: cu.CUfunction = null,
     qglu_fwd_bf16: cu.CUfunction = null,
     qglu_bwd_bf16: cu.CUfunction = null,
     quat_readout_fwd: cu.CUfunction = null,
@@ -99,16 +102,20 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     bytes += n2d * (6 * td_f32 + 6 * th_u * mh_u * @sizeOf(f32) + 4 * th_u * @sizeOf(f32) + nch_u * mh_u * @sizeOf(f32));
     bytes += n2d * (3 * nch_u * 1024 * @sizeOf(f32) + nch_u * mh_u * dh_u * @sizeOf(f32));
     bytes += (bh_u + (if (n_ch > 1) nch_u else 0)) * mh_u * dh_u * @sizeOf(f32) + 2 * nch_u * 1024 * @sizeOf(f32) + t_u * (h_u + h_u * mh_u) * @sizeOf(f32) + th_u * mh_u * @sizeOf(f32);
-    bytes += t_u * lay.P * @sizeOf(f32) + t_u * 256 * @sizeOf(f32);
+    bytes += t_u * lay.P * @sizeOf(f32);
     if (for_training) {
+        const mtp_bytes = t_u * 1024 * (@sizeOf(f32) + @sizeOf(u16)) + 1024 * lay.D * (@sizeOf(u16) + @sizeOf(f32));
         const n_ech: usize = (t_u + 127) / 128;
         const rtrl_tmp1_u16 = @max(t_u * lay.D, @max(bh_u * 32 * lay.D, b_u * mh_u * lay.D));
         const rtrl_work = (n1d + 1) * b_u * lay.D * @sizeOf(f32) + (rtrl_tmp1_u16 + th_u * mh_u) * @sizeOf(u16) + 256;
-        bytes += n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 3 * lay.D) * @sizeOf(u16) + 8 * td_f32 + 3 * th_u * mh_u * @sizeOf(f32) + rtrl_work;
+        const bwd_bytes = n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 3 * lay.D) * @sizeOf(u16) + 8 * td_f32 + 3 * th_u * mh_u * @sizeOf(f32) + rtrl_work;
+        bytes += @max(mtp_bytes, bwd_bytes);
         const max_chunk: usize = if (lay.D >= 2048) 16 else 64;
         const max_mat: usize = @max(lay.D * lay.D, (lay.P - 2 * lay.D) * lay.D);
         const muon_work = max_chunk * max_mat * 8 + max_chunk * 64 + 1024;
         bytes = @max(bytes, muon_work);
+    } else {
+        bytes += t_u * 256 * @sizeOf(f32);
     }
     return bytes + 48 * 1024 * 1024;
 }
@@ -447,7 +454,7 @@ pub const GpuModel = struct {
         const d_P_tmp = eng.work_arena.alloc(t_u * p_u * @sizeOf(f32));
         const d_Y_bf16 = eng.work_arena.alloc(l_u * td_bf16);
         const d_proj = eng.work_arena.alloc(td_f32);
-        const d_scores = eng.work_arena.alloc(t_u * 256 * @sizeOf(f32));
+        const n_mtp: u32 = if (do_backward) 4 else 1;
 
         // 1D Cayley buffers
         const d_UG_1d = eng.work_arena.alloc(n1d * t_u * 3 * d_u * @sizeOf(f32));
@@ -580,17 +587,30 @@ pub const GpuModel = struct {
             cu.launch(eng.k.residual_add_rms_norm_fwd_bf16, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X_m, d_proj, d_X_next, d_Xn_next, d_rstd_next, T, D }, "res_rms");
         }
 
-        // 3. Logits + Softmax CE
+        // 3. Logits + Softmax CE (Hamilton-4 Native MTP when training: 0 extra params, 0 extra peak VRAM)
         const d_X_L = d_X + l_u * td_f32;
         const d_Xn_L = d_Xn + l_u * td_bf16;
         const d_rstd_L = d_rstd + l_u * t_f32;
-        const d_dScores = if (do_backward) eng.work_arena.alloc(t_u * 256 * @sizeOf(u16)) else 0;
-        cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 256, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offE()), cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
-        if (self.out_scores_capture != 0) {
-            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(self.out_scores_capture, d_scores, t_u * 256 * @sizeOf(f32), eng.stream), "cap scores");
+        const mtp_mark = eng.work_arena.mark();
+        const d_scores = eng.work_arena.alloc(t_u * @as(usize, n_mtp) * 256 * @sizeOf(f32));
+        const d_dScores = if (do_backward) eng.work_arena.alloc(t_u * 1024 * @sizeOf(u16)) else 0;
+        const d_E4 = if (do_backward) eng.work_arena.alloc(1024 * d_u * @sizeOf(u16)) else 0;
+        const d_dE4 = if (do_backward) eng.work_arena.alloc(1024 * d_u * @sizeOf(f32)) else 0;
+        if (do_backward) {
+            cu.launch(eng.k.hamilton_e_expand_bf16, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.ptrWBf16(self.lay.offE()), d_E4, D }, "ham_e_exp");
+            cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 1024, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, d_E4, cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
+        } else {
+            cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 256, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offE()), cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
+            if (self.out_scores_capture != 0) {
+                cu.checkCu(cu.cuMemcpyDtoDAsync_v2(self.out_scores_capture, d_scores, t_u * 256 * @sizeOf(f32), eng.stream), "cap scores");
+            }
         }
-        cu.launch(eng.k.softmax_ce_fwd_bwd, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, d_tgt, d_loss_out, d_dScores, T, @as(u32, if (do_backward) 1 else 0) }, "softmax_ce");
+        cu.launch(eng.k.softmax_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, d_tgt, d_loss_out, d_dScores, T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "softmax_ce");
         if (!do_backward) return;
+        cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 1024, D, T, 1.0, d_dScores, cu.CUDA_R_16BF, d_Xn_L, cu.CUDA_R_16BF, 0.0, d_dE4, cu.CUDA_R_32F);
+        cu.launch(eng.k.hamilton_de_fold_f32, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dE4, self.ptrGradF32(self.lay.offE()), D }, "ham_de_fold");
+        cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 1024, 1.0, d_dScores, cu.CUDA_R_16BF, d_E4, cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
+        eng.work_arena.resetTo(mtp_mark);
 
         // 4. Backward Pass
         const d_dX = eng.work_arena.alloc(td_f32);
@@ -622,9 +642,7 @@ pub const GpuModel = struct {
         const d_rtrl_ai_bf16 = if (do_rtrl) eng.work_arena.alloc(th_u * mh_u * @sizeOf(u16)) else 0;
         var has_2d_rtrl = false;
 
-        cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 256, D, T, 1.0, d_dScores, cu.CUDA_R_16BF, d_Xn_L, cu.CUDA_R_16BF, 1.0, self.ptrGradF32(self.lay.offE()), cu.CUDA_R_32F);
-        cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 256, 1.0, d_dScores, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offE()), cu.CUDA_R_16BF, 0.0, d_dXn, cu.CUDA_R_32F);
-        cu.launch(eng.k.rms_norm_bwd_add_f32, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dXn, d_X_L, d_rstd_L, d_dX, d_dX_bf16, T, D, @as(u32, 0), @as(u32, 1) }, "rms_bwd_top");
+        cu.launch(eng.k.rms_norm_bwd_add_f32, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_proj, d_X_L, d_rstd_L, d_dX, d_dX_bf16, T, D, @as(u32, 0), @as(u32, 1) }, "rms_bwd_top");
 
         var l_rev: usize = l_u;
         while (l_rev > 0) {

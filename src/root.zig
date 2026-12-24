@@ -310,7 +310,7 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
 
     @memset(st, 0.0);
     @memset(grad, 0.0);
-    try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
+    _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
 
     const H3 = model.lay.nHeads();
     const hm3 = H3 * model.lay.mHead();
@@ -362,16 +362,12 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.W[idx] = wp;
         @memset(st, 0.0);
         @memset(dummy_grad, 0.0);
-        try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
-        var lp: f64 = 0.0;
-        for (losses) |lv| lp += lv;
+        const lp = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
 
         model.W[idx] = wm;
         @memset(st, 0.0);
         @memset(dummy_grad, 0.0);
-        try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
-        var lm: f64 = 0.0;
-        for (losses) |lv| lm += lv;
+        const lm = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
         model.W[idx] = orig;
 
         const num: f64 = (lp - lm) / two_eps;
@@ -458,7 +454,7 @@ fn checkGpuVsCpuParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: 
             seq[i] = @intCast((i * 19 + step * 37 + 33) % 95 + 32);
             tgt[i] = @intCast(((i + 1) * 19 + step * 37 + 33) % 95 + 32);
         }
-        try host_m.backwardBatch(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu);
+        _ = try host_m.backwardBatch(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu);
         gmod.forwardBackwardBatch(&eng, seq, tgt, d_state, B, C, true, loss_gpu);
         for (loss_cpu, loss_gpu) |lc, lg| {
             const d = @abs(@as(f64, lc) - @as(f64, lg));

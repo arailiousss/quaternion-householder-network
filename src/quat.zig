@@ -218,3 +218,42 @@ pub inline fn l2Normalize(src: []const f32, dst: []f32) f32 {
     for (src, dst) |v, *o| o.* = v * rstd;
     return rstd;
 }
+
+/// Hamilton-4 Native MTP horizon weights `phi^(-3h)` for orthonormal basis `{1, i, j, k}` (0 extra params).
+pub const MTP_WEIGHTS: [4]f32 = .{ 1.0, 0.23606798, 0.05572809, 0.01315562 };
+
+/// Left-multiplies quaternion vector `src` (`[D]`) by Hamilton unit `e_h` (`0=1, 1=i, 2=j, 3=k`) into `dst`.
+pub inline fn hamiltonUnitMul(h: usize, src: []const f32, dst: []f32) void {
+    const qd = src.len >> 2;
+    for (0..qd) |k| {
+        const a = src[4 * k];
+        const b = src[4 * k + 1];
+        const c = src[4 * k + 2];
+        const d = src[4 * k + 3];
+        const out: [4]f32 = switch (h) {
+            0 => .{ a, b, c, d },
+            1 => .{ -b, a, -d, c },
+            2 => .{ -c, d, a, -b },
+            else => .{ -d, -c, b, a },
+        };
+        dst[4 * k ..][0..4].* = out;
+    }
+}
+
+/// Exact transpose of `hamiltonUnitMul`: accumulates `e_h^* * src` into `dst`.
+pub inline fn hamiltonUnitConjAdd(h: usize, src: []const f32, dst: []f32) void {
+    const qd = src.len >> 2;
+    for (0..qd) |k| {
+        const a = src[4 * k];
+        const b = src[4 * k + 1];
+        const c = src[4 * k + 2];
+        const d = src[4 * k + 3];
+        const out: [4]f32 = switch (h) {
+            0 => .{ a, b, c, d },
+            1 => .{ b, -a, d, -c },
+            2 => .{ c, -d, -a, b },
+            else => .{ d, c, -b, -a },
+        };
+        for (0..4) |j| dst[4 * k + j] += out[j];
+    }
+}
