@@ -1577,6 +1577,9 @@ inline fn unpackBf16x2(v: u32) [2]f32 {
 inline fn cpAsync16(smem_addr: u32, gmem_addr: u64, src_bytes: u32) void {
     asm volatile ("cp.async.cg.shared.global [%[dst]], [%[src]], 16, %[sz];" :: [dst] "r" (smem_addr), [src] "l" (gmem_addr), [sz] "r" (src_bytes));
 }
+inline fn cpAsync16Full(smem_addr: u32, gmem_addr: u64) void {
+    asm volatile ("cp.async.cg.shared.global [%[dst]], [%[src]], 16;" :: [dst] "r" (smem_addr), [src] "l" (gmem_addr));
+}
 inline fn cpAsyncCommit() void {
     asm volatile ("cp.async.commit_group;");
 }
@@ -1652,7 +1655,7 @@ var sm_radam_cols: [8 * 32]f32 align(16) addrspace(.shared) = undefined;
 var sm_muon_sq: [8]f32 align(16) addrspace(.shared) = undefined;
 var sm_rtrl1d_buf: [8192]u16 align(128) addrspace(.shared) = undefined;
 var sm_rtrl2d_buf: [5120]u16 align(128) addrspace(.shared) = undefined;
-var sm_tc_buf: [16384]u16 align(128) addrspace(.shared) = undefined;
+var sm_tc_buf: [24576]u16 align(128) addrspace(.shared) = undefined;
 
 inline fn smZAddrU32(sm_z: u32, r_loc: u32, c_u32: u32) u32 {
     return sm_z + r_loc * 128 + ((c_u32 >> 2) ^ (r_loc & 7)) * 16 + (c_u32 & 3) * 4;
@@ -2332,7 +2335,7 @@ export fn muon_norm_to_f16(
     }
 }
 
-inline fn syrkLoadTile(sm_base: u32, U_base: u64, row_blk: u32, k_blk: u32, R: u32, K: u32, tid: u32) void {
+inline fn syrkLoadTile(sm_base: u32, U_base: u64, row_blk: u32, k_blk: u32, R: u32, K: u32, tid: u32, aligned: bool) void {
     const k_u: u64 = K;
     inline for (0..2) |it| {
         const idx: u32 = tid + @as(u32, @intCast(it)) * 256;
@@ -2340,12 +2343,23 @@ inline fn syrkLoadTile(sm_base: u32, U_base: u64, row_blk: u32, k_blk: u32, R: u
         const c: u32 = idx & 3;
         const gr: u32 = row_blk + r;
         const gk: u32 = k_blk + c * 8;
-        const valid = (gr < R) and (gk < K);
-        cpAsync16(sm_base + r * 64 + (c ^ ((r >> 1) & 3)) * 16, U_base + (@as(u64, if (valid) gr else 0) * k_u + @as(u64, if (valid) gk else 0)) * 2, if (valid) 16 else 0);
+        const sm_a = sm_base + r * 64 + (c ^ ((r >> 1) & 3)) * 16;
+        if (aligned) {
+            cpAsync16Full(sm_a, U_base + (@as(u64, gr) * k_u + @as(u64, gk)) * 2);
+        } else {
+            const valid = (gr < R) and (gk < K);
+            cpAsync16(sm_a, U_base + (@as(u64, if (valid) gr else 0) * k_u + @as(u64, if (valid) gk else 0)) * 2, if (valid) 16 else 0);
+        }
     }
 }
 
-/// Batched FP16-FP16 symmetric SYRK: `C[m] = alpha*(U[m]*U[m]^T) + beta*D_sym[m] + diag_add*I`.
+inline fn syrkLoadStage(sm_base: u32, U_base: u64, row_blk: u32, col_blk: u32, k_blk: u32, R: u32, K: u32, tid: u32, is_diag: bool, aligned: bool) void {
+    syrkLoadTile(sm_base, U_base, row_blk, k_blk, R, K, tid, aligned);
+    if (!is_diag) syrkLoadTile(sm_base + 8192, U_base, col_blk, k_blk, R, K, tid, aligned);
+    cpAsyncCommit();
+}
+
+/// Batched FP16-FP16 symmetric SYRK (3-stage cp.async, 1 barSync/tile): `C[m] = alpha*(U[m]*U[m]^T) + beta*D_sym[m] + diag_add*I`.
 export fn muon_syrk_f16(
     noalias U_f16: [*]addrspace(.global) const u16,
     noalias D_f16: ?[*]addrspace(.global) const u16,
@@ -2375,6 +2389,7 @@ export fn muon_syrk_f16(
     const row_blk: u32 = bi * 128;
     const col_blk: u32 = bj * 128;
     const is_diag: bool = (bi == bj);
+    const aligned: bool = ((R & 127) == 0) and ((K & 31) == 0);
     const wm: u32 = (warp >> 1) * 32;
     const wn: u32 = (warp & 1) * 64;
     var acc: [2][8][2]u32 = @splat(@splat(.{ 0, 0 }));
@@ -2382,45 +2397,53 @@ export fn muon_syrk_f16(
     const n_k_tiles: u32 = (K + 31) >> 5;
 
     if (n_k_tiles > 0) {
-        syrkLoadTile(sm_root, U_base, row_blk, 0, R, K, tid);
-        if (!is_diag) syrkLoadTile(sm_root + 8192, U_base, col_blk, 0, R, K, tid);
-        cpAsyncCommit();
+        syrkLoadStage(sm_root, U_base, row_blk, col_blk, 0, R, K, tid, is_diag, aligned);
+        if (n_k_tiles > 1) {
+            syrkLoadStage(sm_root + 16384, U_base, row_blk, col_blk, 32, R, K, tid, is_diag, aligned);
+            cpAsyncWait(1);
+        } else cpAsyncWait(0);
+        barSync();
     }
     const a_row_l: u32 = lane & 15;
     const a_c_l: u32 = lane >> 4;
     const b_row_l: u32 = ((lane >> 4) << 3) | (lane & 7);
     const b_c_l: u32 = (lane >> 3) & 1;
 
+    var stg_cur: u32 = 0;
+    var stg_ld: u32 = 2;
     var kt: u32 = 0;
     while (kt < n_k_tiles) : (kt += 1) {
-        const smA_cur: u32 = sm_root + (kt & 1) * 16384;
+        const smA_cur: u32 = sm_root + stg_cur * 16384;
         const smB_cur: u32 = if (is_diag) smA_cur else (smA_cur + 8192);
-        if (kt + 1 < n_k_tiles) {
-            const smA_nxt: u32 = sm_root + ((kt & 1) ^ 1) * 16384;
-            syrkLoadTile(smA_nxt, U_base, row_blk, (kt + 1) * 32, R, K, tid);
-            if (!is_diag) syrkLoadTile(smA_nxt + 8192, U_base, col_blk, (kt + 1) * 32, R, K, tid);
-            cpAsyncCommit();
-            cpAsyncWait(1);
-        } else cpAsyncWait(0);
-        barSync();
-        inline for (0..2) |ks| {
-            const cb: u32 = @as(u32, @intCast(ks)) * 2;
-            var af: [2][4]u32 = undefined;
-            inline for (0..2) |ms| {
-                const ar = wm + @as(u32, @intCast(ms)) * 16 + a_row_l;
-                af[ms] = ldMatrixX4(false, smA_cur + ar * 64 + ((cb + a_c_l) ^ ((ar >> 1) & 3)) * 16);
-            }
-            inline for (0..4) |np| {
-                const br = wn + @as(u32, @intCast(np)) * 16 + b_row_l;
-                const bf = ldMatrixX4(false, smB_cur + br * 64 + ((cb + b_c_l) ^ ((br >> 1) & 3)) * 16);
-                inline for (0..2) |ms| {
-                    mmaM16N8K16F16(&acc[ms][np * 2], af[ms], bf[0], bf[1]);
-                    mmaM16N8K16F16(&acc[ms][np * 2 + 1], af[ms], bf[2], bf[3]);
-                }
-            }
+        if (kt + 2 < n_k_tiles) syrkLoadStage(sm_root + stg_ld * 16384, U_base, row_blk, col_blk, (kt + 2) * 32, R, K, tid, is_diag, aligned);
+        var af: [2][2][4]u32 = undefined;
+        var bf: [4][4]u32 = undefined;
+        inline for (0..2) |ks| inline for (0..2) |ms| {
+            const ar = wm + @as(u32, @intCast(ms)) * 16 + a_row_l;
+            af[ks][ms] = ldMatrixX4(false, smA_cur + ar * 64 + ((@as(u32, @intCast(ks)) * 2 + a_c_l) ^ ((ar >> 1) & 3)) * 16);
+        };
+        inline for (0..4) |np| {
+            const br = wn + @as(u32, @intCast(np)) * 16 + b_row_l;
+            bf[np] = ldMatrixX4(false, smB_cur + br * 64 + (b_c_l ^ ((br >> 1) & 3)) * 16);
         }
-        barSync();
+        inline for (0..2) |ks| inline for (0..4) |np| {
+            inline for (0..2) |ms| {
+                mmaM16N8K16F16(&acc[ms][np * 2], af[ks][ms], bf[np][0], bf[np][1]);
+                mmaM16N8K16F16(&acc[ms][np * 2 + 1], af[ks][ms], bf[np][2], bf[np][3]);
+            }
+            if (ks == 0) {
+                const br = wn + @as(u32, @intCast(np)) * 16 + b_row_l;
+                bf[np] = ldMatrixX4(false, smB_cur + br * 64 + ((2 + b_c_l) ^ ((br >> 1) & 3)) * 16);
+            }
+        };
+        if (kt + 1 < n_k_tiles) {
+            if (kt + 2 < n_k_tiles) cpAsyncWait(1) else cpAsyncWait(0);
+            barSync();
+            stg_cur = if (stg_cur == 2) 0 else stg_cur + 1;
+            stg_ld = if (stg_ld == 2) 0 else stg_ld + 1;
+        }
     }
+    barSync();
 
     const grp: u32 = lane >> 2;
     const tid_g: u32 = lane & 3;
