@@ -1,4 +1,4 @@
-//! Resolvent Muon (`NS-5`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`).
+//! Resolvent Muon (`PE-3+1`: 3x Quintic + 1x Cubic, `15 D^3`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`).
 //! Zero warmup, zero gradient clipping, zero `b_g` clamps.
 
 const std = @import("std");
@@ -9,14 +9,13 @@ pub const PHI: f64 = 1.618033988749895;
 pub const PHI_INV: f64 = 0.6180339887498949;
 pub const CANONICAL_LR: f32 = 1.0e-3;
 pub const CANONICAL_WD: f32 = 0.05;
-pub const NS_STEPS: usize = 5;
-/// 5-step FP16/BF16-safe Polar Express Remez minimax quintic schedule (Amsel et al., 2025; `1.01` cushion + `1.02` Frobenius pre-scale).
+pub const NS_STEPS: usize = 4;
+/// 4-step (`3x` quintic + `1x` cubic, `15 D^3`) FP16-safe Polar Express Remez minimax schedule on `[4e-3, 1.0]` (`1.01` cushion + `1.02` Frobenius pre-scale).
 pub const POLAR_EXPRESS_COEFFS: [NS_STEPS][3]f32 = .{
-    .{ 8.156554524902461, -22.48329292557795, 15.878769915207462 },
-    .{ 4.042929935166739, -2.808917465908714, 0.5000178451051316 },
-    .{ 3.8916678022926607, -2.772484153217685, 0.5060648178503393 },
-    .{ 3.285753657755655, -2.3681294933425376, 0.46449024233003106 },
-    .{ 2.3465413258596377, -1.7097828382687081, 0.42323551169305323 },
+    .{ 8.258396701015815, -23.873962918995183, 17.338582871956940 },
+    .{ 3.941784536815167, -2.881393650085597, 0.537524707629641 },
+    .{ 3.309762516970297, -2.436136638006949, 0.488665759469510 },
+    .{ 1.813381407030408, -0.546935618299095, 0.000000000000000 },
 };
 
 pub const MuonConfig = struct {
@@ -334,8 +333,12 @@ const GpuMuonOptimizer = struct {
         var d_cur = d_X0_16;
         var d_nxt = d_X1_16;
         for (POLAR_EXPRESS_COEFFS) |pe| {
-            cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_A_16, R, C, @as(f32, 1.0), @as(f32, 0.0), @as(f32, 0.0) }, "muon_syrk_a");
-            cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_A_16, d_A_16, d_B_16, R, R, pe[2], pe[1], pe[0] }, "muon_syrk_b");
+            if (pe[2] == 0.0) {
+                cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_B_16, R, C, pe[1], @as(f32, 0.0), pe[0] }, "muon_syrk_c");
+            } else {
+                cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_A_16, R, C, @as(f32, 1.0), @as(f32, 0.0), @as(f32, 0.0) }, "muon_syrk_a");
+                cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_A_16, d_A_16, d_B_16, R, R, pe[2], pe[1], pe[0] }, "muon_syrk_b");
+            }
             cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, R, 1.0, d_B_16, st_a, d_cur, st_x, 0.0, d_nxt, st_x, n_mat);
             std.mem.swap(cu.CUdeviceptr, &d_cur, &d_nxt);
         }
@@ -361,7 +364,7 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
-        // 2. Element-budgeted NS-5 orthogonalization per independent geometric operator block
+        // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
         const target_elems: usize = @as(usize, if (D >= 2048) 16 else 64) * self.lay.D * self.lay.D;
