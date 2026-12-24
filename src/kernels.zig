@@ -14,6 +14,7 @@ const LOG2_E: f32 = 1.4426950408889634;
 const LN_2: f32 = 0.6931471805599453;
 const L2_EPS: f32 = 1.0e-6;
 const C1D_CH: u32 = 128;
+const C1D_BWD_CH: u32 = 32;
 
 // =============================================================================
 // 0. PTX Intrinsics & Exact Quaternion Math
@@ -861,9 +862,9 @@ export fn quat_1d_bwd_pass1(
     if (k >= qd) return;
     const b = ctaidY();
     const tc = ctaidZ();
-    const t_start = tc * C1D_CH;
+    const t_start = tc * C1D_BWD_CH;
     if (t_start >= C) return;
-    const t_end = @min(t_start + C1D_CH, C);
+    const t_end = @min(t_start + C1D_BWD_CH, C);
 
     const d_usz: usize = D;
     const t0_b: usize = @as(usize, b) * @as(usize, C);
@@ -932,9 +933,9 @@ export fn quat_1d_bwd_emit(
     if (k >= qd) return;
     const b = ctaidY();
     const tc = ctaidZ();
-    const t_start = tc * C1D_CH;
+    const t_start = tc * C1D_BWD_CH;
     if (t_start >= C) return;
-    const t_end = @min(t_start + C1D_CH, C);
+    const t_end = @min(t_start + C1D_BWD_CH, C);
 
     const d_usz: usize = D;
     const t0_b: usize = @as(usize, b) * @as(usize, C);
