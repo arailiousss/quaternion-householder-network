@@ -55,7 +55,7 @@ pub const KernelSuite = struct {
     muon_nesterov_sq: cu.CUfunction = null,
     muon_norm_to_f16: cu.CUfunction = null,
     muon_syrk_f16: cu.CUfunction = null,
-    muon_apply_update: cu.CUfunction = null,
+    muon_gemm_f16: cu.CUfunction = null,
     muon_radam_emb_bias: cu.CUfunction = null,
 
     pub fn load(cmod: cu.CUmodule) KernelSuite {

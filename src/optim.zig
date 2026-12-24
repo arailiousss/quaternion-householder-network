@@ -330,28 +330,31 @@ const GpuMuonOptimizer = struct {
             cu.launch(eng.k.muon_norm_to_f16, .{ sc, n_by, 1 }, 256, eng.stream, .{ d_scratch, d_psq, d_X0_16 + @as(u64, mi) * @as(u64, mat_elems) * @sizeOf(u16), mat_elems, n_by }, "muon_norm");
         }
 
-        const st_x: usize = @as(usize, R) * @as(usize, C);
         const st_a: usize = @as(usize, R) * @as(usize, R);
         const tot_a: usize = @as(usize, n_mat) * st_a;
         const d_A_16 = d_scratch;
         const d_B_16 = d_scratch + ((tot_a * @sizeOf(u16) + 255) & ~@as(usize, 255));
         const n_blk: u32 = (R + 127) >> 7;
         const n_tri: u32 = n_blk * (n_blk + 1) / 2;
+        const n_gblks: u32 = n_blk * ((C + 127) >> 7);
+        const lr_muon: f32 = cfg.lr * @sqrt(@as(f32, @floatFromInt(R)) / @as(f32, @floatFromInt(C))) / @sqrt(@as(f32, @floatFromInt(self.lay.L)));
+        const lr_wd: f32 = lr_muon * cfg.wd;
         var d_cur = d_X0_16;
         var d_nxt = d_X1_16;
-        for (POLAR_EXPRESS_COEFFS) |pe| {
+        for (POLAR_EXPRESS_COEFFS, 0..) |pe, si| {
             if (pe[2] == 0.0) {
                 cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_B_16, R, C, pe[1], @as(f32, 0.0), pe[0] }, "muon_syrk_c");
             } else {
                 cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_cur, @as(cu.CUdeviceptr, 0), d_A_16, R, C, @as(f32, 1.0), @as(f32, 0.0), @as(f32, 0.0) }, "muon_syrk_a");
                 cu.launch(eng.k.muon_syrk_f16, .{ n_tri, n_mat, 1 }, 256, eng.stream, .{ d_A_16, d_A_16, d_B_16, R, R, pe[2], pe[1], pe[0] }, "muon_syrk_b");
             }
-            cu.gemmStridedBatchedRowMajorFP16(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, R, C, R, 1.0, d_B_16, st_a, d_cur, st_x, 0.0, d_nxt, st_x, n_mat);
-            std.mem.swap(cu.CUdeviceptr, &d_cur, &d_nxt);
+            if (si + 1 == NS_STEPS) {
+                cu.launch(eng.k.muon_gemm_f16, .{ n_gblks, n_mat, 1 }, 256, eng.stream, .{ d_B_16, d_cur, @as(cu.CUdeviceptr, 0), model.d_W_f32, model.d_W_bf16, d_mat_offs, d_mat_mults, R, C, lr_muon, lr_wd }, "muon_gemm_apply");
+            } else {
+                cu.launch(eng.k.muon_gemm_f16, .{ n_gblks, n_mat, 1 }, 256, eng.stream, .{ d_B_16, d_cur, d_nxt, @as(cu.CUdeviceptr, 0), @as(cu.CUdeviceptr, 0), @as(cu.CUdeviceptr, 0), @as(cu.CUdeviceptr, 0), R, C, @as(f32, 0.0), @as(f32, 0.0) }, "muon_gemm");
+                std.mem.swap(cu.CUdeviceptr, &d_cur, &d_nxt);
+            }
         }
-        const lr_muon: f32 = cfg.lr * @sqrt(@as(f32, @floatFromInt(R)) / @as(f32, @floatFromInt(C))) / @sqrt(@as(f32, @floatFromInt(self.lay.L)));
-        const lr_wd: f32 = lr_muon * cfg.wd;
-        cu.launch(eng.k.muon_apply_update, .{ n_mat, 16, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, d_mat_offs, d_mat_mults, d_cur, mat_elems, lr_muon, lr_wd }, "muon_apply");
     }
 
     pub fn enqueueMuonUpdate(self: *const GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *const gpu.GpuModel, inv_toks: f32, cfg: MuonConfig) void {

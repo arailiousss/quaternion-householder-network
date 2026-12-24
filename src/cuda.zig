@@ -29,11 +29,9 @@ pub const CU_ACCESS_PROPERTY_STREAMING: c_int = 1;
 pub const CU_ACCESS_PROPERTY_PERSISTING: c_int = 2;
 
 pub const CUDA_R_32F: c_int = 0;
-pub const CUDA_R_16F: c_int = 2;
 pub const CUDA_R_16BF: c_int = 14;
 pub const CUBLAS_OP_N: c_int = 0;
 pub const CUBLAS_OP_T: c_int = 1;
-pub const CUBLAS_COMPUTE_16F: c_int = 64;
 pub const CUBLAS_COMPUTE_32F: c_int = 68;
 pub const CUBLAS_COMPUTE_32F_FAST_16BF: c_int = 75;
 pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
@@ -154,12 +152,6 @@ pub inline fn gemmStridedBatchedRowMajor(blas: cublasHandle_t, opA_row: c_int, o
     var al = alpha;
     var be = beta;
     gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, typeA, strideA, d_B, typeB, strideB, @ptrCast(&be), d_C, typeC, strideC, batch_count, CUBLAS_COMPUTE_32F, "cublasGemmStridedBatchedEx");
-}
-
-pub inline fn gemmStridedBatchedRowMajorFP16(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
-    var al: f16 = @floatCast(alpha);
-    var be: f16 = @floatCast(beta);
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_16F, strideA, d_B, CUDA_R_16F, strideB, @ptrCast(&be), d_C, CUDA_R_16F, strideC, batch_count, CUBLAS_COMPUTE_16F, "cublasGemmStridedBatchedEx(FP16)");
 }
 
 pub inline fn gemmStridedBatchedRowMajorBF16Fast(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
