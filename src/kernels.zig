@@ -1319,7 +1319,7 @@ inline fn mmaM16N8K16F16(d: *[2]u32, a: [4]u32, b0: u32, b1: u32) void {
 }
 inline fn ldGlobalU32(addr: u64) u32 { return asm volatile ("ld.global.u32 %[ret], [%[a]];" : [ret] "=r" (-> u32) : [a] "l" (addr)); }
 inline fn stGlobalU32(addr: u64, val: u32) void { asm volatile ("st.global.u32 [%[a]], %[v];" :: [a] "l" (addr), [v] "r" (val)); }
-inline fn stGlobalV2U32(addr: u64, v0: u32, v1: u32) void { asm volatile ("st.global.v2.u32 [%[a]], {%[v0], %[v1]};" :: [a] "l" (addr), [v0] "r" (v0), [v1] "r" (v1)); }
+inline fn stGlobalV4U32Cs(addr: u64, v: [4]u32) void { asm volatile ("st.global.cs.v4.u32 [%[a]], {%[v0], %[v1], %[v2], %[v3]};" :: [a] "l" (addr), [v0] "r" (v[0]), [v1] "r" (v[1]), [v2] "r" (v[2]), [v3] "r" (v[3])); }
 inline fn stGlobalV4U32(addr: u64, v: [4]u32) void { asm volatile ("st.global.v4.u32 [%[a]], {%[v0], %[v1], %[v2], %[v3]};" :: [a] "l" (addr), [v0] "r" (v[0]), [v1] "r" (v[1]), [v2] "r" (v[2]), [v3] "r" (v[3])); }
 inline fn ldSharedU32Byte(addr: u32) u32 { return asm volatile ("ld.shared.u32 %[ret], [%[a]];" : [ret] "=r" (-> u32) : [a] "r" (addr)); }
 inline fn stSharedU32Byte(addr: u32, val: u32) void { asm volatile ("st.shared.u32 [%[a]], %[v];" :: [a] "r" (addr), [v] "r" (val)); }
@@ -2111,9 +2111,8 @@ export fn resolvent_adam_col_mean(c_state: [*]addrspace(.global) const f32, out_
 
 export fn muon_nesterov_sq(
     noalias grad_f32: [*]addrspace(.global) const f32, noalias m_f32: [*]addrspace(.global) f32, s: f32,
-    noalias mat_offs: [*]addrspace(.global) const u64, noalias out_X_f32: [*]addrspace(.global) f32,
-    noalias out_part_sq: [*]addrspace(.global) f32, noalias out_g_sq: [*]addrspace(.global) f32,
-    mat_elems: u32, beta1: f32, n_by: u32,
+    noalias mat_offs: [*]addrspace(.global) const u64, noalias out_part_sq: [*]addrspace(.global) f32,
+    noalias out_g_sq: [*]addrspace(.global) f32, mat_elems: u32, beta1: f32, n_by: u32,
 ) callconv(.nvptx_kernel) void {
     const mat = ctaidX();
     const blk = ctaidY();
@@ -2121,7 +2120,6 @@ export fn muon_nesterov_sq(
     const warp = tid >> 5;
     const lane = tid & 31;
     const src_base: usize = @intCast(mat_offs[mat]);
-    const dst_base: usize = @as(usize, mat) * @as(usize, mat_elems);
     const n4: u32 = mat_elems >> 2;
     const stride: u32 = n_by * 256;
     const one_m_b: f32 = 1.0 - beta1;
@@ -2130,9 +2128,8 @@ export fn muon_nesterov_sq(
     var gsq: f32 = 0.0;
     while (iv < n4) : (iv += stride) {
         const sidx = src_base + @as(usize, iv) * 4;
-        const didx = dst_base + @as(usize, iv) * 4;
-        const gq = ldQuatCs(grad_f32, sidx);
-        const mq = ldQuatCs(m_f32, sidx);
+        const gq = ldQuat(grad_f32, sidx);
+        const mq = ldQuat(m_f32, sidx);
         const g0 = gq.r * s;
         const g1 = gq.x * s;
         const g2 = gq.y * s;
@@ -2140,8 +2137,7 @@ export fn muon_nesterov_sq(
         gsq = fmaF32(g0, g0, fmaF32(g1, g1, fmaF32(g2, g2, fmaF32(g3, g3, gsq))));
         const m_new = Quat{ .r = fmaF32(beta1, mq.r, one_m_b * g0), .x = fmaF32(beta1, mq.x, one_m_b * g1), .y = fmaF32(beta1, mq.y, one_m_b * g2), .z = fmaF32(beta1, mq.z, one_m_b * g3) };
         const b_new = Quat{ .r = fmaF32(beta1, m_new.r, one_m_b * g0), .x = fmaF32(beta1, m_new.x, one_m_b * g1), .y = fmaF32(beta1, m_new.y, one_m_b * g2), .z = fmaF32(beta1, m_new.z, one_m_b * g3) };
-        stQuatCs(m_f32, sidx, m_new);
-        stQuat(out_X_f32, didx, b_new);
+        stQuat(m_f32, sidx, m_new);
         acc = fmaF32(b_new.r, b_new.r, fmaF32(b_new.x, b_new.x, fmaF32(b_new.y, b_new.y, fmaF32(b_new.z, b_new.z, acc))));
     }
     const sm = smemPtrU32(&sm_muon_sq);
@@ -2160,8 +2156,9 @@ export fn muon_nesterov_sq(
 }
 
 export fn muon_norm_to_f16(
-    noalias X_f32: [*]addrspace(.global) const f32, noalias part_sq: [*]addrspace(.global) const f32,
-    noalias out_X_f16: [*]addrspace(.global) u16, mat_elems: u32, n_by: u32,
+    noalias grad_f32: [*]addrspace(.global) const f32, noalias m_f32: [*]addrspace(.global) const f32, s: f32,
+    noalias mat_offs: [*]addrspace(.global) const u64, noalias part_sq: [*]addrspace(.global) const f32,
+    noalias out_X_f16: [*]addrspace(.global) u16, mat_elems: u32, beta1: f32, n_by: u32,
 ) callconv(.nvptx_kernel) void {
     const mat = ctaidX();
     const blk = ctaidY();
@@ -2173,14 +2170,24 @@ export fn muon_norm_to_f16(
     while (pi < n_by) : (pi += 32) p_loc += part_sq[pbase + pi];
     const tot = warpSumF32(p_loc);
     const inv_n = rsqrtExactF32(tot * (1.02 * 1.02) + 1.0e-12);
-    const base: usize = @as(usize, mat) * @as(usize, mat_elems);
-    const n4: u32 = mat_elems >> 2;
+    const src_base: usize = @intCast(mat_offs[mat]);
+    const dst_base: usize = @as(usize, mat) * @as(usize, mat_elems);
+    const n8: u32 = mat_elems >> 3;
     const stride: u32 = n_by * 256;
+    const one_m_b: f32 = 1.0 - beta1;
     var iv: u32 = blk * 256 + tid;
-    while (iv < n4) : (iv += stride) {
-        const idx = base + @as(usize, iv) * 4;
-        const q = ldQuatCs(X_f32, idx);
-        stGlobalV2U32(@intFromPtr(out_X_f16 + idx), packF16x2(q.r * inv_n, q.x * inv_n), packF16x2(q.y * inv_n, q.z * inv_n));
+    while (iv < n8) : (iv += stride) {
+        const off = @as(usize, iv) * 8;
+        const g0 = ldQuatCs(grad_f32, src_base + off);
+        const m0 = ldQuatCs(m_f32, src_base + off);
+        const g1 = ldQuatCs(grad_f32, src_base + off + 4);
+        const m1 = ldQuatCs(m_f32, src_base + off + 4);
+        stGlobalV4U32Cs(@intFromPtr(out_X_f16 + dst_base + off), .{
+            packF16x2(fmaF32(beta1, m0.r, one_m_b * (g0.r * s)) * inv_n, fmaF32(beta1, m0.x, one_m_b * (g0.x * s)) * inv_n),
+            packF16x2(fmaF32(beta1, m0.y, one_m_b * (g0.y * s)) * inv_n, fmaF32(beta1, m0.z, one_m_b * (g0.z * s)) * inv_n),
+            packF16x2(fmaF32(beta1, m1.r, one_m_b * (g1.r * s)) * inv_n, fmaF32(beta1, m1.x, one_m_b * (g1.x * s)) * inv_n),
+            packF16x2(fmaF32(beta1, m1.y, one_m_b * (g1.y * s)) * inv_n, fmaF32(beta1, m1.z, one_m_b * (g1.z * s)) * inv_n),
+        });
     }
 }
 

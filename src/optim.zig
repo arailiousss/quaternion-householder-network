@@ -325,9 +325,10 @@ const GpuMuonOptimizer = struct {
         var mi: u32 = 0;
         while (mi < n_mat) : (mi += l2_sub) {
             const sc: u32 = @min(l2_sub, n_mat - mi);
-            const n_by: u32 = @min(@as(u32, 128), @max(@as(u32, 16), (256 + sc - 1) / sc));
-            cu.launch(eng.k.muon_nesterov_sq, .{ sc, n_by, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, inv_toks, d_mat_offs + @as(u64, mi) * @sizeOf(u64), d_scratch, d_psq, self.d_partial_sq, mat_elems, mu_beta, n_by }, "muon_nest");
-            cu.launch(eng.k.muon_norm_to_f16, .{ sc, n_by, 1 }, 256, eng.stream, .{ d_scratch, d_psq, d_X0_16 + @as(u64, mi) * @as(u64, mat_elems) * @sizeOf(u16), mat_elems, n_by }, "muon_norm");
+            const n_by: u32 = @min(@as(u32, 256), @max(@as(u32, 16), (512 + sc - 1) / sc));
+            const sub_offs = d_mat_offs + @as(u64, mi) * @sizeOf(u64);
+            cu.launch(eng.k.muon_nesterov_sq, .{ sc, n_by, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, inv_toks, sub_offs, d_psq, self.d_partial_sq, mat_elems, mu_beta, n_by }, "muon_nest");
+            cu.launch(eng.k.muon_norm_to_f16, .{ sc, n_by, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, inv_toks, sub_offs, d_psq, d_X0_16 + @as(u64, mi) * @as(u64, mat_elems) * @sizeOf(u16), mat_elems, mu_beta, n_by }, "muon_norm");
         }
 
         const st_a: usize = @as(usize, R) * @as(usize, R);
@@ -390,10 +391,10 @@ const GpuMuonOptimizer = struct {
             max_a_elems = @max(max_a_elems, b_cnt * r_u * r_u);
             max_batch = @max(max_batch, b_cnt);
         }
-        const d_scratch = eng.work_arena.alloc(@max(@min(max_elems, 8 * 1024 * 1024 + self.lay.D * self.lay.D) * @sizeOf(f32), max_a_elems * 2 * @sizeOf(u16) + 256));
+        const d_scratch = eng.work_arena.alloc(max_a_elems * 2 * @sizeOf(u16) + 256);
         const d_X0_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
         const d_X1_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_psq = eng.work_arena.alloc(@max(max_batch * 16, @as(usize, 512)) * @sizeOf(f32));
+        const d_psq = eng.work_arena.alloc(@max(max_batch * 32, @as(usize, 1024)) * @sizeOf(f32));
 
         for (self.groups[0..self.n_groups]) |grp| {
             const chunk_cap: u32 = @intCast(@max(@as(usize, 1), target_elems / (@as(usize, grp.R) * self.lay.D)));
