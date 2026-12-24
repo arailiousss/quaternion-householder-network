@@ -311,6 +311,7 @@ const GpuMuonOptimizer = struct {
         n_mat: u32,
         R: u32,
         C: u32,
+        inv_toks: f32,
         cfg: MuonConfig,
         d_scratch: cu.CUdeviceptr,
         d_X0_16: cu.CUdeviceptr,
@@ -320,8 +321,14 @@ const GpuMuonOptimizer = struct {
         std.debug.assert(R <= C);
         const mat_elems: u32 = R * C;
         const mu_beta: f32 = 0.95;
-        cu.launch(eng.k.muon_nesterov_sq, .{ n_mat, 16, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, self.d_scale_norm, d_mat_offs, d_scratch, d_psq, mat_elems, mu_beta }, "muon_nest");
-        cu.launch(eng.k.muon_norm_to_f16, .{ n_mat, 16, 1 }, 256, eng.stream, .{ d_scratch, d_psq, d_X0_16, mat_elems }, "muon_norm");
+        const l2_sub: u32 = @max(@as(u32, 1), (8 * 1024 * 1024) / mat_elems);
+        var mi: u32 = 0;
+        while (mi < n_mat) : (mi += l2_sub) {
+            const sc: u32 = @min(l2_sub, n_mat - mi);
+            const n_by: u32 = @min(@as(u32, 128), @max(@as(u32, 16), (256 + sc - 1) / sc));
+            cu.launch(eng.k.muon_nesterov_sq, .{ sc, n_by, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_m_f32, inv_toks, d_mat_offs + @as(u64, mi) * @sizeOf(u64), d_scratch, d_psq, self.d_partial_sq, mat_elems, mu_beta, n_by }, "muon_nest");
+            cu.launch(eng.k.muon_norm_to_f16, .{ sc, n_by, 1 }, 256, eng.stream, .{ d_scratch, d_psq, d_X0_16 + @as(u64, mi) * @as(u64, mat_elems) * @sizeOf(u16), mat_elems, n_by }, "muon_norm");
+        }
 
         const st_x: usize = @as(usize, R) * @as(usize, C);
         const st_a: usize = @as(usize, R) * @as(usize, R);
@@ -347,7 +354,7 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.muon_apply_update, .{ n_mat, 16, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, d_mat_offs, d_mat_mults, d_cur, mat_elems, lr_muon, lr_wd }, "muon_apply");
     }
 
-    pub fn enqueueMuonUpdate(self: *const GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *const gpu.GpuModel, cfg: MuonConfig) void {
+    pub fn enqueueMuonUpdate(self: *const GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *const gpu.GpuModel, inv_toks: f32, cfg: MuonConfig) void {
         const D: u32 = @intCast(self.lay.D);
         const L: u32 = @intCast(self.lay.L);
         const inv_D: f32 = 1.0 / @as(f32, @floatFromInt(D));
@@ -358,11 +365,12 @@ const GpuMuonOptimizer = struct {
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
-        // 1. Factored Resolvent Adam on E[256, D] and b_g[L, D] (zero clamps)
-        cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
-        cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_scale_norm, self.d_c_state, D, cfg.beta2 }, "radam_c");
+        // 1. Factored Resolvent Adam on E[256, D] and b_g[L, D] + fused grad-norm accumulation
+        cu.checkCu(cu.cuMemsetD32Async(self.d_partial_sq, 0, 256, eng.stream), "z gsq");
+        cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
+        cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_c_state, D, cfg.beta2 }, "radam_c");
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
-        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, self.d_scale_norm, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
+        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
@@ -379,17 +387,17 @@ const GpuMuonOptimizer = struct {
             max_a_elems = @max(max_a_elems, b_cnt * r_u * r_u);
             max_batch = @max(max_batch, b_cnt);
         }
-        const d_scratch = eng.work_arena.alloc(@max(max_elems * @sizeOf(f32), max_a_elems * 2 * @sizeOf(u16) + 256));
+        const d_scratch = eng.work_arena.alloc(@max(@min(max_elems, 8 * 1024 * 1024 + self.lay.D * self.lay.D) * @sizeOf(f32), max_a_elems * 2 * @sizeOf(u16) + 256));
         const d_X0_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
         const d_X1_16 = eng.work_arena.alloc(max_elems * @sizeOf(u16));
-        const d_psq = eng.work_arena.alloc(max_batch * 16 * @sizeOf(f32));
+        const d_psq = eng.work_arena.alloc(@max(max_batch * 16, @as(usize, 512)) * @sizeOf(f32));
 
         for (self.groups[0..self.n_groups]) |grp| {
             const chunk_cap: u32 = @intCast(@max(@as(usize, 1), target_elems / (@as(usize, grp.R) * self.lay.D)));
             var gi: u32 = 0;
             while (gi < grp.n) : (gi += chunk_cap) {
                 const cnt = @min(chunk_cap, grp.n - gi);
-                self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * @sizeOf(u64), grp.d_mults + @as(u64, gi) * @sizeOf(f32), cnt, grp.R, D, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
+                self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * @sizeOf(u64), grp.d_mults + @as(u64, gi) * @sizeOf(f32), cnt, grp.R, D, inv_toks, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
             }
         }
     }
@@ -410,16 +418,13 @@ const GpuMuonOptimizer = struct {
         const tile_toks: usize = @as(usize, B) * @as(usize, C);
         const t_u32: u32 = B * C * K;
         const inv_toks: f32 = 1.0 / @as(f32, @floatFromInt(t_u32));
-        const n_tot: u32 = @intCast(self.lay.n_total);
-        const n_blk: u32 = @min(@as(u32, 256), (n_tot + 255) / 256);
 
         for (0..K) |ki| {
             const off = ki * tile_toks;
             model.enqueueForwardBackwardDevice(eng, d_seq + off * @sizeOf(i16), d_tgt + off * @sizeOf(i32), d_batch_state, B, C, true, ki > 0, d_loss + off * @sizeOf(f32));
         }
-        cu.launch(eng.k.grad_norm_partial_sq, .{ n_blk, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, self.d_partial_sq, n_tot, inv_toks }, "gnorm");
-        cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, d_loss, self.d_scale_norm, n_blk, t_u32, inv_toks }, "telem");
-        self.enqueueMuonUpdate(eng, model, cfg);
+        self.enqueueMuonUpdate(eng, model, inv_toks, cfg);
+        cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, d_loss, self.d_scale_norm, @as(u32, 256), t_u32, inv_toks }, "telem");
     }
 
     pub fn stepBatch(

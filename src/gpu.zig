@@ -48,7 +48,6 @@ pub const KernelSuite = struct {
     rtrl_q2d_innov_tinv_bf16: cu.CUfunction = null,
     rtrl_q2d_fused_advance: cu.CUfunction = null,
 
-    grad_norm_partial_sq: cu.CUfunction = null,
     finalize_step_telemetry: cu.CUfunction = null,
     resolvent_adam_row_stats: cu.CUfunction = null,
     resolvent_adam_col_stats: cu.CUfunction = null,
