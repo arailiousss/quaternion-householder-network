@@ -42,16 +42,11 @@ inline fn rsqrtExactF32(x: f32) f32 {
     return ret;
 }
 inline fn rcpExactF32(x: f32) f32 { return asm ("rcp.rn.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x)); }
-inline fn exp2ApproxF32(x: f32) f32 { return asm ("ex2.approx.ftz.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x)); }
+inline fn sqrtExactF32(x: f32) f32 { return asm ("sqrt.rn.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x)); }
 inline fn log2ApproxF32(x: f32) f32 { return asm ("lg2.approx.ftz.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x)); }
 inline fn warpSumF32(val: f32) f32 {
     var v = val;
     inline for (.{ 16, 8, 4, 2, 1 }) |m| v += shflXorF32(v, m);
-    return v;
-}
-inline fn warpMaxF32(val: f32) f32 {
-    var v = val;
-    inline for (.{ 16, 8, 4, 2, 1 }) |m| v = @max(v, shflXorF32(v, m));
     return v;
 }
 inline fn warpPrefixProd(al: f32, lane: u32) f32 {
@@ -383,27 +378,24 @@ export fn softmax_ce_fwd_bwd(
         return;
     }
 
-    var s: [8]f32 = undefined;
-    var local_max: f32 = -1.0e30;
-    inline for (0..8) |k| {
-        const sv = scores_f32[row_base + @as(usize, lane + @as(u32, @intCast(k)) * 32)];
-        s[k] = sv;
-        local_max = @max(local_max, sv);
-    }
-    const row_max = warpMaxF32(local_max);
-
     var e: [8]f32 = undefined;
+    var ih: [8]f32 = undefined;
     var local_sum: f32 = 0.0;
     inline for (0..8) |k| {
-        const ev = exp2ApproxF32((s[k] - row_max) * LOG2_E);
+        const z = 0.25 * scores_f32[row_base + @as(usize, lane + @as(u32, @intCast(k)) * 32)];
+        const hv = sqrtExactF32(fmaF32(z, z, 1.0));
+        const phi = if (z >= 0.0) (z + hv) else rcpExactF32(hv - z);
+        const p2 = phi * phi;
+        const ev = p2 * p2;
         e[k] = ev;
+        ih[k] = rcpExactF32(hv);
         local_sum += ev;
     }
     const row_sum = warpSumF32(local_sum);
 
     const y_u32: u32 = @intCast(y);
     if (h == 0 and (y_u32 & 31) == lane) {
-        out_loss_nats_f32[bt] = (row_max - s[y_u32 >> 5]) + LN_2 * log2ApproxF32(row_sum);
+        out_loss_nats_f32[bt] = LN_2 * (log2ApproxF32(row_sum) - log2ApproxF32(e[y_u32 >> 5]));
     }
     if (compute_grad != 0) {
         if (out_dScores_bf16) |ds| {
@@ -411,7 +403,7 @@ export fn softmax_ce_fwd_bwd(
             inline for (0..8) |k| {
                 const v = lane + @as(u32, @intCast(k)) * 32;
                 const ind: f32 = if (v == y_u32) 1.0 else 0.0;
-                ds[row_base + @as(usize, v)] = f32ToBf16Bits(w_h * fmaF32(e[k], inv_sum, -ind));
+                ds[row_base + @as(usize, v)] = f32ToBf16Bits(w_h * ih[k] * fmaF32(e[k], inv_sum, -ind));
             }
         }
     }
@@ -1277,7 +1269,6 @@ export fn q2d_chunk_prep_bwd(
 // =============================================================================
 
 inline fn gridDimZ() u32 { return asm ("mov.u32 %[ret], %%nctaid.z;" : [ret] "=r" (-> u32)); }
-inline fn sqrtExactF32(x: f32) f32 { return asm ("sqrt.rn.f32 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "f" (x)); }
 inline fn f16BitsToF32(bits: u16) f32 { return asm ("cvt.f32.f16 %[ret], %[x];" : [ret] "=f" (-> f32) : [x] "h" (bits)); }
 inline fn packF16x2(lo: f32, hi: f32) u32 { return asm ("cvt.rn.f16x2.f32 %[ret], %[hi], %[lo];" : [ret] "=r" (-> u32) : [hi] "f" (hi), [lo] "f" (lo)); }
 inline fn unpackF16x2(v: u32) [2]f32 { return .{ f16BitsToF32(@truncate(v)), f16BitsToF32(@truncate(v >> 16)) }; }

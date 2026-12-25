@@ -219,6 +219,15 @@ pub inline fn l2Normalize(src: []const f32, dst: []f32) f32 {
     return rstd;
 }
 
+/// Born-Cayley `k = 4` algebraic probability weight `psi_4(s) = (s/4 + sqrt(1 + (s/4)^2))^4 = |C(s/sqrt(16+s^2))|^2` (zero `exp`).
+pub inline fn bornCayley4(s: f32) struct { w: f32, inv_h: f32 } {
+    const z = 0.25 * s;
+    const h = @sqrt(1.0 + z * z);
+    const phi = if (z >= 0.0) (z + h) else (1.0 / (h - z));
+    const p2 = phi * phi;
+    return .{ .w = p2 * p2, .inv_h = 1.0 / h };
+}
+
 /// Hamilton-4 Native MTP horizon weights `phi^(-3h)` for orthonormal basis `{1, i, j, k}` (0 extra params).
 pub const MTP_WEIGHTS: [4]f32 = .{ 1.0, 0.23606798, 0.05572809, 0.01315562 };
 

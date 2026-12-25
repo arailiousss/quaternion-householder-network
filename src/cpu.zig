@@ -229,14 +229,10 @@ pub const CpuModel = struct {
         var loss_sum: f64 = 0.0;
         for (0..data.len - 1) |t| {
             self.stepByte(&s, st, data[t], logits_buf);
-            var max_l: f32 = logits_buf[0];
-            for (logits_buf[1..]) |v| if (v > max_l) {
-                max_l = v;
-            };
-            var sum_e: f64 = 0.0;
-            for (logits_buf) |v| sum_e += @exp(@as(f64, v - max_l));
-            const log_p = @as(f64, logits_buf[data[t + 1]] - max_l) - @log(sum_e);
-            loss_sum -= log_p / @log(2.0);
+            var sum_w: f64 = 0.0;
+            for (logits_buf) |v| sum_w += @as(f64, quat.bornCayley4(v).w);
+            const wy: f64 = quat.bornCayley4(logits_buf[data[t + 1]]).w;
+            loss_sum += (@log(sum_w) - @log(wy)) / @log(2.0);
         }
         return loss_sum / @as(f64, @floatFromInt(data.len - 1));
     }
@@ -268,14 +264,10 @@ pub const CpuModel = struct {
                 };
             } else {
                 const inv_t: f32 = 1.0 / temp;
-                var max_s = logits[0] * inv_t;
-                for (logits[1..]) |v| if (v * inv_t > max_s) {
-                    max_s = v * inv_t;
-                };
                 var probs: [256]f32 = undefined;
                 var sum_s: f32 = 0.0;
                 for (0..256) |i| {
-                    probs[i] = @exp(logits[i] * inv_t - max_s);
+                    probs[i] = quat.bornCayley4(logits[i] * inv_t).w;
                     sum_s += probs[i];
                 }
                 const target_u = rng.float(f32) * sum_s;
@@ -489,24 +481,23 @@ pub const CpuModel = struct {
                     quat.hamiltonUnitMul(mh, xnL, y_g);
                     var logits: [256]f32 = undefined;
                     for (0..256) |v| logits[v] = quat.dotSimd(self.W[v * D ..][0..D], y_g);
-                    var max_l = logits[0];
-                    for (logits[1..]) |v| if (v > max_l) {
-                        max_l = v;
-                    };
                     var probs: [256]f32 = undefined;
+                    var inv_hs: [256]f32 = undefined;
                     var sum_e: f32 = 0.0;
                     for (0..256) |v| {
-                        probs[v] = @exp(logits[v] - max_l);
-                        sum_e += probs[v];
+                        const bc = quat.bornCayley4(logits[v]);
+                        probs[v] = bc.w;
+                        inv_hs[v] = bc.inv_h;
+                        sum_e += bc.w;
                     }
                     const inv_s = 1.0 / sum_e;
-                    const ce = (max_l - logits[y_idx]) + @log(sum_e);
+                    const ce = @log(sum_e) - @log(probs[y_idx]);
                     if (mh == 0) loss_nats_out[bt] = ce;
                     total_loss += @as(f64, w_h) * @as(f64, ce);
                     const dl = d_logits[(t * 4 + mh) * 256 ..][0..256];
                     for (0..256) |v| {
                         const ind: f32 = if (v == y_idx) 1.0 else 0.0;
-                        dl[v] = w_h * (probs[v] * inv_s - ind);
+                        dl[v] = w_h * inv_hs[v] * (probs[v] * inv_s - ind);
                     }
                 }
             }
