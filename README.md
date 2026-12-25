@@ -7,34 +7,52 @@ Minimal standalone pure-Zig (`0.17.1`) implementation of the canonical **Quatern
 
 ## Master Equation
 
-For unconstrained gate inputs $(g, \mathbf{w}) \in \mathbb{R} \times \mathbb{R}^3$ (`1D`), scalar write gate $g \in \mathbb{R}$ and per-slot contraction $\mathbf{d} \in \mathbb{R}^{m_h}$ (`2D`), let $r = g^2$ and $z = r + \mathbf{w} \in \mathbb{H}$:
+For unconstrained gate inputs $`(g, \mathbf{w}) \in \mathbb{R} \times \mathbb{R}^3`$ (`1D`), scalar write gate $`g \in \mathbb{R}`$ and per-slot contraction $`\mathbf{d} \in \mathbb{R}^{m_h}`$ (`2D`), let $`r = g^2`$ and $`z = r + \mathbf{w} \in \mathbb{H}`$:
 
-$$\text{1D (`l mod 4 != 3`):}\quad \mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \gamma = r(1 + \mu) = 2r(1 + z)^{-1}, \qquad |\mu|^2 = 1 - \frac{4r}{(1 + r)^2 + \|\mathbf{w}\|_2^2} \le 1$$
+```math
+\text{1D } (\ell \bmod 4 \neq 3):\quad \mu(g, \mathbf{w}) = (1 - z)(1 + z)^{-1}, \qquad \gamma = r(1 + \mu) = 2r(1 + z)^{-1}, \qquad |\mu|^2 = 1 - \frac{4r}{(1 + r)^2 + \|\mathbf{w}\|_2^2} \le 1
+```
 
-$$h_t = \mu_t \cdot_{\mathbb{H}} h_{t-1} + \gamma_t \cdot_{\mathbb{H}} u_t \in \mathbb{H}^{D/4}$$
+```math
+h_t = \mu_t \cdot_{\mathbb{H}} h_{t-1} + \gamma_t \cdot_{\mathbb{H}} u_t \in \mathbb{H}^{D/4}
+```
 
-$$\text{2D (`l mod 4 == 3`, } h \in \{0,\dots,H-1\}\text{):}\quad \beta_t^{(h)} = \frac{2(g_t^{(h)})^2}{1 + (g_t^{(h)})^2} \in [0, 2), \qquad \alpha_{t,m}^{(h)} = \frac{1}{1 + (d_{t,m}^{(h)})^2} \in (0, 1]$$
+```math
+\text{2D } (\ell \bmod 4 = 3,\; h \in \{0,\dots,H-1\}):\quad \beta_t^{(h)} = \frac{2(g_t^{(h)})^2}{1 + (g_t^{(h)})^2} \in [0, 2), \qquad \alpha_{t,m}^{(h)} = \frac{1}{1 + (d_{t,m}^{(h)})^2} \in (0, 1]
+```
 
-$$H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big)\mathrm{Diag}\!\big(\boldsymbol{\alpha}_t^{(h)}\big) H_{t-1}^{(h)} + \beta_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}$$
+```math
+H_t^{(h)} = \big(I_{m_h} - \beta_t^{(h)} a_t^{(h)} a_t^{(h)\top}\big)\mathrm{Diag}\!\big(\boldsymbol{\alpha}_t^{(h)}\big) H_{t-1}^{(h)} + \beta_t^{(h)} a_t^{(h)} u_t^{(h)\top}, \qquad y_t^{(h)} = q_t^{(h)\top} H_t^{(h)}
+```
 
-$$\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \mathbb{H} \; (|\hat{z}_{t,k}| < 1), \qquad y_{t,k}^{\text{out}} = y_{t,k} \cdot_{\mathbb{H}} \hat{z}_{t,k}, \qquad k \in \{0, \dots, D/4 - 1\}$$
+```math
+\hat{z}_{t,k} = \frac{1 + (W_z x_n)_k}{\sqrt{1 + |1 + (W_z x_n)_k|^2}} \in \mathbb{H} \; (|\hat{z}_{t,k}| < 1), \qquad y_{t,k}^{\text{out}} = y_{t,k} \cdot_{\mathbb{H}} \hat{z}_{t,k}, \qquad k \in \{0, \dots, D/4 - 1\}
+```
 
-$$\text{0D Q-GLU (every layer, } D_{\text{ff}} = D\text{):}\quad \tilde{z}_k = \frac{z_k}{\sqrt{1 + |z_k|^2}}, \qquad h_k = \frac{1 + \tilde{z}_{k,r}}{4}\,\bigl(u_k \cdot_{\mathbb{H}} z_k\bigr), \qquad (z, u) = W_{gu}\,x_{n,\text{mid}}$$
+```math
+\text{0D Q-GLU (every layer, } D_{\text{ff}} = D\text{):}\quad \tilde{z}_k = \frac{z_k}{\sqrt{1 + |z_k|^2}}, \qquad h_k = \frac{1 + \tilde{z}_{k,r}}{4}\,\bigl(u_k \cdot_{\mathbb{H}} z_k\bigr), \qquad (z, u) = W_{gu}\,x_{n,\text{mid}}
+```
 
-$$\text{Static Quaternionic Engram (`l mod 4 == 1`, } d_s = D/8\text{):}\quad (k_t, v_t) = \tfrac{1}{2}\sum_{N \in \{2,3,4,6\}} M_s[\mathrm{hash}_N(b_{t-N+1..t})], \quad p_{\text{ffn}} = W_{\text{down}} h + W_{so}\,\mathrm{QGLU}\!\big(\overline{W_{sq} x_{n,\text{mid}}} \cdot_{\mathbb{H}} k_t,\; v_t\big)$$
+```math
+\text{Static Quaternionic Engram } (\ell \bmod 4 = 1,\; d_s = D/8):\quad (k_t, v_t) = \tfrac{1}{2}\sum_{N \in \{2,3,4,6\}} M_s\big[\mathrm{hash}_N(b_{t-N+1:t})\big], \quad p_{\text{ffn}} = W_{\text{down}} h + W_{so}\,\mathrm{QGLU}\!\big(\overline{W_{sq} x_{n,\text{mid}}} \cdot_{\mathbb{H}} k_t,\; v_t\big)
+```
 
-$$\text{Reversible FP32 } \mathrm{SO}(4) \text{ mHC (4 streams, } p, q \in S^3\text{):}\quad X_{k+1} = p_k \cdot_{\mathbb{H}} X_k \cdot_{\mathbb{H}} q_k + \mathbf{h}_{\text{post},k}\,p_k^\top, \qquad X_k = \bar{p}_k \cdot_{\mathbb{H}} (X_{k+1} - \mathbf{h}_{\text{post},k}\,p_k^\top) \cdot_{\mathbb{H}} \bar{q}_k$$
+```math
+\text{Reversible FP32 } \mathrm{SO}(4) \text{ mHC (4 streams, } p_k, q_k \in S^3\text{):}\quad X_{k+1} = p_k \cdot_{\mathbb{H}} X_k \cdot_{\mathbb{H}} q_k + \mathbf{h}_{\text{post},k}\,f_k^\top, \qquad X_k = \bar{p}_k \cdot_{\mathbb{H}} \big(X_{k+1} - \mathbf{h}_{\text{post},k}\,f_k^\top\big) \cdot_{\mathbb{H}} \bar{q}_k
+```
 
-$$\text{Born-Cayley } k=4 \text{ Head (`0` exp):}\quad \psi_4(s) = \left(\frac{s}{4} + \sqrt{1 + \left(\frac{s}{4}\right)^2}\right)^4, \qquad p(v) = \frac{\psi_4(s_v)}{\sum_j \psi_4(s_j)}, \qquad \frac{\partial (-\ln p(y))}{\partial s_v} = \frac{p(v) - \delta_{vy}}{\sqrt{1 + (s_v/4)^2}}$$
+```math
+\text{Born-Cayley } k=4 \text{ Head (zero } \exp\text{):}\quad \psi_4(s) = \left(\frac{s}{4} + \sqrt{1 + \left(\frac{s}{4}\right)^2}\right)^4, \qquad p(v) = \frac{\psi_4(s_v)}{\sum_j \psi_4(s_j)}, \qquad \frac{\partial (-\ln p(y))}{\partial s_v} = \frac{p(v) - \delta_{vy}}{\sqrt{1 + (s_v/4)^2}}
+```
 
-- **`2D` layers (`l mod 4 == 3`, $H = \max(4, D/512)$, $m_h = M/H$, $d_h = D/H$):** Parallel contractive real per-slot rational Householder heads locked at the Pareto **`128 × 512` head quantum** across all official tiers `T1..T4` (`M = D/4`, `D/L = 64`, $\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1$, per-slot real positive Cauchy contraction $\mathrm{Diag}(\boldsymbol{\alpha}_t^{(h)}) \in (0, 1]^{m_h \times m_h}$; non-Abelian $\mathrm{O}(m_h)$ slot-space transitions with quaternion bilinear readout $y \cdot_{\mathbb{H}} \hat{z}$).
-- **`3:1` `1D` layers (`l mod 4 != 3`, $M = 1, a_t = q_t = 1, \alpha_t = 1$):** $D/4$ quaternion Cayley channels (exact $\mathrm{SU}(2)$ at $g = 0$; hierarchical non-Abelian feature-fiber state transitions).
+- **`2D` layers (`l mod 4 == 3`, $`H = \max(4, D/512)`$, $`m_h = M/H`$, $`d_h = D/H`$):** Parallel contractive real per-slot rational Householder heads locked at the Pareto **`128 × 512` head quantum** across all official tiers `T1..T4` (`M = D/4`, `D/L = 64`, $`\|a_t^{(h)}\|_2 = \|q_t^{(h)}\|_2 = 1`$, per-slot real positive Cauchy contraction $`\mathrm{Diag}(\boldsymbol{\alpha}_t^{(h)}) \in (0, 1]^{m_h \times m_h}`$; non-Abelian $`\mathrm{O}(m_h)`$ slot-space transitions with quaternion bilinear readout $`y \cdot_{\mathbb{H}} \hat{z}`$).
+- **`3:1` `1D` layers (`l mod 4 != 3`, $`M = 1, a_t = q_t = 1, \alpha_t = 1`$):** $`D/4`$ quaternion Cayley channels (exact $`\mathrm{SU}(2)`$ at $`g = 0`$; hierarchical non-Abelian feature-fiber state transitions).
 - **`0D` Full-Square `Q-GLU` (`D_ff = D`, every layer) + Per-Block Static Quaternionic Engram (`l mod 4 == 1`, `H73`):** Memoryless Klein-ball half-space Quaternionic GLU paired at every 4-layer block with `O(1)` causal multi-scale byte-suffix (`N ∈ {2,3,4,6}`) static quaternionic conditional engram lookup (`d_s = D/8`, default `s_rows = 16·D`, `M_s_v = 0` zero-startup-noise init, 6-byte persistent rolling window in `h_state`, sparse row-wise Adagrad at `5× lr`).
-- **Reversible FP32 $\mathrm{SO}(4)$ Quaternion Hyper-Connections (`H75d`):** 4-lane exact orthogonal left-right unit-quaternion residual manifold ($\sigma_{1..4} = 1.000000$, `+14` static scalars per sublayer, zero Sinkhorn loops, exact in-place orthogonal backward on one FP32 4-stream buffer with `+0.00 GiB` extra activation VRAM and zero recompute GEMMs).
-- **Born-Cayley `k = 4` Readout Head (`H78`):** Replaces final Softmax `exp(s)` on both the 256-byte head and Hamilton-4 native MTP frames with exact algebraic squared Cayley weights, achieving `0` `exp()` across the entire codebase, heavy-tailed Student-$t$ probability tails, and built-in $1/\sqrt{1 + (s/4)^2}$ gradient self-damping.
-- **Temporal credit assignment & GPU solver:** Exact zero-noise input-projection ($W_u$) `1D` Quaternion + `2D` Real `RTRL` ($Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}$, $Z_t^{(2\text{D})} \in \mathbb{R}^{(H \cdot m_h)\times D}$, stored in `BF16`; untruncated $C = \infty$ cross-tile credit on memory-write projections paired with exact tile-$C$ BPTT on nonlinear gate/address projections, zero PRNG) updated on a concurrent CUDA-Graph stream (`rtrl_stream || compute_stream`) via fused `BF16` Tensor-Core kernels (`rtrl_q1d_fused_update`, `rtrl_q2d_chunk_fused`) with direct multi-chunk `C_CHUNK = 32` real Compact WY collapse (`q2d_build_T_inv_L_and_QA`, `q2d_wy_{fwd,bwd}_fused`, `q2d_bwd_slot_decay`).
-- **Optimizer:** `Resolvent Muon` (Nesterov + `PE-3+1`: 3× quintic + 1× cubic `15 D³` FP16-safe Polar Express Remez minimax schedule with `1.02` Frobenius safety pre-scale, pure-Zig PTX `FP16-FP16` symmetric `SYRK` `mma.sync.aligned.m16n8k16.f16` + fused 3-stage `muon_gemm_f16`, orthogonalized per independent geometric operator & `2D` head block, `wd = 0.05`) + Spectral $\mu$P + $\varphi^{-\text{age}_l}$ depth-geometric LR + factored `Resolvent Adam` on `E`, `b_g`, and `b_hc` + sparse row-wise Adagrad on `M_s` (`0` warmup, `0` grad clip, `0` clamps), captured in 1 CUDA Graph across `--accum K` streaming tiles.
-- **Dyadic expansion (`4:1`):** `expandBlockDiagVH` embeds four tier-$k$ checkpoints into one tier-$(k+1)$ checkpoint via exact dyadic scaling (`E *= 0.5`, lower `W_out/W_down/W_so *= 0.5`, upper `*= 0.25`, `W_gate/W_up/W_sq` block-diagonal `1.0x`, modulo-doubled + width-concatenated Engram tables `M_s`, averaged lower / identity upper `SO(4)` `b_hc`) — preserving exact `1.0x` logit temperature, **`0`-drift `2:1` clone invariance**, and **exact head-disjoint `2D` expansion** (`4 → 8 → 16 → 32` unmodified `128 × 512` heads across `T1 → T4`):
+- **Reversible FP32 $`\mathrm{SO}(4)`$ Quaternion Hyper-Connections (`H75d`):** 4-lane exact orthogonal left-right unit-quaternion residual manifold ($`\sigma_{1..4} = 1.000000`$, `+14` static scalars per sublayer, zero Sinkhorn loops, exact in-place orthogonal backward on one FP32 4-stream buffer with `+0.00 GiB` extra activation VRAM and zero recompute GEMMs).
+- **Born-Cayley `k = 4` Readout Head (`H78`):** Replaces final Softmax `exp(s)` on both the 256-byte head and Hamilton-4 native MTP frames with exact algebraic squared Cayley weights, achieving `0` `exp()` across the entire codebase, heavy-tailed Student-$`t`$ probability tails, and built-in $`1/\sqrt{1 + (s/4)^2}`$ gradient self-damping.
+- **Temporal credit assignment & GPU solver:** Exact zero-noise input-projection ($`W_u`$) `1D` Quaternion + `2D` Real `RTRL` ($`Z_t^{(1\text{D})} \in \mathbb{H}^{(D/4)\times D}`$, $`Z_t^{(2\text{D})} \in \mathbb{R}^{(H \cdot m_h)\times D}`$, stored in `BF16`; untruncated $`C = \infty`$ cross-tile credit on memory-write projections paired with exact tile-$`C`$ BPTT on nonlinear gate/address projections, zero PRNG) updated on a concurrent CUDA-Graph stream (`rtrl_stream || compute_stream`) via fused `BF16` Tensor-Core kernels (`rtrl_q1d_fused_update`, `rtrl_q2d_chunk_fused`) with direct multi-chunk `C_CHUNK = 32` real Compact WY collapse (`q2d_build_T_inv_L_and_QA`, `q2d_wy_{fwd,bwd}_fused`, `q2d_bwd_slot_decay`).
+- **Optimizer:** `Resolvent Muon` (Nesterov + `PE-3+1`: 3× quintic + 1× cubic `15 D³` FP16-safe Polar Express Remez minimax schedule with `1.02` Frobenius safety pre-scale, pure-Zig PTX `FP16-FP16` symmetric `SYRK` `mma.sync.aligned.m16n8k16.f16` + fused 3-stage `muon_gemm_f16`, orthogonalized per independent geometric operator & `2D` head block, `wd = 0.05`) + Spectral $`\mu`$P + $`\varphi^{-\text{age}_l}`$ depth-geometric LR + factored `Resolvent Adam` on `E`, `b_g`, and `b_hc` + sparse row-wise Adagrad on `M_s` (`0` warmup, `0` grad clip, `0` clamps), captured in 1 CUDA Graph across `--accum K` streaming tiles.
+- **Dyadic expansion (`4:1`):** `expandBlockDiagVH` embeds four tier-$`k`$ checkpoints into one tier-$`(k+1)`$ checkpoint via exact dyadic scaling (`E *= 0.5`, lower `W_out/W_down/W_so *= 0.5`, upper `*= 0.25`, `W_gate/W_up/W_sq` block-diagonal `1.0x`, modulo-doubled + width-concatenated Engram tables `M_s`, averaged lower / identity upper `SO(4)` `b_hc`) — preserving exact `1.0x` logit temperature, **`0`-drift `2:1` clone invariance**, and **exact head-disjoint `2D` expansion** (`4 → 8 → 16 → 32` unmodified `128 × 512` heads across `T1 → T4`):
 
 | Tier | Shape `(D, L, M, D_ff)` | `1D:2D` | `2D` Heads `(H × m_h × d_h)` | Dense Params | Default Engram (`s_rows × 2d_s`) | Total Parameters | `B = 1` State |
 | :--- | :--- | :---: | :---: | ---: | ---: | ---: | ---: |
@@ -50,7 +68,7 @@ $$\text{Born-Cayley } k=4 \text{ Head (`0` exp):}\quad \psi_4(s) = \left(\frac{s
 All `4` self-contained correctness & capability gates run in ~`11 s` on a single RTX 5090 (`./zig-out/bin/qhn verify`) using explicit diagnostic cells (`256×L4×M64` / `512×L8×M128`) — large-scale multi-domain pretraining lives in [`qhn-train`](https://github.com/arailiousss/qhn-train):
 
 - **Gate 1 (WY & `W_u`-RTRL Gradient Parity):** `256×L4×M64` / `512×L8×M128` Compact WY full-parameter gradient cosine `0.999836` / `0.999834` vs analytical FP32 CPU BPTT; single-pass `BF16` `1D` Quaternion / `2D` Real `W_u`-RTRL two-chunk cross-tile gradient cosine `0.999997` / `0.999986` (`norm_ratio ≈ 1.000`).
-- **Gate 2 (Synthetic Non-Abelian $S_5$ Composition):** `256×L4×M64` on 2-generator $S_5$ (`48` ID / `32` OOD episodes) achieves `100.0%` ID and `~47.6%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
+- **Gate 2 (Synthetic Non-Abelian $`S_5`$ Composition):** `256×L4×M64` on 2-generator $`S_5`$ (`48` ID / `32` OOD episodes) achieves `100.0%` ID and `~47.6%` at `3×` OOD sequence length across `C = 32` RTRL tiles (chance `0.83%`; Abelian baseline `31.1%` / `11.2%`).
 - **Gate 3 (Synthetic Cross-Tile MQAR & `64 KiB` Boundedness):** `99.2–99.6%` cross-tile recall (threshold `>= 65%`) at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`19,480 B` O(1) state, `||H||_rms ≈ 0.51–0.60`, `max_loss ≈ 14.5`, zero clamps).
 - **Gate 4 (Convergence Smoke Test & `4:1` Expansion):** `300`-step self-contained streaming smoke test on embedded Zig source (`kernels.zig` + `gpu.zig`, 85/15 split, `W_out stable_rank/D ≈ 0.25`), plus lossless `4:1` `256×L4×M64 → 512×L8×M128` (`16.93M` params) expansion check (`Step-0 BPB ≈ 1.89–1.91`).
 
