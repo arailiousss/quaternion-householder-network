@@ -26,48 +26,97 @@ inline fn linearBwd(W: []const f32, gW: []f32, d_out: []const f32, x_in: []const
     }
 }
 
+inline fn hcPreFwd(W: []const f32, lay: ckpt.Layout, k: usize, x4: []const f32, u_out: []f32, xn_out: []f32) f32 {
+    const D = lay.D;
+    const bh = W[lay.offBHc(k)..][0..14];
+    var hp: [4]f32 = undefined;
+    for (0..4) |s| hp[s] = 0.5 * quat.sigAlg(bh[s]);
+    for (0..D) |d| u_out[d] = hp[0] * x4[d] + hp[1] * x4[D + d] + hp[2] * x4[2 * D + d] + hp[3] * x4[3 * D + d];
+    return quat.rmsNorm(u_out, xn_out);
+}
+
+inline fn hcPostFwd(bh: []const f32, x4: []const f32, proj: []const f32, x_out: []f32, D: usize) void {
+    var ho: [4]f32 = undefined;
+    for (0..4) |s| ho[s] = 2.0 * quat.sigAlg(bh[4 + s]);
+    const p = quat.unitQuat1(bh[8], bh[9], bh[10]).q;
+    const q = quat.unitQuat1(bh[11], bh[12], bh[13]).q;
+    for (0..D) |d| {
+        const y = quat.so4Fwd(p, q, .{ .r = x4[d], .x = x4[D + d], .y = x4[2 * D + d], .z = x4[3 * D + d] });
+        const pd = proj[d];
+        x_out[d] = y.r + ho[0] * pd;
+        x_out[D + d] = y.x + ho[1] * pd;
+        x_out[2 * D + d] = y.y + ho[2] * pd;
+        x_out[3 * D + d] = y.z + ho[3] * pd;
+    }
+}
+
+inline fn hcPostBwd(bh: []const f32, gbh: []f32, x_in: []const f32, x_out: []const f32, dx4_out: []const f32, dx4_in: []f32, d_proj: []f32, D: usize) void {
+    var ho: [4]f32 = undefined;
+    var ho2: f32 = 0.0;
+    for (0..4) |s| { ho[s] = 2.0 * quat.sigAlg(bh[4 + s]); ho2 += ho[s] * ho[s]; }
+    const inv_ho2 = 1.0 / ho2;
+    const pu = quat.unitQuat1(bh[8], bh[9], bh[10]);
+    const qu = quat.unitQuat1(bh[11], bh[12], bh[13]);
+    var dho = [_]f32{ 0, 0, 0, 0 };
+    var dp = quat.Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
+    var dq = quat.Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
+    for (0..D) |d| {
+        const xq = quat.Quat{ .r = x_in[d], .x = x_in[D + d], .y = x_in[2 * D + d], .z = x_in[3 * D + d] };
+        const dyq = quat.Quat{ .r = dx4_out[d], .x = dx4_out[D + d], .y = dx4_out[2 * D + d], .z = dx4_out[3 * D + d] };
+        const rq = quat.so4Fwd(pu.q, qu.q, xq);
+        const pd = (ho[0] * (x_out[d] - rq.r) + ho[1] * (x_out[D + d] - rq.x) + ho[2] * (x_out[2 * D + d] - rq.y) + ho[3] * (x_out[3 * D + d] - rq.z)) * inv_ho2;
+        d_proj[d] = ho[0] * dyq.r + ho[1] * dyq.x + ho[2] * dyq.y + ho[3] * dyq.z;
+        dho[0] += dyq.r * pd; dho[1] += dyq.x * pd; dho[2] += dyq.y * pd; dho[3] += dyq.z * pd;
+        const bw = quat.so4Bwd(pu.q, qu.q, xq, dyq);
+        dx4_in[d] = bw.dx.r; dx4_in[D + d] = bw.dx.x; dx4_in[2 * D + d] = bw.dx.y; dx4_in[3 * D + d] = bw.dx.z;
+        dp = quat.Quat.add(dp, bw.dp);
+        dq = quat.Quat.add(dq, bw.dq);
+    }
+    for (0..4) |s| gbh[4 + s] += dho[s] * 2.0 * quat.sigAlgDeriv(bh[4 + s]);
+    const dpv = quat.unitQuat1Bwd(pu.q, pu.r, dp);
+    const dqv = quat.unitQuat1Bwd(qu.q, qu.r, dq);
+    for (0..3) |j| { gbh[8 + j] += dpv[j]; gbh[11 + j] += dqv[j]; }
+}
+
+inline fn hcPreBwd(bh: []const f32, gbh: []f32, x_in: []const f32, rstd_u: f32, d_xn: []const f32, dx4_in: []f32, D: usize) void {
+    var hp: [4]f32 = undefined;
+    for (0..4) |s| hp[s] = 0.5 * quat.sigAlg(bh[s]);
+    var dot: f32 = 0.0;
+    for (0..D) |d| dot += d_xn[d] * (hp[0] * x_in[d] + hp[1] * x_in[D + d] + hp[2] * x_in[2 * D + d] + hp[3] * x_in[3 * D + d]);
+    const coeff = dot * rstd_u * rstd_u / @as(f32, @floatFromInt(D));
+    var dhp = [_]f32{ 0, 0, 0, 0 };
+    for (0..D) |d| {
+        const u = hp[0] * x_in[d] + hp[1] * x_in[D + d] + hp[2] * x_in[2 * D + d] + hp[3] * x_in[3 * D + d];
+        const du = rstd_u * (d_xn[d] - u * coeff);
+        for (0..4) |s| {
+            dx4_in[s * D + d] += hp[s] * du;
+            dhp[s] += du * x_in[s * D + d];
+        }
+    }
+    for (0..4) |s| gbh[s] += dhp[s] * 0.5 * quat.sigAlgDeriv(bh[s]);
+}
+
 pub const Scratch = struct {
-    x: []f32,
-    x_n: []f32,
-    ug: []f32,
-    y: []f32,
-    a: []f32,
-    q: []f32,
-    al: []f32,
-    kv: []f32,
-    dlt: []f32,
+    x: []f32, x_n: []f32, u: []f32, proj: []f32, ug: []f32, y: []f32, a: []f32, q: []f32, al: []f32, kv: []f32, dlt: []f32,
 
     pub fn init(gpa: std.mem.Allocator, D: usize, M: usize, P: usize) !Scratch {
-        const x = try gpa.alloc(f32, D);
-        errdefer gpa.free(x);
-        const x_n = try gpa.alloc(f32, D);
-        errdefer gpa.free(x_n);
-        const ug = try gpa.alloc(f32, @max(3 * D, P));
-        errdefer gpa.free(ug);
-        const y = try gpa.alloc(f32, D);
-        errdefer gpa.free(y);
-        const a = try gpa.alloc(f32, M);
-        errdefer gpa.free(a);
-        const q = try gpa.alloc(f32, M);
-        errdefer gpa.free(q);
-        const al = try gpa.alloc(f32, M);
-        errdefer gpa.free(al);
-        const kv = try gpa.alloc(f32, D);
-        errdefer gpa.free(kv);
+        const x = try gpa.alloc(f32, 4 * D); errdefer gpa.free(x);
+        const x_n = try gpa.alloc(f32, D); errdefer gpa.free(x_n);
+        const u = try gpa.alloc(f32, D); errdefer gpa.free(u);
+        const proj = try gpa.alloc(f32, D); errdefer gpa.free(proj);
+        const ug = try gpa.alloc(f32, @max(3 * D, P)); errdefer gpa.free(ug);
+        const y = try gpa.alloc(f32, D); errdefer gpa.free(y);
+        const a = try gpa.alloc(f32, M); errdefer gpa.free(a);
+        const q = try gpa.alloc(f32, M); errdefer gpa.free(q);
+        const al = try gpa.alloc(f32, M); errdefer gpa.free(al);
+        const kv = try gpa.alloc(f32, D); errdefer gpa.free(kv);
         const dlt = try gpa.alloc(f32, D);
-        return .{ .x = x, .x_n = x_n, .ug = ug, .y = y, .a = a, .q = q, .al = al, .kv = kv, .dlt = dlt };
+        return .{ .x = x, .x_n = x_n, .u = u, .proj = proj, .ug = ug, .y = y, .a = a, .q = q, .al = al, .kv = kv, .dlt = dlt };
     }
 
     pub fn deinit(self: *Scratch, gpa: std.mem.Allocator) void {
-        gpa.free(self.x);
-        gpa.free(self.x_n);
-        gpa.free(self.ug);
-        gpa.free(self.y);
-        gpa.free(self.a);
-        gpa.free(self.q);
-        gpa.free(self.al);
-        gpa.free(self.kv);
-        gpa.free(self.dlt);
+        gpa.free(self.x); gpa.free(self.x_n); gpa.free(self.u); gpa.free(self.proj); gpa.free(self.ug);
+        gpa.free(self.y); gpa.free(self.a); gpa.free(self.q); gpa.free(self.al); gpa.free(self.kv); gpa.free(self.dlt);
     }
 };
 
@@ -134,6 +183,18 @@ pub const CpuModel = struct {
             for (wgu) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_u);
             for (wdown) |*v| v.* = @floatCast(rng.floatNorm(f64) * std_out);
         }
+        for (0..2 * L) |k| {
+            const bh = W[lay.offBHc(k)..][0..14];
+            const home = (k >> 1) & 3;
+            for (0..4) |s| {
+                const v: f32 = if (s == home) 0.30 else -0.10;
+                bh[s] = v;
+                bh[4 + s] = v;
+            }
+            const sign: f32 = if ((k & 1) == 0) 0.02 else -0.02;
+            bh[8 + (home % 3)] = sign;
+            bh[11 + ((home + 1) % 3)] = -sign;
+        }
         return .{ .lay = lay, .W = W, .h_init = h_init };
     }
 
@@ -167,9 +228,9 @@ pub const CpuModel = struct {
         const d_h = self.lay.dHead();
         const hm = H * m_h;
 
-        @memcpy(s.x, self.W[@as(usize, byte) * D ..][0..D]);
+        for (0..4) |si| @memcpy(s.x[si * D ..][0..D], self.W[@as(usize, byte) * D ..][0..D]);
         for (0..self.lay.L) |l| {
-            _ = quat.rmsNorm(s.x, s.x_n);
+            _ = hcPreFwd(self.W, self.lay, 2 * l, s.x, s.u, s.x_n);
             const W_in = self.W[self.lay.offWIn(l)..];
             const W_out = self.W[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D];
             const bg = self.W[self.lay.offBG(l) .. self.lay.offBG(l) + D];
@@ -204,17 +265,20 @@ pub const CpuModel = struct {
                 }
                 for (0..qd) |k| stQ(s.y, 4 * k, quat.Quat.readoutGateFwd(ldQ(s.ug, D + 4 * k), ldQ(s.y, 4 * k)));
             }
-            for (0..D) |r| s.x[r] += quat.dotSimd(W_out[r * D ..][0..D], s.y);
+            for (0..D) |r| s.proj[r] = quat.dotSimd(W_out[r * D ..][0..D], s.y);
+            hcPostFwd(self.W[self.lay.offBHc(2 * l)..][0..14], s.x, s.proj, s.x, D);
 
             // 0D Q-GLU sub-block (`W_gu [2D, D]`, `W_down [D, D]`)
-            _ = quat.rmsNorm(s.x, s.x_n);
+            _ = hcPreFwd(self.W, self.lay, 2 * l + 1, s.x, s.u, s.x_n);
             const W_gu = self.W[self.lay.offWGu(l) .. self.lay.offWGu(l) + 2 * D * D];
             const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
             for (0..2 * D) |r| s.ug[r] = quat.dotSimd(W_gu[r * D ..][0..D], s.x_n);
             for (0..qd) |k| stQ(s.y, 4 * k, quat.Quat.qgluFwd(ldQ(s.ug, 4 * k), ldQ(s.ug, D + 4 * k)));
-            for (0..D) |r| s.x[r] += quat.dotSimd(W_down[r * D ..][0..D], s.y);
+            for (0..D) |r| s.proj[r] = quat.dotSimd(W_down[r * D ..][0..D], s.y);
+            hcPostFwd(self.W[self.lay.offBHc(2 * l + 1)..][0..14], s.x, s.proj, s.x, D);
         }
-        _ = quat.rmsNorm(s.x, s.x_n);
+        for (0..D) |d| s.u[d] = 0.25 * (s.x[d] + s.x[D + d] + s.x[2 * D + d] + s.x[3 * D + d]);
+        _ = quat.rmsNorm(s.u, s.x_n);
         for (0..256) |v| logits_out[v] = quat.dotSimd(self.W[v * D ..][0..D], s.x_n);
     }
 
@@ -318,18 +382,16 @@ pub const CpuModel = struct {
         std.debug.assert(h_batch.len == self.lay.stateFloats() * B);
         std.debug.assert(grad_accum.len == self.lay.n_total);
 
-        const xs = try gpa.alloc(f32, C * (L + 1) * D);
-        defer gpa.free(xs);
-        const xns = try gpa.alloc(f32, C * (L + 1) * D);
+        const xs4 = try gpa.alloc(f32, C * (2 * L + 1) * 4 * D);
+        defer gpa.free(xs4);
+        const xns = try gpa.alloc(f32, C * (2 * L + 1) * D);
         defer gpa.free(xns);
-        const rstds = try gpa.alloc(f32, C * (L + 1));
+        const rstds = try gpa.alloc(f32, C * (2 * L + 1));
         defer gpa.free(rstds);
-        const xs_mid = try gpa.alloc(f32, C * L * D);
-        defer gpa.free(xs_mid);
-        const xns_mid = try gpa.alloc(f32, C * L * D);
-        defer gpa.free(xns_mid);
-        const rstds_mid = try gpa.alloc(f32, C * L);
-        defer gpa.free(rstds_mid);
+        const xL_avg = try gpa.alloc(f32, C * D);
+        defer gpa.free(xL_avg);
+        const proj_tmp = try gpa.alloc(f32, D);
+        defer gpa.free(proj_tmp);
         const ff_gu = try gpa.alloc(f32, C * L * 2 * D);
         defer gpa.free(ff_gu);
         const ugs = try gpa.alloc(f32, C * L * P_max);
@@ -360,8 +422,12 @@ pub const CpuModel = struct {
         defer gpa.free(dh_1d);
         const dH_2d = try gpa.alloc(f32, n2d * st2d);
         defer gpa.free(dH_2d);
-        const d_x = try gpa.alloc(f32, D);
-        defer gpa.free(d_x);
+        const d_x4 = try gpa.alloc(f32, 4 * D);
+        defer gpa.free(d_x4);
+        const d_x4_nxt = try gpa.alloc(f32, 4 * D);
+        defer gpa.free(d_x4_nxt);
+        const d_proj = try gpa.alloc(f32, D);
+        defer gpa.free(d_proj);
         const d_xn = try gpa.alloc(f32, D);
         defer gpa.free(d_xn);
         const d_y = try gpa.alloc(f32, D);
@@ -387,18 +453,20 @@ pub const CpuModel = struct {
             @memset(d_logits, 0.0);
             for (0..C) |t| {
                 const bt = b * C + t;
-                const x0 = xs[(t * (L + 1)) * D ..][0..D];
+                const x0 = xs4[(t * (2 * L + 1)) * 4 * D ..][0 .. 4 * D];
                 const s_tok = seq[bt];
                 if (s_tok >= 0 and s_tok < 256) {
-                    @memcpy(x0, self.W[@as(usize, @intCast(s_tok)) * D ..][0..D]);
+                    const e_row = self.W[@as(usize, @intCast(s_tok)) * D ..][0..D];
+                    for (0..4) |si| @memcpy(x0[si * D ..][0..D], e_row);
                 } else {
                     @memset(x0, 0.0);
                 }
 
                 for (0..L) |l| {
-                    const x_in = xs[(t * (L + 1) + l) * D ..][0..D];
-                    const xn = xns[(t * (L + 1) + l) * D ..][0..D];
-                    rstds[t * (L + 1) + l] = quat.rmsNorm(x_in, xn);
+                    const k0 = 2 * l;
+                    const x_in = xs4[(t * (2 * L + 1) + k0) * 4 * D ..][0 .. 4 * D];
+                    const xn = xns[(t * (2 * L + 1) + k0) * D ..][0..D];
+                    rstds[t * (2 * L + 1) + k0] = hcPreFwd(self.W, self.lay, k0, x_in, proj_tmp, xn);
 
                     const W_in = self.W[self.lay.offWIn(l)..];
                     const W_out = self.W[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D];
@@ -446,23 +514,29 @@ pub const CpuModel = struct {
                     }
                     const z_off: usize = if (self.lay.is1d(l)) 2 * D else D;
                     for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.readoutGateFwd(ldQ(ug, z_off + 4 * k), ldQ(y, 4 * k)));
-                    const x_mid = xs_mid[(t * L + l) * D ..][0..D];
-                    const xn_mid = xns_mid[(t * L + l) * D ..][0..D];
-                    for (0..D) |r| x_mid[r] = x_in[r] + quat.dotSimd(W_out[r * D ..][0..D], y_g);
-                    rstds_mid[t * L + l] = quat.rmsNorm(x_mid, xn_mid);
+                    for (0..D) |r| proj_tmp[r] = quat.dotSimd(W_out[r * D ..][0..D], y_g);
+                    const x_mid = xs4[(t * (2 * L + 1) + k0 + 1) * 4 * D ..][0 .. 4 * D];
+                    hcPostFwd(self.W[self.lay.offBHc(k0)..][0..14], x_in, proj_tmp, x_mid, D);
+
+                    const k1 = k0 + 1;
+                    const xn_mid = xns[(t * (2 * L + 1) + k1) * D ..][0..D];
+                    rstds[t * (2 * L + 1) + k1] = hcPreFwd(self.W, self.lay, k1, x_mid, proj_tmp, xn_mid);
 
                     const W_gu = self.W[self.lay.offWGu(l) .. self.lay.offWGu(l) + 2 * D * D];
                     const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gu = ff_gu[(t * L + l) * 2 * D ..][0 .. 2 * D];
                     for (0..2 * D) |r| gu[r] = quat.dotSimd(W_gu[r * D ..][0..D], xn_mid);
                     for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.qgluFwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k)));
-                    const x_next = xs[(t * (L + 1) + l + 1) * D ..][0..D];
-                    for (0..D) |r| x_next[r] = x_mid[r] + quat.dotSimd(W_down[r * D ..][0..D], y_g);
+                    for (0..D) |r| proj_tmp[r] = quat.dotSimd(W_down[r * D ..][0..D], y_g);
+                    const x_next = xs4[(t * (2 * L + 1) + k1 + 1) * 4 * D ..][0 .. 4 * D];
+                    hcPostFwd(self.W[self.lay.offBHc(k1)..][0..14], x_mid, proj_tmp, x_next, D);
                 }
 
-                const xL = xs[(t * (L + 1) + L) * D ..][0..D];
-                const xnL = xns[(t * (L + 1) + L) * D ..][0..D];
-                rstds[t * (L + 1) + L] = quat.rmsNorm(xL, xnL);
+                const xL4 = xs4[(t * (2 * L + 1) + 2 * L) * 4 * D ..][0 .. 4 * D];
+                const xLa = xL_avg[t * D ..][0..D];
+                for (0..D) |d| xLa[d] = 0.25 * (xL4[d] + xL4[D + d] + xL4[2 * D + d] + xL4[3 * D + d]);
+                const xnL = xns[(t * (2 * L + 1) + 2 * L) * D ..][0..D];
+                rstds[t * (2 * L + 1) + 2 * L] = quat.rmsNorm(xLa, xnL);
 
                 loss_nats_out[bt] = 0.0;
                 for (0..4) |mh| {
@@ -511,51 +585,59 @@ pub const CpuModel = struct {
                 const bt = b * C + t;
 
                 @memset(d_xn, 0.0);
-                const xnL = xns[(t * (L + 1) + L) * D ..][0..D];
+                const xnL = xns[(t * (2 * L + 1) + 2 * L) * D ..][0..D];
                 for (0..4) |mh| {
                     const dl = d_logits[(t * 4 + mh) * 256 ..][0..256];
                     quat.hamiltonUnitMul(mh, xnL, y_g);
                     linearBwd(self.W, grad_accum, dl, y_g, d_y, 256, D);
                     quat.hamiltonUnitConjAdd(mh, d_y, d_xn);
                 }
-                @memset(d_x, 0.0);
-                quat.rmsNormBwdAdd(xs[(t * (L + 1) + L) * D ..][0..D], rstds[t * (L + 1) + L], d_xn, d_x);
+                @memset(d_proj, 0.0);
+                quat.rmsNormBwdAdd(xL_avg[t * D ..][0..D], rstds[t * (2 * L + 1) + 2 * L], d_xn, d_proj);
+                for (0..4) |si| for (0..D) |d| { d_x4[si * D + d] = 0.25 * d_proj[d]; };
 
                 var l_idx: usize = L;
                 while (l_idx > 0) {
                     l_idx -= 1;
                     const l = l_idx;
+                    const k0 = 2 * l;
+                    const k1 = k0 + 1;
                     const W_in = self.W[self.lay.offWIn(l)..];
                     const gW_in = grad_accum[self.lay.offWIn(l)..];
                     const W_out = self.W[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D];
                     const gW_out = grad_accum[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D];
                     const bg = self.W[self.lay.offBG(l) .. self.lay.offBG(l) + D];
                     const gbg = grad_accum[self.lay.offBG(l) .. self.lay.offBG(l) + D];
-                    const xn = xns[(t * (L + 1) + l) * D ..][0..D];
+                    const xn = xns[(t * (2 * L + 1) + k0) * D ..][0..D];
                     const ug = ugs[(t * L + l) * P_max ..][0..P_max];
                     const y = ys[(t * L + l) * D ..][0..D];
 
                     // 0D Q-GLU backward
-                    const x_mid = xs_mid[(t * L + l) * D ..][0..D];
-                    const xn_mid = xns_mid[(t * L + l) * D ..][0..D];
+                    const x_mid = xs4[(t * (2 * L + 1) + k1) * 4 * D ..][0 .. 4 * D];
+                    const x_nxt = xs4[(t * (2 * L + 1) + k1 + 1) * 4 * D ..][0 .. 4 * D];
+                    const xn_mid = xns[(t * (2 * L + 1) + k1) * D ..][0..D];
                     const W_gu = self.W[self.lay.offWGu(l) .. self.lay.offWGu(l) + 2 * D * D];
                     const gW_gu = grad_accum[self.lay.offWGu(l) .. self.lay.offWGu(l) + 2 * D * D];
                     const W_down = self.W[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gW_down = grad_accum[self.lay.offWDown(l) .. self.lay.offWDown(l) + D * D];
                     const gu = ff_gu[(t * L + l) * 2 * D ..][0 .. 2 * D];
+                    hcPostBwd(self.W[self.lay.offBHc(k1)..][0..14], grad_accum[self.lay.offBHc(k1)..][0..14], x_mid, x_nxt, d_x4, d_x4_nxt, d_proj, D);
                     for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.qgluFwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k)));
-                    linearBwd(W_down, gW_down, d_x, y_g, d_y, D, D);
+                    linearBwd(W_down, gW_down, d_proj, y_g, d_y, D, D);
                     for (0..qd) |k| {
                         const bw = quat.Quat.qgluBwd(ldQ(gu, 4 * k), ldQ(gu, D + 4 * k), ldQ(d_y, 4 * k));
                         stQ(d_ug, 4 * k, bw.dz);
                         stQ(d_ug, D + 4 * k, bw.du);
                     }
                     linearBwd(W_gu, gW_gu, d_ug, xn_mid, d_xn, 2 * D, D);
-                    quat.rmsNormBwdAdd(x_mid, rstds_mid[t * L + l], d_xn, d_x);
+                    hcPreBwd(self.W[self.lay.offBHc(k1)..][0..14], grad_accum[self.lay.offBHc(k1)..][0..14], x_mid, rstds[t * (2 * L + 1) + k1], d_xn, d_x4_nxt, D);
+                    @memcpy(d_x4, d_x4_nxt);
 
+                    const x_in = xs4[(t * (2 * L + 1) + k0) * 4 * D ..][0 .. 4 * D];
+                    hcPostBwd(self.W[self.lay.offBHc(k0)..][0..14], grad_accum[self.lay.offBHc(k0)..][0..14], x_in, x_mid, d_x4, d_x4_nxt, d_proj, D);
                     const z_off: usize = if (self.lay.is1d(l)) 2 * D else D;
                     for (0..qd) |k| stQ(y_g, 4 * k, quat.Quat.readoutGateFwd(ldQ(ug, z_off + 4 * k), ldQ(y, 4 * k)));
-                    linearBwd(W_out, gW_out, d_x, y_g, d_y, D, D);
+                    linearBwd(W_out, gW_out, d_proj, y_g, d_y, D, D);
                     const rows_act_l = self.lay.activeWInRows(l);
                     @memset(d_ug[0..rows_act_l], 0.0);
                     for (0..qd) |k| {
@@ -702,13 +784,14 @@ pub const CpuModel = struct {
                         linearBwd(W_in, gW_in, d_ug, xn, d_xn, rows_act, D);
                     }
 
-                    quat.rmsNormBwdAdd(xs[(t * (L + 1) + l) * D ..][0..D], rstds[t * (L + 1) + l], d_xn, d_x);
+                    hcPreBwd(self.W[self.lay.offBHc(k0)..][0..14], grad_accum[self.lay.offBHc(k0)..][0..14], x_in, rstds[t * (2 * L + 1) + k0], d_xn, d_x4_nxt, D);
+                    @memcpy(d_x4, d_x4_nxt);
                 }
 
                 const s_tok = seq[bt];
                 if (s_tok >= 0 and s_tok < 256) {
                     const ge_in = grad_accum[@as(usize, @intCast(s_tok)) * D ..][0..D];
-                    for (0..D) |j| ge_in[j] += d_x[j];
+                    for (0..D) |j| ge_in[j] += d_x4[j] + d_x4[D + j] + d_x4[2 * D + j] + d_x4[3 * D + j];
                 }
             }
         }

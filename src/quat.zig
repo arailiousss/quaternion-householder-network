@@ -266,3 +266,20 @@ pub inline fn hamiltonUnitConjAdd(h: usize, src: []const f32, dst: []f32) void {
         for (0..4) |j| dst[4 * k + j] += out[j];
     }
 }
+
+pub inline fn sigAlg(z: f32) f32 { return 0.5 * (1.0 + z / @sqrt(1.0 + z * z)); }
+pub inline fn sigAlgDeriv(z: f32) f32 { const r = 1.0 / @sqrt(1.0 + z * z); return 0.5 * r * r * r; }
+pub inline fn unitQuat1(vx: f32, vy: f32, vz: f32) struct { q: Quat, r: f32 } {
+    const r = 1.0 / @sqrt(1.0 + vx * vx + vy * vy + vz * vz);
+    return .{ .q = .{ .r = r, .x = vx * r, .y = vy * r, .z = vz * r }, .r = r };
+}
+pub inline fn unitQuat1Bwd(qh: Quat, r: f32, dqh: Quat) [3]f32 {
+    const dot = dqh.r * qh.r + dqh.x * qh.x + dqh.y * qh.y + dqh.z * qh.z;
+    return .{ r * (dqh.x - dot * qh.x), r * (dqh.y - dot * qh.y), r * (dqh.z - dot * qh.z) };
+}
+pub inline fn so4Fwd(p: Quat, q: Quat, x: Quat) Quat { return Quat.mul(Quat.mul(p, x), q); }
+pub inline fn so4Bwd(p: Quat, q: Quat, x: Quat, dy: Quat) struct { dx: Quat, dp: Quat, dq: Quat } {
+    const b2 = Quat.mulBwd(Quat.mul(p, x), q, dy);
+    const b1 = Quat.mulBwd(p, x, b2.da);
+    return .{ .dx = b1.db, .dp = b1.da, .dq = b2.db };
+}

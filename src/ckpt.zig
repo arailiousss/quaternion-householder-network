@@ -57,7 +57,7 @@ pub const Layout = struct {
         const base_W_out = base_W_in + sum_win;
         const base_W_ffn = base_W_out + L * D * D;
         const n_decay = base_W_ffn + L * 3 * D * D;
-        const n_total = n_decay + L * D;
+        const n_total = n_decay + L * D + 2 * L * 16;
         return .{
             .D = D,
             .L = L,
@@ -152,6 +152,9 @@ pub const Layout = struct {
     }
     pub inline fn offBG(self: Layout, l: usize) usize {
         return self.n_decay + l * self.D;
+    }
+    pub inline fn offBHc(self: Layout, k: usize) usize {
+        return self.n_decay + self.L * self.D + k * 16;
     }
     pub inline fn layerStateFloats(self: Layout, l: usize) usize {
         return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead();
@@ -300,6 +303,10 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h:
         const nm = std.fmt.bufPrint(&name_buf, "layers.{d}.b_g", .{l}) catch unreachable;
         try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nm, &.{lay.D}, W[lay.offBG(l)..][0..lay.D]);
     }
+    for (0..2 * lay.L) |k| {
+        const nb = std.fmt.bufPrint(&name_buf, "hc.{d}.b_hc", .{k}) catch unreachable;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, nb, &.{16}, W[lay.offBHc(k)..][0..16]);
+    }
     if (!zero_h and root_obj.get("h_init") != null) {
         try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, "h_init", &.{lay.stateFloats()}, h_init);
     }
@@ -337,6 +344,10 @@ pub fn saveWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, lay: La
     for (0..lay.L) |l| {
         const b0 = lay.offBG(l) * @sizeOf(f32);
         try hdr.print(gpa, ",\"layers.{d}.b_g\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, b0, b0 + lay.D * @sizeOf(f32) });
+    }
+    for (0..2 * lay.L) |k| {
+        const bb = lay.offBHc(k) * @sizeOf(f32);
+        try hdr.print(gpa, ",\"hc.{d}.b_hc\":{{\"dtype\":\"F32\",\"shape\":[16],\"data_offsets\":[{d},{d}]}}", .{ k, bb, bb + 16 * @sizeOf(f32) });
     }
     if (h_init) |h| {
         std.debug.assert(h.len == lay.stateFloats());

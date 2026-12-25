@@ -49,6 +49,12 @@ fn writeBlockDiagLayer(
             }
         }
     }
+    for (0..2) |sub| {
+        const sk = 2 * sl + sub;
+        const dk = 2 * dl + sub;
+        const sc_hc: f32 = if (wout_scale < 0.4) 0.0 else 0.5;
+        for (0..14) |r| dst.W[dst.lay.offBHc(dk) + r] = sc_hc * (src_a.W[src_a.lay.offBHc(sk) + r] + src_b.W[src_b.lay.offBHc(sk) + r]);
+    }
 
     if (is_1d) {
         // W_u (0..D), W_z (2D..3D), and W_out block diagonal [ds, ds] (+) [ds, ds]

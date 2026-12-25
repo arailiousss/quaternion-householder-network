@@ -227,7 +227,7 @@ const GpuMuonOptimizer = struct {
             .d_r_state = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_c_state = eng.perm_arena.alloc(lay.D * @sizeOf(f32)),
             .d_inv_mean_c = eng.perm_arena.alloc(4 * @sizeOf(f32)),
-            .d_vb_state = eng.perm_arena.alloc(lay.L * lay.D * @sizeOf(f32)),
+            .d_vb_state = eng.perm_arena.alloc((lay.n_total - lay.n_decay) * @sizeOf(f32)),
             .d_partial_sq = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_scale_norm = eng.perm_arena.alloc(8 * @sizeOf(f32)),
             .groups = groups,
@@ -260,7 +260,7 @@ const GpuMuonOptimizer = struct {
         cu.checkCu(cu.cuMemsetD32Async(self.d_r_state, 0, 256, eng.stream), "z muon r");
         cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, self.lay.D, eng.stream), "z muon c");
         cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 4, eng.stream), "z muon im");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.L * self.lay.D, eng.stream), "z muon vb");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_total - self.lay.n_decay, eng.stream), "z muon vb");
         cu.checkCu(cu.cuMemsetD32Async(self.d_scale_norm, 0, 8, eng.stream), "z muon sn");
     }
 
@@ -374,7 +374,7 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
         cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_c_state, D, cfg.beta2 }, "radam_c");
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
-        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
+        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
