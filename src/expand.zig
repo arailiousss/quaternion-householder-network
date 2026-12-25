@@ -50,10 +50,31 @@ fn writeBlockDiagLayer(
         }
     }
     for (0..2) |sub| {
-        const sk = 2 * sl + sub;
-        const dk = 2 * dl + sub;
+        const sk = 2 * sl + sub; const dk = 2 * dl + sub;
         const sc_hc: f32 = if (wout_scale < 0.4) 0.0 else 0.5;
         for (0..14) |r| dst.W[dst.lay.offBHc(dk) + r] = sc_hc * (src_a.W[src_a.lay.offBHc(sk) + r] + src_b.W[src_b.lay.offBHc(sk) + r]);
+    }
+    if (src_a.lay.isSparse2d(sl)) {
+        const ss = src_a.lay.idxSparse2d(sl); const ds_idx = dst.lay.idxSparse2d(dl);
+        const dss = src_a.lay.d_s; const dsb = dst.lay.d_s;
+        std.debug.assert(dsb == 2 * dss);
+        const d_sq = dst.lay.offWSq(ds_idx); const d_so = dst.lay.offWSo(ds_idx);
+        @memset(dst.W[d_sq .. d_sq + 2 * dsb * db], 0.0);
+        for (0..dss) |r| for (0..ds) |c| {
+            dst.W[d_sq + r * db + c] = src_a.W[src_a.lay.offWSq(ss) + r * ds + c];
+            dst.W[d_sq + (dss + r) * db + (ds + c)] = src_b.W[src_b.lay.offWSq(ss) + r * ds + c];
+            dst.W[d_so + r * db + c] = src_a.W[src_a.lay.offWSo(ss) + r * ds + c] * wout_scale;
+            dst.W[d_so + (dss + r) * db + (ds + c)] = src_b.W[src_b.lay.offWSo(ss) + r * ds + c] * wout_scale;
+        };
+        const sr_s = src_a.lay.s_rows;
+        for (0..sr_s) |row| for (0..2) |dup| {
+            const dst_row = dst.lay.offMS(ds_idx) + (dup * sr_s + row) * 2 * dsb;
+            const ar = src_a.lay.offMS(ss) + row * 2 * dss; const br = src_b.lay.offMS(ss) + row * 2 * dss;
+            @memcpy(dst.W[dst_row..][0..dss], src_a.W[ar..][0..dss]);
+            @memcpy(dst.W[dst_row + dss ..][0..dss], src_b.W[br..][0..dss]);
+            @memcpy(dst.W[dst_row + dsb ..][0..dss], src_a.W[ar + dss ..][0..dss]);
+            @memcpy(dst.W[dst_row + dsb + dss ..][0..dss], src_b.W[br + dss ..][0..dss]);
+        };
     }
 
     if (is_1d) {
@@ -214,6 +235,10 @@ pub fn expandBlockDiag2x(
             for (dst.W[d_wout .. d_wout + db * db]) |*w| w.* *= upper_wout_scale;
             const d_wdown = dst.lay.offWDown(l);
             for (dst.W[d_wdown .. d_wdown + db * db]) |*w| w.* *= upper_wout_scale;
+            if (dst.lay.isSparse2d(l)) {
+                const d_so = dst.lay.offWSo(dst.lay.idxSparse2d(l));
+                for (dst.W[d_so .. d_so + dst.lay.d_s * db]) |*w| w.* *= upper_wout_scale;
+            }
         }
     }
 }

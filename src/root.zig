@@ -192,14 +192,14 @@ test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state size
     const l2 = ckpt.Layout.compute(t2.D, t2.L, t2.M);
     const l3 = ckpt.Layout.compute(t3.D, t3.L, t3.M);
     const l4 = ckpt.Layout.compute(t4.D, t4.L, t4.M);
-    try std.testing.expectEqual(@as(usize, 931_987_456 + 64 * 16), l1.n_total);
-    try std.testing.expectEqual(@as(usize, 7_451_443_200 + 128 * 16), l2.n_total);
-    try std.testing.expectEqual(@as(usize, 59_600_011_264 + 256 * 16), l3.n_total);
-    try std.testing.expectEqual(@as(usize, 476_783_312_896 + 512 * 16), l4.n_total);
-    try std.testing.expectEqual(@as(usize, 8_585_216), l1.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 34_340_864), l2.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 137_363_456), l3.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 549_453_824), l4.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 931_987_456 + 64 * 16 + 8 * (2 * 256 * 2048 + 32_768 * 512)), l1.n_total);
+    try std.testing.expectEqual(@as(usize, 7_451_443_200 + 128 * 16 + 16 * (2 * 512 * 4096 + 65_536 * 1024)), l2.n_total);
+    try std.testing.expectEqual(@as(usize, 59_600_011_264 + 256 * 16 + 32 * (2 * 1024 * 8192 + 131_072 * 2048)), l3.n_total);
+    try std.testing.expectEqual(@as(usize, 476_783_312_896 + 512 * 16 + 64 * (2 * 2048 * 16384 + 262_144 * 4096)), l4.n_total);
+    try std.testing.expectEqual(@as(usize, 8_585_216 + 24), l1.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 34_340_864 + 24), l2.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 137_363_456 + 24), l3.stateFloats() * 4);
+    try std.testing.expectEqual(@as(usize, 549_453_824 + 24), l4.stateFloats() * 4);
     for ([_]ckpt.Layout{ l1, l2, l3, l4 }, [_]usize{ 4, 8, 16, 32 }) |lay, exp_h| {
         try std.testing.expectEqual(exp_h, lay.nHeads());
         try std.testing.expectEqual(@as(usize, 128), lay.mHead());
@@ -308,6 +308,7 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const dummy_grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(dummy_grad);
 
+    for (model.W[model.lay.offMS(0)..][0 .. model.lay.s_rows * 2 * model.lay.d_s], 0..) |*v, i| if (v.* == 0.0) { v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.2; };
     @memset(st, 0.0);
     @memset(grad, 0.0);
     _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
@@ -315,6 +316,9 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const H3 = model.lay.nHeads();
     const hm3 = H3 * model.lay.mHead();
     const wg3 = model.lay.wgRows();
+    var win_probe: u64 = 0;
+    for (seq[0..4]) |sb| win_probe = (win_probe << 8) | @as(u64, @intCast(sb));
+    const ms_row_probe = quat.hashByteSuffix(win_probe, quat.S2D_LENS[2], quat.S2D_SEEDS[2], @intCast(model.lay.s_rows - 1));
     const probe_indices = [_]usize{
         @as(usize, 'i') * D + 3,
         model.lay.offWIn(0) + 5,
@@ -334,6 +338,10 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offBHc(1) + 6,
         model.lay.offBHc(1) + 10,
         model.lay.offBHc(1) + 13,
+        model.lay.offWSq(0) + 2 * D + 5,
+        model.lay.offWSo(0) + 1 * D + 7,
+        model.lay.offMS(0) + @as(usize, ms_row_probe) * 2 * model.lay.d_s + 1,
+        model.lay.offMS(0) + @as(usize, ms_row_probe) * 2 * model.lay.d_s + model.lay.d_s + 2,
         model.lay.offWIn(2) + 7,
         model.lay.offWIn(2) + D * D + 2,
         model.lay.offWIn(2) + (2 * D + 3) * D + 3,
@@ -693,7 +701,7 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     defer s1.deinit(gpa);
     var s2 = try expand.expandBlockDiagVH(gpa, &s1, &s1, &s1, &s1);
     defer s2.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 14_700_544 + 16 * 16), s2.lay.n_total);
+    try std.testing.expectEqual(@as(usize, 14_700_544 + 16 * 16 + 2 * (2 * 64 * 512 + 8_192 * 128)), s2.lay.n_total);
     var logits: [256]f32 = undefined;
     const bpb = try s2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);

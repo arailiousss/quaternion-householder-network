@@ -283,3 +283,20 @@ pub inline fn so4Bwd(p: Quat, q: Quat, x: Quat, dy: Quat) struct { dx: Quat, dp:
     const b1 = Quat.mulBwd(p, x, b2.da);
     return .{ .dx = b1.db, .dp = b1.da, .dq = b2.db };
 }
+
+pub const S2D_BANKS: usize = 4;
+pub const S2D_LENS: [S2D_BANKS]u32 = .{ 2, 3, 4, 6 };
+pub const S2D_SEEDS: [S2D_BANKS]u64 = .{ 0x9E37_79B9_7F4A_7C15, 0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB, 0xD6E8_FEB8_6659_FD93 };
+pub inline fn hashByteSuffix(win: u64, n_bytes: u32, seed: u64, mask: u32) u32 {
+    var h: u64 = ((win << @intCast((8 - n_bytes) * 8)) ^ seed) *% 0x9E37_79B9_7F4A_7C15;
+    h ^= h >> 30;
+    h *%= 0xBF58_476D_1CE4_E5B9;
+    return @as(u32, @truncate(h ^ (h >> 27))) & mask;
+}
+pub inline fn sparse2dGateFwd(q: Quat, k: Quat, v: Quat) Quat { return Quat.qgluFwd(Quat.mul(q.conj(), k), v); }
+pub inline fn sparse2dGateBwd(q: Quat, k: Quat, v: Quat, dout: Quat) struct { dq: Quat, dk: Quat, dv: Quat } {
+    const qc = q.conj();
+    const gb = Quat.qgluBwd(Quat.mul(qc, k), v, dout);
+    const mb = Quat.mulBwd(qc, k, gb.dz);
+    return .{ .dq = mb.da.conj(), .dk = mb.db, .dv = gb.du };
+}

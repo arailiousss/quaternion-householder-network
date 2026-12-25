@@ -99,7 +99,7 @@ const MatGroup = struct {
 const GpuMuonOptimizer = struct {
     const cu = @import("cuda.zig");
     const gpu = @import("gpu.zig");
-    const MAX_GROUPS: usize = 6;
+    const MAX_GROUPS: usize = 8;
 
     lay: ckpt.Layout,
     d_m_f32: cu.CUdeviceptr,
@@ -107,6 +107,7 @@ const GpuMuonOptimizer = struct {
     d_c_state: cu.CUdeviceptr,
     d_inv_mean_c: cu.CUdeviceptr,
     d_vb_state: cu.CUdeviceptr,
+    d_vs_state: cu.CUdeviceptr,
     d_partial_sq: cu.CUdeviceptr,
     d_scale_norm: cu.CUdeviceptr,
     groups: [MAX_GROUPS]MatGroup = @splat(.{}),
@@ -146,6 +147,11 @@ const GpuMuonOptimizer = struct {
             push(op_R, op_off, op_layer, &k, D, lay.offWGate(l), l);
             push(op_R, op_off, op_layer, &k, D, lay.offWUp(l), l);
             push(op_R, op_off, op_layer, &k, D, lay.offWDown(l), l);
+            if (lay.isSparse2d(l)) {
+                const si = lay.idxSparse2d(l);
+                push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSq(si), l);
+                push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSo(si), l);
+            }
             const wo = lay.offWIn(l);
             if (lay.is1d(l)) {
                 push(op_R, op_off, op_layer, &k, D, wo, l);
@@ -223,11 +229,12 @@ const GpuMuonOptimizer = struct {
 
         var self = GpuMuonOptimizer{
             .lay = lay,
-            .d_m_f32 = eng.perm_arena.alloc(lay.n_total * @sizeOf(f32)),
+            .d_m_f32 = eng.perm_arena.alloc(lay.n_dense * @sizeOf(f32)),
             .d_r_state = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_c_state = eng.perm_arena.alloc(lay.D * @sizeOf(f32)),
             .d_inv_mean_c = eng.perm_arena.alloc(4 * @sizeOf(f32)),
-            .d_vb_state = eng.perm_arena.alloc((lay.n_total - lay.n_decay) * @sizeOf(f32)),
+            .d_vb_state = eng.perm_arena.alloc((lay.n_dense - lay.n_decay) * @sizeOf(f32)),
+            .d_vs_state = eng.perm_arena.alloc(@max(@as(usize, 1), lay.nSparse2d() * lay.s_rows) * @sizeOf(f32)),
             .d_partial_sq = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_scale_norm = eng.perm_arena.alloc(8 * @sizeOf(f32)),
             .groups = groups,
@@ -256,11 +263,12 @@ const GpuMuonOptimizer = struct {
     }
 
     pub fn zeroState(self: *GpuMuonOptimizer, eng: *const gpu.GpuEngine) void {
-        cu.checkCu(cu.cuMemsetD32Async(self.d_m_f32, 0, self.lay.n_total, eng.stream), "z muon m");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_m_f32, 0, self.lay.n_dense, eng.stream), "z muon m");
         cu.checkCu(cu.cuMemsetD32Async(self.d_r_state, 0, 256, eng.stream), "z muon r");
         cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, self.lay.D, eng.stream), "z muon c");
         cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 4, eng.stream), "z muon im");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_total - self.lay.n_decay, eng.stream), "z muon vb");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z muon vb");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_vs_state, 0, @max(@as(usize, 1), self.lay.nSparse2d() * self.lay.s_rows), eng.stream), "z muon vs");
         cu.checkCu(cu.cuMemsetD32Async(self.d_scale_norm, 0, 8, eng.stream), "z muon sn");
     }
 
@@ -365,16 +373,20 @@ const GpuMuonOptimizer = struct {
         const sigma0_sq: f32 = cfg.eps * cfg.eps;
         const n_emb: u32 = 256 * D;
         const n_dec: u32 = @intCast(self.lay.n_decay);
-        const n_bias: u32 = @intCast(self.lay.n_total - self.lay.n_decay);
+        const n_bias: u32 = @intCast(self.lay.n_dense - self.lay.n_decay);
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
-        // 1. Factored Resolvent Adam on E[256, D] and b_g[L, D] + fused grad-norm accumulation
+        // 1. Factored Resolvent Adam on E[256, D], b_g[L, D], b_hc[2L, 16] + Sparse Row-Wise Adagrad on M_s
         cu.checkCu(cu.cuMemsetD32Async(self.d_partial_sq, 0, 256, eng.stream), "z gsq");
         cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
         cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_c_state, D, cfg.beta2 }, "radam_c");
         cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
+        const n_srows: u32 = @intCast(self.lay.nSparse2d() * self.lay.s_rows);
+        if (n_srows > 0) {
+            cu.launch(eng.k.sparse_2d_adagrad_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), 5.0 * cfg.lr, @as(f32, 1.0e-8) }, "s2d_adagrad");
+        }
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
