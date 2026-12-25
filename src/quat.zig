@@ -1,4 +1,4 @@
-//! Core Quaternion (`H`) algebra, dissipative Cayley map, `2D`/`1D` Householder-Cayley recurrence, and `0D Q-GLU`.
+//! Core Quaternion (`H`) algebra, dissipative Cayley map, `2D`/`1D` Householder-Cayley, `0D Q-GLU`, `SO(4)` mHC, Static Engram, and Born-Cayley `k=4`.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
 //!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)

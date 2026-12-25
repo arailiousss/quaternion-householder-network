@@ -1,4 +1,4 @@
-//! Resolvent Muon (`PE-3+1`: 3x Quintic + 1x Cubic, `15 D^3`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`).
+//! Resolvent Muon (`PE-3+1`: 3x Quintic + 1x Cubic, `15 D^3`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`, `b_hc`) + Sparse Adagrad (`M_s`).
 //! Zero warmup, zero gradient clipping, zero `b_g` clamps.
 
 const std = @import("std");

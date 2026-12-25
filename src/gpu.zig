@@ -1,6 +1,6 @@
 //! Minimal CUDA Engine & Direct Multi-Chunk `C_CHUNK = 32` Compact WY Tensor-Core Solver (`src/gpu.zig`).
 //!
-//! Pure canonical `1D` Quaternion Cayley + `2D` Real Per-Slot Householder + Quaternion Readout architecture — zero dead ablations, zero clamps.
+//! Pure canonical `1D` Cayley + `2D` Householder + `0D` Q-GLU + Static Engram + Reversible FP32 `SO(4)` mHC + Born-Cayley `k=4` — zero `exp()`, zero clamps.
 //! Any tile `C = 32 * n_ch` (`C = 32, 64, 128, 256, ...`) steps exact `32 x 32` Compact WY chunks directly with zero `m_h x m_h` tree expansion.
 
 const std = @import("std");
@@ -572,7 +572,7 @@ pub const GpuModel = struct {
             cu.launch(eng.k.mhc_post_pre_fwd_bf16, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X4, p1_ptr, self.ptrWF32(self.lay.offBHc(k1)), if (is_last != 0) @as(cu.CUdeviceptr, 0) else self.ptrWF32(self.lay.offBHc(k1 + 1)), d_Xn + (k1 + 1) * td_bf16, d_rstd + (k1 + 1) * t_f32, if (is_last != 0) d_X_final else @as(cu.CUdeviceptr, 0), T, D, is_last }, "mhc_pp1");
         }
 
-        // 3. Logits + Softmax CE (Hamilton-4 Native MTP when training: 0 extra params, 0 extra peak VRAM)
+        // 3. Logits + Born-Cayley k=4 CE (zero exp; Hamilton-4 Native MTP when training: 0 extra params, 0 extra peak VRAM)
         const d_Xn_L = d_Xn + 2 * l_u * td_bf16;
         const d_rstd_L = d_rstd + 2 * l_u * t_f32;
         const mtp_mark = eng.work_arena.mark();

@@ -361,7 +361,7 @@ pub const CpuModel = struct {
     }
 
     /// Exact analytical FP32 batch BPTT reference matching tight GPU per-layer state layout (`1D: [B, D]`, `2D: [H, B, m_h, d_h]`)
-    /// and unnormalized per-valid-token `softmax_ce_fwd_bwd` scaling (`tgt < 0` masked to 0).
+    /// and unnormalized per-valid-token Born-Cayley `k=4` (`softmax_ce_fwd_bwd`) scaling (`tgt < 0` masked to 0).
     pub fn backwardBatch(
         self: *const CpuModel,
         gpa: std.mem.Allocator,

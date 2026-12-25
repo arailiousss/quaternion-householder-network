@@ -1,14 +1,13 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`37` kernels — zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`43` kernels — zero `exp()`, zero dead ablations).
 //!
-//!   - Common (12):    f32_to_bf16, embed_rms_norm_fwd_bf16, embed_grad_tile_f32,
-//!                     residual_add_rms_norm_fwd_bf16, rms_norm_bwd_add_f32,
-//!                     reduce_rows_add_f32, softmax_ce_fwd_bwd, hamilton_{e_expand_bf16,de_fold_f32},
-//!                     quat_readout_bwd, qglu_{fwd,bwd}_bf16.
+//!   - Common + mHC + Engram (17): f32_to_bf16, mhc_{embed_pre0_fwd_bf16,post_pre_fwd_bf16,top_bwd_f32,pre_post_bwd,pre0_embed_bwd_f32},
+//!                     embed_grad_tile_f32, reduce_rows_add_f32, softmax_ce_fwd_bwd (Born-Cayley k=4), hamilton_{e_expand_bf16,de_fold_f32},
+//!                     qglu_{fwd,bwd}_bf16, sparse_2d_{advance_win,fwd_bf16,bwd_f32}, quat_readout_bwd.
 //!   - 1D Cayley (6):  quat_1d_{fwd,bwd}_{pass1,interchunk,emit}.
 //!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_wy_{fwd,bwd}_fused,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
 //!   - RTRL (2):       rtrl_q1d_fused_update, rtrl_q2d_chunk_fused.
-//!   - Optimizer (9): finalize_step_telemetry, resolvent_adam_*, muon_*.
+//!   - Optimizer (10): finalize_step_telemetry, resolvent_adam_*, muon_*, sparse_2d_adagrad_upd.
 
 const LOG2_E: f32 = 1.4426950408889634;
 const LN_2: f32 = 0.6931471805599453;

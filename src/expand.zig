@@ -3,8 +3,8 @@
 //! Maps four tier-`k` checkpoints `(lo_a, lo_b, hi_a, hi_b)` at `(D, L, M)` into
 //! one tier-`(k+1)` checkpoint at `(2D, 2L, 2M)` with exact dyadic scale alignment:
 //!   - `E = 0.5 * [E_{lo_a} || E_{lo_b}]` (`2 * 0.5 = 1.0` exact logit temperature)
-//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b` with `W_out *= 0.5` (exact residual match to `E`)
-//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out *= 0.25` (`0.5` width x `0.5` depth)
+//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b` with `W_out/W_down/W_so *= 0.5`, averaged `SO(4)` `b_hc`, modulo-doubled `M_s`
+//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out/W_down/W_so *= 0.25`, identity `SO(4)` `b_hc = 0`, modulo-doubled `M_s`
 
 const std = @import("std");
 const ckpt = @import("ckpt.zig");

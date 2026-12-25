@@ -1,8 +1,8 @@
-//! Quaternion Householder Network (`qhn`) — canonical `3:1` (`1D-1D-1D-2D`) core architecture.
+//! Quaternion Householder Network (`qhn` v0.3.0) — canonical `3:1` (`1D-1D-1D-2D`) + `SO(4)` mHC + Static Engram + Born-Cayley `k=4`.
 //!   Part 1: Master Equation + CPU reference + `.safetensors` (`quat`, `ckpt`, `cpu`).
 //!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
-//!   Part 4: `Resolvent Muon NS-5` + Spectral-uP + `phi^(-age_l)` (`optim`).
+//!   Part 4: `Resolvent Muon PE-3+1` + Spectral-uP + `phi^(-age_l)` + Sparse Adagrad (`optim`).
 //!   Part 5: Lossless `4:1` block-diagonal dyadic expansion (`expand`).
 //!   Part 6: 4-gate validity suite (`bench`) + minimal CLI (`main.zig`).
 
@@ -585,7 +585,7 @@ test "Part 4A: depth-geometric LR decay phi^(-age_l) and stableRank invariants" 
     }
 }
 
-test "Part 4B: Resolvent Muon NS-5 + Exact RTRL zero-clamp training and CUDA Graph replay" {
+test "Part 4B: Resolvent Muon PE-3+1 + Exact RTRL zero-clamp training and CUDA Graph replay" {
     if (!build_options.enable_cuda) return;
     const gpa = std.testing.allocator;
     const lay = ckpt.Layout.compute(64, 4, 16);

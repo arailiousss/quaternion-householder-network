@@ -4,7 +4,7 @@
 //!   Gate 1/4: Direct multi-chunk C=32 Compact WY parity + Exact Zero-Noise 1D & 2D Quaternion RTRL parity.
 //!   Gate 2/4: Hurwitz Non-Abelian S_5 permutation tracking across C=32 RTRL tiles & 3x OOD (Thm 3).
 //!   Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability (Thms 1,2,4).
-//!   Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 T1 -> T2 expansion (Thms 5,7).
+//!   Gate 4/4: Resolvent Muon PE-3+1 + phi^(-age_l) raw-byte streaming & 4:1 T1 -> T2 expansion (Thms 5,7).
 
 const std = @import("std");
 const ckpt = @import("ckpt.zig");
@@ -331,7 +331,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     std.debug.print("  [GATE 1 PASS]\n", .{});
 
     // Gate 2/4: Hurwitz Non-Abelian S_5 across C=32 RTRL tiles & 3x OOD (Theorem 3)
-    std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 RTRL + Muon NS-5, 3x OOD) ---\n", .{});
+    std.debug.print("\n--- Gate 2/4: Hurwitz Non-Abelian S_5 (C=32 RTRL + Muon PE-3+1, 3x OOD) ---\n", .{});
     {
         const tab = S5Table.init();
         const lay = ckpt.Layout.compute(256, 4, 64);
@@ -574,8 +574,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         std.debug.print("  [GATE 3 PASS]\n", .{});
     }
 
-    // Gate 4/4: Resolvent Muon NS-5 + phi^(-age_l) raw-byte streaming & 4:1 dyadic expansion
-    std.debug.print("\n--- Gate 4/4: Muon NS-5 Raw-Byte Streaming & 4:1 Dyadic Expansion ---\n", .{});
+    // Gate 4/4: Resolvent Muon PE-3+1 + phi^(-age_l) raw-byte streaming & 4:1 dyadic expansion
+    std.debug.print("\n--- Gate 4/4: Muon PE-3+1 Raw-Byte Streaming & 4:1 Dyadic Expansion ---\n", .{});
     {
         const split = (EMBEDDED_CORPUS.len * 85) / 100;
         const tr = EMBEDDED_CORPUS[0..split];
