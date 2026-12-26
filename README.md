@@ -120,7 +120,7 @@ qhn verify
 
 ## Zig Module Map
 
-- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate + bilinear Tustin drive (`cayley`), real `2D` Householder gate (`realBeta`), Cauchy contraction (`globalDecay`), contractive readout gate (`readoutGateFwd/Bwd`), `0D` Klein-ball `Q-GLU` (`qgluFwd/Bwd`), `SO(4)` quaternion hyper-connection primitives (`sigAlg`, `unitQuat1`, `so4Fwd/Bwd`), Born-Cayley `k = 4` (`bornCayley4`), Static Engram hash & gate (`hashByteSuffix`, `sparse2dGateFwd/Bwd`), `step1d`/`step2d`, `rmsNorm`, `l2Normalize`.
+- `src/quat.zig` — Quaternion algebra (`mul`, `mulBwd`), Cayley gate + bilinear Tustin drive (`cayley`), real `2D` Householder gate (`realBeta`), Cauchy contraction (`globalDecay`), contractive readout gate (`readoutGateFwd/Bwd`), `0D` Klein-ball `Q-GLU` (`qgluFwd/Bwd`), `SO(4)` quaternion hyper-connection primitives (`sigAlg`, `unitQuat1`, `so4Fwd/Inv`, `so4WedgeAcc/Grad`), Born-Cayley `k = 4` (`bornCayley4`), Static Engram hash & gate (`hashByteSuffix`, `sparse2dGateFwd/Bwd`), `step1d`/`step2d`, `rmsNorm`, `l2Normalize`.
 - `src/ckpt.zig` — Zero-dependency pure-Zig `.safetensors` reader & writer, `Layout` (`3:1` `1D–1D–1D–2D`, `128 × 512` head-quantum, `D_ff = D`, `SO(4)` `b_hc`, Static Engram `W_sq/W_so/M_s`), `tierDims` (`T1 = 1.07B .. T4 = 549.8B`).
 - `src/cpu.zig` — Pure-Zig `CpuModel` (`initRandom`, zero-alloc `stepByte`, `evalBytesBpb`, `rollout`, analytical FP32 `backwardBatch` matching `SO(4)` mHC, Static Engram, and Born-Cayley `k = 4`).
 - `src/cuda.zig` — Bare-metal CUDA Driver + `cuBLAS` bindings (`launch`, `VramArena`, L2 persistence, dual-stream events, `gemmRowMajor`, `FP16`/`BF16` strided batched GEMMs).
