@@ -257,7 +257,7 @@ inline fn quatCayleyMu(g: f32, wx: f32, wy: f32, wz: f32) struct { mu: Quat, gam
 }
 
 // =============================================================================
-// 1. Common Kernels (13)
+// 1. Common, mHC, Engram & 2D Readout Kernels (17 + 2 = 19)
 // =============================================================================
 
 export fn f32_to_bf16(src_f32: [*]addrspace(.global) const f32, dst_bf16: [*]addrspace(.global) u16, n: u32) callconv(.nvptx_kernel) void {
@@ -1341,7 +1341,7 @@ export fn quat_1d_bwd_emit(
 }
 
 // =============================================================================
-// 3. 2D Real Per-Slot Rational Householder Compact WY (`C = 32`) Kernels (5 + 2 above = 7)
+// 3. 2D Real Per-Slot Rational Householder Compact WY (`C = 32`) Kernels (4 + 2 readout above + 2 fused below = 8)
 // =============================================================================
 
 var sm_q2d_ti: [8192]f32 align(16) addrspace(.shared) = undefined;
@@ -1979,7 +1979,7 @@ inline fn loadRtrl1dStage(sm_stage: u32, K_ptr: u64, X_ptr: u64, b_u: u64, c_u: 
 }
 
 // =============================================================================
-// 5. Exact Zero-Noise Quaternion RTRL (`Z_1D` & `Z_2D` BF16 Tensor-Core, C = infinity)
+// 5. Exact Zero-Noise Quaternion RTRL (2) & Fused Tensor-Core 2D WY (2) (`BF16` Tensor-Core, C = infinity)
 // =============================================================================
 
 inline fn rtrl1dAccumRow(
@@ -2502,7 +2502,7 @@ export fn rtrl_q2d_chunk_fused(
 }
 
 // =============================================================================
-// 6. Resolvent Muon PE-3+1 & Factored Resolvent Adam (9 kernels, zero clamps)
+// 6. Resolvent Muon PE-3+1, Factored Resolvent Adam & Sparse Resolvent RMSProp (10 kernels, zero clamps)
 // =============================================================================
 
 export fn finalize_step_telemetry(
