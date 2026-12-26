@@ -1,0 +1,11 @@
+
+=== MID-FILE 4-DOMAIN CAUSAL KNOCKOUTS (offset=65536, T=512B, opt=68905) ===
+  Intervention                               |  code   |  prose  | science | qa_long | mean_dBPB
+  Baseline (Full H)                          |  1.5747 |  1.1840 |  1.1765 |  1.6358 |  +0.0000
+  1D: H -> R (norm-matched |mu|,|gamma|)     |  0.5609 |  0.3784 |  0.8456 |  0.5420 | + 0.5817
+  1D: H -> C (PCA axis, norm-matched |w|)    |  0.0611 |  0.0554 |  0.0360 |  0.0848 | + 0.0593
+  1D: H -> C (PCA orthogonal proj raw)       |  0.0532 |  0.0371 |  0.0379 |  0.0839 | + 0.0530
+  1D: H -> C (fixed i-axis, norm-matched)    |  0.0484 |  0.0631 |  0.0621 |  0.1018 | + 0.0688
+  Readout z_hat: H -> R (Im=0, norm-matched) |  0.0573 |  0.0827 |  0.0309 |  0.1291 | + 0.0750
+  0D Q-GLU: kill cross-product (u x z = 0)   |  1.3805 |  0.9521 |  0.3980 |  1.4778 | + 1.0521
+  2D Householder: clamp beta <= 1.0          |  0.0358 |  0.0024 |  0.0425 |  0.0256 | + 0.0266
