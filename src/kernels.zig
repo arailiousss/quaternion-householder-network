@@ -7,7 +7,7 @@
 //!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_wy_{fwd,bwd}_fused,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
 //!   - RTRL (2):       rtrl_q1d_fused_update, rtrl_q2d_chunk_fused.
-//!   - Optimizer (10): finalize_step_telemetry, resolvent_adam_*, muon_*, sparse_2d_adagrad_upd.
+//!   - Optimizer (10): finalize_step_telemetry, resolvent_adam_*, muon_*, sparse_2d_resolvent_upd.
 
 const LOG2_E: f32 = 1.4426950408889634;
 const LN_2: f32 = 0.6931471805599453;
@@ -3028,7 +3028,7 @@ export fn muon_radam_emb_bias(
     if ((tidX() & 31) == 0 and ws != 0.0) redAddGlobalF32(@intFromPtr(out_g_sq + (ctaidX() & 255)), ws);
 }
 
-export fn sparse_2d_adagrad_upd(M_f32: [*]addrspace(.global) f32, gM_f32: [*]addrspace(.global) f32, v_row_f32: [*]addrspace(.global) f32, inv_toks: f32, out_g_sq: [*]addrspace(.global) f32, n_rows: u32, row_elems: u32, lr_s: f32, sigma0_sq: f32) callconv(.nvptx_kernel) void {
+export fn sparse_2d_resolvent_upd(M_f32: [*]addrspace(.global) f32, gM_f32: [*]addrspace(.global) f32, v_row_f32: [*]addrspace(.global) f32, inv_toks: f32, out_g_sq: [*]addrspace(.global) f32, n_rows: u32, row_elems: u32, lr_s: f32, beta2: f32, sigma0_sq: f32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const row = ctaidX() * 4 + (tid >> 5);
     if (row >= n_rows) return;
@@ -3042,12 +3042,13 @@ export fn sparse_2d_adagrad_upd(M_f32: [*]addrspace(.global) f32, gM_f32: [*]add
     }
     const row_sq = warpSumF32(sq);
     if (row_sq == 0.0) return;
-    const v_new = v_row_f32[row] + row_sq * rcpExactF32(@as(f32, @floatFromInt(row_elems)));
+    const g_ms = row_sq * rcpExactF32(@as(f32, @floatFromInt(row_elems)));
+    const v_new = fmaF32(beta2, v_row_f32[row], (1.0 - beta2) * g_ms);
     if (lane == 0) {
         v_row_f32[row] = v_new;
         redAddGlobalF32(@intFromPtr(out_g_sq + (ctaidX() & 255)), row_sq);
     }
-    const step = lr_s * rsqrtExactF32(v_new + sigma0_sq);
+    const step = lr_s * rsqrtExactF32(g_ms + v_new + sigma0_sq);
     j = lane;
     while (j < row_elems) : (j += 32) {
         const g = gM_f32[base + j] * inv_toks;

@@ -2,7 +2,7 @@
 //!   Part 1: Master Equation + CPU reference + `.safetensors` (`quat`, `ckpt`, `cpu`).
 //!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
-//!   Part 4: `Resolvent Muon PE-3+1` + Spectral-uP + `phi^(-age_l)` + Sparse Adagrad (`optim`).
+//!   Part 4: `Resolvent Muon PE-3+1` + Spectral-uP + `phi^(-age_l)` + Sparse Resolvent RMSProp (`optim`).
 //!   Part 5: Lossless `4:1` block-diagonal dyadic expansion (`expand`).
 //!   Part 6: 4-gate validity suite (`bench`) + minimal CLI (`main.zig`).
 

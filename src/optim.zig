@@ -1,4 +1,4 @@
-//! Resolvent Muon (`PE-3+1`: 3x Quintic + 1x Cubic, `15 D^3`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`, `b_hc`) + Sparse Adagrad (`M_s`).
+//! Resolvent Muon (`PE-3+1`: 3x Quintic + 1x Cubic, `15 D^3`) + Spectral-uP + `phi^(-age_l)` Depth-Geometric LR + Factored Resolvent Adam (`E`, `b_g`, `b_hc`) + Sparse Resolvent RMSProp (`M_s`).
 //! Zero warmup, zero gradient clipping, zero `b_g` clamps.
 
 const std = @import("std");
@@ -376,7 +376,7 @@ const GpuMuonOptimizer = struct {
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
-        // 1. Factored Resolvent Adam on E[256, D], b_g[L, D], b_hc[2L, 16] + Sparse Row-Wise Adagrad on M_s
+        // 1. Factored Resolvent Adam on E[256, D], b_g[L, D], b_hc[2L, 16] + Sparse Row-Wise Resolvent RMSProp on M_s
         cu.checkCu(cu.cuMemsetD32Async(self.d_partial_sq, 0, 256, eng.stream), "z gsq");
         cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
         cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_c_state, D, cfg.beta2 }, "radam_c");
@@ -384,7 +384,7 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
         const n_srows: u32 = @intCast(self.lay.nSparse2d() * self.lay.s_rows);
         if (n_srows > 0) {
-            cu.launch(eng.k.sparse_2d_adagrad_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), 5.0 * cfg.lr, @as(f32, 1.0e-8) }, "s2d_adagrad");
+            cu.launch(eng.k.sparse_2d_resolvent_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), cfg.lr, cfg.beta2, sigma0_sq }, "s2d_res");
         }
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block

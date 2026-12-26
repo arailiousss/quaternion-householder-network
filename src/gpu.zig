@@ -59,7 +59,7 @@ pub const KernelSuite = struct {
     muon_syrk_f16: cu.CUfunction = null,
     muon_gemm_f16: cu.CUfunction = null,
     muon_radam_emb_bias: cu.CUfunction = null,
-    sparse_2d_adagrad_upd: cu.CUfunction = null,
+    sparse_2d_resolvent_upd: cu.CUfunction = null,
 
     pub fn load(cmod: cu.CUmodule) KernelSuite {
         var k = KernelSuite{};
