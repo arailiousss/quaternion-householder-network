@@ -89,24 +89,29 @@ Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 
 
 ---
 
-## 3. Depth-Resolved Per-Block Causal Ablation Map (`B0..B7 × 5 Mechanisms × 4 Domains`)
+## 3. Depth-Resolved Per-Block + Matched Global Causal Ablation Map (`B0..B7 × 5 Mechanisms × 4 Domains`)
 
-Raw log: [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) (`opt_step = 152,852`, `offset = 65536`, `T = 256 B × 4 domains`, Baseline Mean = `1.5495 BPB`). Each row ablates **only one block (`4` layers)** while leaving the remaining `28` layers intact:
+Raw log: [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) (`opt_step = 152,852`, `offset = 65536`, `T = 512 B × 4 domains`, Baseline Mean = `1.3462 BPB`: `code = 1.5490`, `prose = 1.1040`, `science = 1.1670`, `qa_long = 1.5648`). Every single-block row (`B0..B7`) and the matched global all-8-block row were evaluated in the **same batched pass on the identical checkpoint and `512 B` slice**:
 
 | Block (Layers) | `1D H → R` (norm-matched) | `Readout Im(z) = 0` | `0D Q-GLU (u × z = 0)` | `2D beta <= 1.0` | **`2D Mem = 0` (`alpha = 0`, single `2D` layer)** |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `B0 (L00..L03)` | `+0.0285` | `-0.0023` | **`+0.0961`** | `+0.0024` | **`+0.0311`** (`L03`) |
-| `B1 (L04..L07)` | `-0.0090` | `+0.0027` | `-0.0042` | `+0.0012` | **`+0.0218`** (`L07`) |
-| `B2 (L08..L11)` | `+0.0058` | `+0.0098` | `-0.0040` | `-0.0099` | **`+0.0287`** (`L11`) |
-| `B3 (L12..L15)` | `+0.0072` | `+0.0029` | `-0.0030` | `-0.0012` | **`+0.0222`** (`L15`) |
-| `B4 (L16..L19)` | `-0.0016` | `+0.0123` | `-0.0035` | `+0.0050` | **`+0.0949`** (`L19` — `sci +0.129`, `qa +0.130`) |
-| `B5 (L20..L23)` | `-0.0195` | `-0.0107` | `-0.0049` | `+0.0052` | **`+0.0684`** (`L23` — `code +0.135`, `qa +0.071`) |
-| `B6 (L24..L27)` | `+0.0109` | `-0.0021` | `-0.0064` | `+0.0016` | **`+0.0367`** (`L27`) |
-| `B7 (L28..L31)` | `-0.0088` | `+0.0048` | **`+0.0215`** | `+0.0062` | **`+0.0455`** (`L31`) |
-| **Sum of `8` single blocks** | `+0.0135` | `+0.0174` | `+0.0916` | `+0.0105` | **`+0.3493`** (`8/8` strictly positive!) |
-| **Global all-layer knockout** (`147,852`) | **`+1.0553`** (`78×` super-additive) | **`+0.1665`** (`9.6×`) | **`+0.6608`** (`7.2×`) | **`+0.0211`** (`2.0×`) | — |
+| `B0 (L00..L03)` | `+0.0358` | `-0.0005` | **`+0.0935`** | `+0.0022` | **`+0.0306`** (`L03`) |
+| `B1 (L04..L07)` | `+0.0300` | `-0.0008` | `+0.0046` | `-0.0016` | **`+0.0180`** (`L07`) |
+| `B2 (L08..L11)` | `+0.0172` | `+0.0046` | `-0.0035` | `-0.0045` | **`+0.0259`** (`L11`) |
+| `B3 (L12..L15)` | `+0.0225` | `+0.0029` | `-0.0023` | `-0.0003` | **`+0.0208`** (`L15`) |
+| `B4 (L16..L19)` | `+0.0091` | **`+0.0141`** | `-0.0015` | `+0.0003` | **`+0.0855`** (`L19` — `sci +0.105`, `qa +0.111`) |
+| `B5 (L20..L23)` | `-0.0040` | `+0.0015` | `-0.0024` | `+0.0057` | **`+0.0704`** (`L23` — `code +0.113`, `sci +0.068`) |
+| `B6 (L24..L27)` | `+0.0066` | `+0.0074` | `-0.0017` | `+0.0032` | **`+0.0416`** (`L27`) |
+| `B7 (L28..L31)` | `+0.0030` | **`+0.0155`** | **`+0.0119`** | `+0.0040` | **`+0.0466`** (`L31`) |
+| **Sum (algebraic `ΣΔ_b`)** | `+0.1202` (`7/8` > 0) | `+0.0448` (`6/8` > 0) | `+0.0988` (`3/8` > 0) | `+0.0089` (`5/8` > 0) | **`+0.3394`** (`8/8` > 0) |
+| **Sum (pos-only `Σmax(0,Δ_b)`)** | `+0.1242` | `+0.0460` | `+0.1100` | `+0.0154` | **`+0.3394`** |
+| **Matched Global (all `8` blocks)** | **`+0.9085`** | **`+0.1613`** | **`+0.5931`** | **`+0.0133`** (`qa +0.0377`) | **`+0.8803`** (`sci +1.379`, `code +0.894`) |
+| **Ratio (`Global / ΣΔ_b`, alg)** | **`7.56×`** | **`3.60×`** | **`6.01×`** | `1.49×` | **`2.59×`** |
+| **Ratio (`Global / ΣΔ_b^+`, pos)** | **`7.31×`** | **`3.50×`** | **`5.39×`** | **`0.87×`** (additive) | **`2.59×`** |
 
-**Mechanistic finding:** `1D` $\mathrm{SU}(2)$ phase transport and `0D Q-GLU` form a deeply distributed, fault-tolerant residual ensemble across depth (single-block ablations are compensated by the remaining 7 blocks, except `B0` input `Q-GLU = +0.0961 BPB` and `B7` exit `Q-GLU = +0.0215 BPB`), whereas **all `8/8` `2D` Householder layers are individually non-redundant**, peaking sharply at `L19` (`+0.0949 BPB`) and `L23` (`+0.0684 BPB`) right across the `15 B → 304 B` timescale phase transition.
+**Mechanistic finding:** On the matched `T = 512 B` slice, global `1D` $\mathrm{SU}(2)$ rotation (`+0.9085 BPB`) and global `2D` Householder memory (`+0.8803 BPB`) contribute nearly equal total predictive power, but organize very differently across depth:
+- **`1D` $\mathrm{SU}(2)$ (`7.31×` pos-only / `7.56×` algebraic super-additive)** and **`0D Q-GLU` (`5.39×` / `6.01×`)** are strongly cooperative across depth (individual `1D` blocks are `7/8` positive at `+0.003..+0.036 BPB`, while `0D Q-GLU` concentrates single-block sensitivity at input `B0 = +0.0935` and exit `B7 = +0.0119`).
+- **`2D` Householder memory (`2.59×`, `8/8` individually positive)** is nearly `3×` more localized per layer than `1D`, peaking sharply at `L19` (`+0.0855 BPB`) and `L23` (`+0.0704 BPB`) right across the `15 B → 304 B` timescale transition, while `2D beta <= 1.0` is essentially additive (`0.87×` pos-only) and concentrated in `B4–B7` / `qa_long` (`+0.0377 BPB`).
 
 ---
 
