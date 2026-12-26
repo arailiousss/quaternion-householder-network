@@ -651,7 +651,7 @@ pub const GpuModel = struct {
             const b_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) self.ptrWF32(self.lay.offBHc(k1 + 1)) else 0;
             const gb_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) self.ptrGradF32(self.lay.offBHc(k1 + 1)) else 0;
             const rs_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) d_rstd + (k1 + 1) * t_f32 else 0;
-            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 7) / 8, 1, 1 }, 256, eng.stream, .{ d_X4, d_proj_all + k1 * td_f32, self.ptrWF32(self.lay.offBHc(k1)), b_nxt1, if (has_pre_nxt != 0) d_dXn else @as(cu.CUdeviceptr, 0), rs_nxt1, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k1)), gb_nxt1, T, D, has_pre_nxt }, "mhc_ppb1");
+            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k1 * td_f32, self.ptrWF32(self.lay.offBHc(k1)), b_nxt1, if (has_pre_nxt != 0) d_dXn else @as(cu.CUdeviceptr, 0), rs_nxt1, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k1)), gb_nxt1, T, D, has_pre_nxt }, "mhc_ppb1");
             has_pre_nxt = 1;
 
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWDown(l_rev)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
@@ -670,7 +670,7 @@ pub const GpuModel = struct {
             }
 
             // Fused in-place reversible pre(k1) + post(k0) backward -> Recurrence backward
-            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 7) / 8, 1, 1 }, 256, eng.stream, .{ d_X4, d_proj_all + k0 * td_f32, self.ptrWF32(self.lay.offBHc(k0)), self.ptrWF32(self.lay.offBHc(k1)), d_dXn, d_rstd_m, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k0)), self.ptrGradF32(self.lay.offBHc(k1)), T, D, @as(u32, 1) }, "mhc_ppb0");
+            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k0 * td_f32, self.ptrWF32(self.lay.offBHc(k0)), self.ptrWF32(self.lay.offBHc(k1)), d_dXn, d_rstd_m, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k0)), self.ptrGradF32(self.lay.offBHc(k1)), T, D, @as(u32, 1) }, "mhc_ppb0");
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, D, D, T, 1.0, d_dX_bf16, cu.CUDA_R_16BF, d_Yb_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWOut(l_rev)), cu.CUDA_R_32F);
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWOut(l_rev)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
 
@@ -748,7 +748,7 @@ pub const GpuModel = struct {
         }
 
         // 5. Fused pre(0) + Embedding backward
-        cu.launch(eng.k.mhc_pre0_embed_bwd_f32, .{ (T + 7) / 8, 1, 1 }, 256, eng.stream, .{ d_dXn, d_X4, self.ptrWF32(self.lay.offBHc(0)), d_rstd, d_dX4, d_proj, self.ptrGradF32(self.lay.offBHc(0)), T, D }, "mhc_emb_bwd");
+        cu.launch(eng.k.mhc_pre0_embed_bwd_f32, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dXn, d_X4, self.ptrWF32(self.lay.offBHc(0)), d_rstd, d_dX4, d_proj, self.ptrGradF32(self.lay.offBHc(0)), T, D }, "mhc_emb_bwd");
         cu.launch(eng.k.embed_grad_tile_f32, .{ (D + 255) / 256, n_ech, 8 }, 256, eng.stream, .{ d_proj, d_seq, d_de_part, T, D, e_chunk }, "emb_bwd");
         cu.launch(eng.k.reduce_rows_add_f32, .{ (256 * D + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_de_part, self.ptrGradF32(self.lay.offE()), n_ech, 256 * D }, "red_dE");
         cu.launch(eng.k.sparse_2d_advance_win, .{ (B + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_seq, d_s2d_win, B, C }, "s2d_adv_win");

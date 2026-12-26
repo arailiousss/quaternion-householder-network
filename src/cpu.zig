@@ -125,33 +125,27 @@ inline fn hcPostBwd(bh: []const f32, gbh: []f32, x_in: []const f32, x_out: []con
     const pu = quat.unitQuat1(bh[8], bh[9], bh[10]);
     const qu = quat.unitQuat1(bh[11], bh[12], bh[13]);
     var dho = [_]f32{ 0, 0, 0, 0 };
-    var dp = quat.Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
-    var dq = quat.Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
+    var w: [6]f32 = @splat(0.0);
     for (0..D) |d| {
         const xq = quat.Quat{ .r = x_in[d], .x = x_in[D + d], .y = x_in[2 * D + d], .z = x_in[3 * D + d] };
         const dyq = quat.Quat{ .r = dx4_out[d], .x = dx4_out[D + d], .y = dx4_out[2 * D + d], .z = dx4_out[3 * D + d] };
-        const rq = quat.so4Fwd(pu.q, qu.q, xq);
-        const pd = (ho[0] * (x_out[d] - rq.r) + ho[1] * (x_out[D + d] - rq.x) + ho[2] * (x_out[2 * D + d] - rq.y) + ho[3] * (x_out[3 * D + d] - rq.z)) * inv_ho2;
+        const z = quat.so4Fwd(pu.q, qu.q, xq);
+        const pd = (ho[0] * (x_out[d] - z.r) + ho[1] * (x_out[D + d] - z.x) + ho[2] * (x_out[2 * D + d] - z.y) + ho[3] * (x_out[3 * D + d] - z.z)) * inv_ho2;
         d_proj[d] = ho[0] * dyq.r + ho[1] * dyq.x + ho[2] * dyq.y + ho[3] * dyq.z;
         dho[0] += dyq.r * pd;
         dho[1] += dyq.x * pd;
         dho[2] += dyq.y * pd;
         dho[3] += dyq.z * pd;
-        const bw = quat.so4Bwd(pu.q, qu.q, xq, dyq);
-        dx4_in[d] = bw.dx.r;
-        dx4_in[D + d] = bw.dx.x;
-        dx4_in[2 * D + d] = bw.dx.y;
-        dx4_in[3 * D + d] = bw.dx.z;
-        dp = quat.Quat.add(dp, bw.dp);
-        dq = quat.Quat.add(dq, bw.dq);
+        const dx = quat.so4Inv(pu.q, qu.q, dyq);
+        dx4_in[d] = dx.r;
+        dx4_in[D + d] = dx.x;
+        dx4_in[2 * D + d] = dx.y;
+        dx4_in[3 * D + d] = dx.z;
+        quat.so4WedgeAcc(&w, z, dyq);
     }
     for (0..4) |s| gbh[4 + s] += dho[s] * 2.0 * quat.sigAlgDeriv(bh[4 + s]);
-    const dpv = quat.unitQuat1Bwd(pu.q, pu.r, dp);
-    const dqv = quat.unitQuat1Bwd(qu.q, qu.r, dq);
-    for (0..3) |j| {
-        gbh[8 + j] += dpv[j];
-        gbh[11 + j] += dqv[j];
-    }
+    const g6 = quat.so4WedgeGrad(pu.q, pu.r, qu.q, qu.r, w);
+    for (0..6) |j| gbh[8 + j] += g6[j];
 }
 
 inline fn hcPreBwd(bh: []const f32, gbh: []f32, x_in: []const f32, rstd_u: f32, d_xn: []const f32, dx4_in: []f32, D: usize) void {

@@ -256,17 +256,24 @@ pub inline fn unitQuat1(vx: f32, vy: f32, vz: f32) struct { q: Quat, r: f32 } {
     const r = 1.0 / @sqrt(1.0 + vx * vx + vy * vy + vz * vz);
     return .{ .q = .{ .r = r, .x = vx * r, .y = vy * r, .z = vz * r }, .r = r };
 }
-pub inline fn unitQuat1Bwd(qh: Quat, r: f32, dqh: Quat) [3]f32 {
-    const dot = dqh.r * qh.r + dqh.x * qh.x + dqh.y * qh.y + dqh.z * qh.z;
-    return .{ r * (dqh.x - dot * qh.x), r * (dqh.y - dot * qh.y), r * (dqh.z - dot * qh.z) };
-}
 pub inline fn so4Fwd(p: Quat, q: Quat, x: Quat) Quat {
     return Quat.mul(Quat.mul(p, x), q);
 }
-pub inline fn so4Bwd(p: Quat, q: Quat, x: Quat, dy: Quat) struct { dx: Quat, dp: Quat, dq: Quat } {
-    const b2 = Quat.mulBwd(Quat.mul(p, x), q, dy);
-    const b1 = Quat.mulBwd(p, x, b2.da);
-    return .{ .dx = b1.db, .dp = b1.da, .dq = b2.db };
+pub inline fn so4Inv(p: Quat, q: Quat, z: Quat) Quat {
+    return Quat.mul(Quat.mul(p.conj(), z), q.conj());
+}
+pub inline fn so4WedgeAcc(w: *[6]f32, z: Quat, dy: Quat) void {
+    w[0] += dy.x * z.r - dy.r * z.x;
+    w[1] += dy.y * z.z - dy.z * z.y;
+    w[2] += dy.y * z.r - dy.r * z.y;
+    w[3] += dy.z * z.x - dy.x * z.z;
+    w[4] += dy.z * z.r - dy.r * z.z;
+    w[5] += dy.x * z.y - dy.y * z.x;
+}
+pub inline fn so4WedgeGrad(pu: Quat, rp: f32, qu: Quat, rq: f32, w: [6]f32) [6]f32 {
+    const dp = Quat.mul(.{ .r = 0, .x = w[0] - w[1], .y = w[2] - w[3], .z = w[4] - w[5] }, pu);
+    const dq = Quat.mul(qu, .{ .r = 0, .x = w[0] + w[1], .y = w[2] + w[3], .z = w[4] + w[5] });
+    return .{ rp * dp.x, rp * dp.y, rp * dp.z, rq * dq.x, rq * dq.y, rq * dq.z };
 }
 
 pub const S2D_BANKS: usize = 4;
