@@ -1,12 +1,12 @@
 # QHN `T1` (`932M`, `v0.2.0`) Behavioral, Long-Context, Memory & Depth-Ablation Benchmarks (`5.01 GB`)
 
-Read-only CPU evaluation battery on the live continual-pretraining `T1` (`932M`, `v0.2.0`, `C = 32` byte training tiles + Exact Zero-Noise `RTRL`, zero KV cache, zero attention, zero tokenizer, zero LR annealing, zero instruction tuning) at `opt_step = 147,852` (`4.84 GB`, `1.0362 BPB`) and `opt_step = 152,852` (`5.01 GB`, **`1.0352 BPB`**).
+Read-only CPU evaluation battery on the live continual-pretraining `T1` (`932M`, `v0.2.0`, `C = 512` byte BPTT training tiles / `C_CHUNK = 32` B Compact WY chunks + Exact Zero-Noise `RTRL`, `B = 8`, `K = 8`, `mxfp8`, `--pack-docs`, zero KV cache, zero attention, zero tokenizer, zero LR annealing, zero instruction tuning) at `opt_step = 147,852` (`4.84 GB`, `1.0362 BPB`) and `opt_step = 152,852` (`5.01 GB`, **`1.0352 BPB`**).
 
 Companion mechanistic/weight-space report: [`t1_mechanistic_evolution.md`](t1_mechanistic_evolution.md). All verbatim raw logs live in [`raw/`](raw/).
 
 ---
 
-## 1. Long-Context Utilization, Causal Context Gain & $O(1)$ Boundedness (`0 B → 4,096 B`, `128×` Tile)
+## 1. Long-Context Utilization, Causal Context Gain & $O(1)$ Boundedness (`0 B → 4,096 B`, `8×` `512 B` Tile)
 
 Raw log: [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) (`opt_step = 152,852`, held-out `code`, `prose`, `science`, `qa_long` from `offset = 131072`, `16,384` continuous zero-reset bytes).
 
@@ -42,7 +42,7 @@ Raw log: [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.t
 | `+256 .. +512 B` | `+0.1754` | `+0.0389` | `+0.0789` | `+0.2141` | **`+0.1268 BPB`** |
 | `+512 .. +1024 B` | `+0.0445` | `-0.0006` | `+0.0266` | `+0.0465` | **`+0.0292 BPB`** |
 
-Even `512–1,024 B` *after* the cold-start control has warmed up on its own `512–1,024 B`, the continuous $O(1)$ stream still beats it on `code` (`+0.0445`), `science` (`+0.0266`), and `qa_long` (`+0.0465`), proving causal utilization beyond `1 KB` from a model trained strictly on `C = 32` byte tiles.
+Even `512–1,024 B` *after* the cold-start control has warmed up on its own `512–1,024 B`, the continuous $O(1)$ stream still beats it on `code` (`+0.0445`), `science` (`+0.0266`), and `qa_long` (`+0.0465`), proving causal utilization beyond `1 KB` (`>2×` its `512 B` BPTT tile) inside a fixed $O(1)$ state.
 
 ---
 
@@ -50,7 +50,7 @@ Even `512–1,024 B` *after* the cold-start control has warmed up on its own `51
 
 Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 147,852`, `0..1,023 B`) & [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) (`opt_step = 152,852`, Code-NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, Mutable Overwrite).
 
-### 2.1 Prose-Haystack NIAH (`0 B → 1,023 B`, `32×` Training Tile, `opt_step = 147,852`)
+### 2.1 Prose-Haystack NIAH (`0 B → 1,023 B`, `2×` `512 B` Training Tile, `opt_step = 147,852`)
 
 | Haystack Distance | Exact Greedy (`4` Needles) | Forced-Choice (`True` vs `Distractor`) | Mean Causal Lift (`needle` vs `no-needle`) | Mean Margin (`bits/B`) | Verbatim Greedy Examples |
 | ---: | :---: | :---: | :---: | :---: | :--- |
@@ -61,7 +61,7 @@ Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 
 | `512 B` | `2/4` | **`4/4` (100%)** | `+15.18 bits` | `+2.54 bits/B` | `"Kyoto and th"`, `"sapphire com"` (`"7492"`: `+23.83 bits`, `#3`) |
 | `1,023 B` | `2/4` | **`4/4` (100%)** | `+10.19 bits` | `+1.48 bits/B` | **`"Kyoto and th"`** (`+10.03 bits`), **`"sapphire pat"`** (`+11.64 bits`), `"7492"` (`+13.87 bits`) |
 
-### 2.2 Extended `2 KB` NIAH (`64×` Tile), Clean Code-in-Code NIAH, Multi-Needle & Mutable Overwrite (`opt_step = 152,852`)
+### 2.2 Extended `2 KB` NIAH (`4×` `512 B` Tile), Clean Code-in-Code NIAH, Multi-Needle & Mutable Overwrite (`opt_step = 152,852`)
 
 | Suite | Probe | Stem (`B`) | Byte-0 Rank | Exact Greedy | Causal Lift / vs Distractor | Margin (`good - alt`) | Greedy `10 B` |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |
@@ -71,10 +71,10 @@ Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 
 | **Code-in-Code NIAH** | `~256 B` | `291` | `#68` | no | `+9.79 bits` | `+1.55 bits/B` | `""` |
 | **Code-in-Code NIAH** | `~512 B` | `550` | `#78` | no | `+6.27 bits` | `+0.60 bits/B` | `""` |
 | **Code-in-Code NIAH** | `~1024 B` | `1,054` | `#94` | no | `+0.10 bits` | `-0.36 bits/B` | `""` |
-| **2 KB NIAH (`64×` tile)** | `PASSCODE@2KB` (`7492`) | `2,160` | `#26` | no | **`+8.54 bits`** (`372×`) | **`+0.60 bits/B`** | `"a simple a"` |
-| **2 KB NIAH (`64×` tile)** | `CITY@2KB` (`Kyoto`) | `2,172` | `#7` | no | **`+4.66 bits`** (`25×`) | `+0.05 bits/B` | `"the study "` |
-| **2 KB NIAH (`64×` tile)** | `ARTIFACT@2KB` (`sapphire`) | `2,168` | `#1` | no | **`+4.07 bits`** (`17×`) | `-0.00 bits/B` | `"significan"` |
-| **2 KB NIAH (`64×` tile)** | `CODE_TOK@2KB` (`ZX94Q`) | `2,312` | `#97` | no | `-1.24 bits` | `-0.60 bits/B` | `""` |
+| **2 KB NIAH (`4×` tile)** | `PASSCODE@2KB` (`7492`) | `2,160` | `#26` | no | **`+8.54 bits`** (`372×`) | **`+0.60 bits/B`** | `"a simple a"` |
+| **2 KB NIAH (`4×` tile)** | `CITY@2KB` (`Kyoto`) | `2,172` | `#7` | no | **`+4.66 bits`** (`25×`) | `+0.05 bits/B` | `"the study "` |
+| **2 KB NIAH (`4×` tile)** | `ARTIFACT@2KB` (`sapphire`) | `2,168` | `#1` | no | **`+4.07 bits`** (`17×`) | `-0.00 bits/B` | `"significan"` |
+| **2 KB NIAH (`4×` tile)** | `CODE_TOK@2KB` (`ZX94Q`) | `2,312` | `#97` | no | `-1.24 bits` | `-0.60 bits/B` | `""` |
 | **Multi-Needle `K = 4`** | `alpha` (`4821`, `+256 B` hay) | `386` | `#5` | no | `+1.00 bits/B` vs dist | `-0.34 bits/B` vs sib | `"7104. The "` |
 | **Multi-Needle `K = 4`** | `bravo` (`7163`, `+256 B` hay) | `386` | `#2` | no | `+1.95 bits/B` vs dist | `-0.50 bits/B` vs sib | `"6311. The "` |
 | **Multi-Needle `K = 4`** | `charlie` (`5904`, `+256 B` hay) | `388` | `#1` | **YES** | **`+2.29 bits/B`** vs dist | **`+0.48 bits/B`** vs sib | **`"5904. Char"`** |
@@ -85,7 +85,7 @@ Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 
 | **Mutable Overwrite** | `OW:COLOR` (`crimson → emerald`) | `350` | `#6` | no | `+2.40 bits/B` vs dist | `-0.27 bits/B` (`v1 > v2`) | `"with a bla"` |
 | **Mutable Overwrite** | `OW:PORT` (`3000 → 8443`) | `305` | `#16` | no | `+2.28 bits/B` vs dist | **`+0.14 bits/B`** (`v2 > v1`) | `"1000 m a.s"` |
 
-*Honest `5 GB` (`v0.2.0`) frontier:* Single-needle retrieval survives `32×–64×` beyond the `C = 32` training tile (`+8.54 bits` at `2,160 B`), while simultaneous `K = 8` random 4-digit PINs exhibit recency interference (`"9516"` dominating), random-syntax code tokens fade past `~512–1,024 B`, and zero-shot mutable overwrite sits at `2/4` beating stale `v1` (`1` tie, `1` stale intrusion).
+*Honest `5 GB` (`v0.2.0`) frontier:* Single-needle retrieval survives `2×–4×` beyond the `C = 512` B BPTT training tile (`+8.54 bits` at `2,160 B`), while simultaneous `K = 8` random 4-digit PINs exhibit recency interference (`"9516"` dominating), random-syntax code tokens fade past `~512–1,024 B`, and zero-shot mutable overwrite sits at `2/4` beating stale `v1` (`1` tie, `1` stale intrusion).
 
 ---
 

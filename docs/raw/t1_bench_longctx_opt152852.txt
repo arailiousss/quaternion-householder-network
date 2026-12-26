@@ -1,7 +1,7 @@
 
 === T1 932M LONG-CONTEXT UTILIZATION & O(1) BOUNDEDNESS (opt_step=152852, T=4096B x 4 domains, offset=131072) ===
 
-[1] Continuous Zero-Reset Streaming BPB & O(1) State Norms by Position (0 -> 4096 B, 128x C=32 tile):
+[1] Continuous Zero-Reset Streaming BPB & O(1) State Norms by Position (0 -> 4096 B, 8x C=512 tile / 128x C_CHUNK=32 WY):
   Pos Bin (B)   |  code  |  prose | science| qa_long|  MEAN  | 1D||h||rms | 2D||H||rms | max|state| | non_fin
   [   0..  32) | 3.5074 | 1.8304 | 2.1200 | 2.4550 | 2.4782 |    0.2278  |    0.0957  |    5.0922  | 0
   [  32..  64) | 1.7233 | 0.3206 | 1.6962 | 1.7704 | 1.3777 |    0.2374  |    0.1099  |    4.5722  | 0
