@@ -72,6 +72,17 @@ All `4` self-contained correctness & capability gates run in ~`11 s` on a single
 - **Gate 3 (Synthetic Cross-Tile MQAR & `64 KiB` Boundedness):** `99.2–99.6%` cross-tile recall (threshold `>= 65%`) at lag `44–58 B > C = 32` (chance `10.0%`); `64 KiB` zero-reset streaming stays finite and bounded (`19,480 B` O(1) state, `||H||_rms ≈ 0.51–0.60`, `max_loss ≈ 14.5`, zero clamps).
 - **Gate 4 (Convergence Smoke Test & `4:1` Expansion):** `300`-step self-contained streaming smoke test on embedded Zig source (`kernels.zig` + `gpu.zig`, 85/15 split, `W_out stable_rank/D ≈ 0.25`), plus lossless `4:1` `256×L4×M64 → 512×L8×M128` (`16.93M` params) expansion check (`Step-0 BPB ≈ 1.89–1.91`).
 
+## Mechanistic Measurements (Ongoing `T1` Run)
+
+Read-only CPU algebraic probe of an ongoing continual-pretraining `T1` (`932M`, `v0.2.0` checkpoint at `opt_step = 68,905`, `2.26 GB` raw bytes seen, `val = 1.1267 BPB` across `code`, `science`, `prose`, `qa_long`) compared against its step-`0` initialization (`100%` Real $`\mathbb{R}`$, $`W_z = 0`$):
+
+![QHN T1 932M Mechanistic Algebraic Anatomy](assets/t1_algebraic_anatomy.svg)
+
+- **Emergent algebraic depth ladder (Panel A):** Starting from `100%` Real at step `0`, the `12,288` `1D` Cayley channels self-organize into Real byte integrators at `L00–L02` (`89–99%` $`\mathbb{R}`$) and isotropic 3D non-Abelian $`\mathrm{SU}(2)`$ at `L16–L30` (`89–98%` Full-3D $`\mathbb{H}`$, `w-PR = 2.82 / 3.00`), leaving only `1.0%` Complex ($`\mathbb{C}`$) overall.
+- **Cross-layer geometric coupling (Panel B):** Readout gate imaginary energy $`\operatorname{Im}(\hat{z})^2`$ surges specifically on `2D` Householder layers (peaking at `35.65%` at `L31` vs `9.97%` at `L30`) to rotate real $`\mathrm{O}(m_h)`$ slot readouts back into $`\mathbb{H}`$, while `2D` memory forms a U-shaped timescale (`49 B → 14.5 B → 45 B` half-life).
+- **4-domain causal knockouts (Panel C):** Every zero-retraining algebraic knockout degrades all 4 domains (`28/28` strictly positive $`\Delta\text{BPB}`$): killing only the irreducibly quaternionic `0D Q-GLU` cross-product $`\mathbf{u} \times \mathbf{z}`$ (`+1.052 BPB`), norm-matched `1D` $`\mathbb{H} \to \mathbb{R}`$ (`+0.582 BPB`), readout $`\operatorname{Im}(\hat{z}) = 0`$ (`+0.075 BPB`), norm-matched `1D` $`\mathbb{H} \to \mathbb{C}`$ (`+0.059–0.069 BPB`, highest on `qa_long`), and clamping `2D` $`\beta \le 1.0`$ (`+0.027 BPB`).
+- **Emergent commutator chunking (Panel D):** Mean `1D` Lie commutator $`\|[\mu_t, \mu_{t+1}]\|`$ stays low inside words (`0.14–0.16`) and spikes (`0.20–0.26`) directly on punctuation, newlines, parentheses, and new clauses with zero tokenizer supervision.
+
 ## Build & Verify
 
 `build.zig` auto-detects `ptxas` and `libcublas` via `CUDA_HOME` / `CUDA_PATH`, standard system paths, or local `vendor/cuda` (override with `-Dcuda-dir=...`, `-Dptxas=...`, `-Dcublas-dir=...`, `-Dcublas-so=...`).
