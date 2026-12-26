@@ -49,7 +49,7 @@ pub const Layout = struct {
         var n_s2d: usize = 0;
         for (0..L) |l| {
             sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
-            if ((l & 3) == 1) n_s2d += 1;
+            if ((l & 3) == 2) n_s2d += 1;
         }
         const base_W_in = len_E;
         const base_W_out = base_W_in + sum_win;
@@ -69,7 +69,7 @@ pub const Layout = struct {
     }
 
     pub inline fn is1d(_: Layout, l: usize) bool { return (l & 3) != 3; }
-    pub inline fn isSparse2d(_: Layout, l: usize) bool { return (l & 3) == 1; }
+    pub inline fn isSparse2d(_: Layout, l: usize) bool { return (l & 3) == 2; }
     pub inline fn nSparse2d(self: Layout) usize { var c: usize = 0; for (0..self.L) |i| if (self.isSparse2d(i)) { c += 1; }; return c; }
     pub inline fn idxSparse2d(_: Layout, l: usize) usize { return l >> 2; }
     pub inline fn n1d(self: Layout) usize { var c: usize = 0; for (0..self.L) |i| if (self.is1d(i)) { c += 1; }; return @max(@as(usize, 1), c); }
