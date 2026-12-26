@@ -16,7 +16,7 @@ const expand = @import("expand.zig");
 
 const EMBEDDED_CORPUS: []const u8 = @embedFile("kernels.zig") ++ @embedFile("gpu.zig");
 
-fn cosineSim(a: []const f32, b: []const f32) f64 {
+pub fn cosineSim(a: []const f32, b: []const f32) f64 {
     var dot: f64 = 0.0;
     var n1: f64 = 0.0;
     var n2: f64 = 0.0;
@@ -30,7 +30,7 @@ fn cosineSim(a: []const f32, b: []const f32) f64 {
     return dot / (@sqrt(n1) * @sqrt(n2) + 1.0e-12);
 }
 
-fn normRatio(a: []const f32, b: []const f32) f64 {
+pub fn normRatio(a: []const f32, b: []const f32) f64 {
     var na: f64 = 0.0;
     var nb: f64 = 0.0;
     for (a, b) |av, bv| {
@@ -40,6 +40,38 @@ fn normRatio(a: []const f32, b: []const f32) f64 {
         nb += fb * fb;
     }
     return @sqrt(na) / (@sqrt(nb) + 1.0e-12);
+}
+
+fn argmax256(row: []const f32) usize {
+    var best_b: usize = 0;
+    var best_v: f32 = row[0];
+    for (1..256) |bi| if (row[bi] > best_v) {
+        best_v = row[bi];
+        best_b = bi;
+    };
+    return best_b;
+}
+
+fn fillMqarEp(r: std.Random, dst: []u8, q_start: usize, q_pos: ?*[4]usize) void {
+    dst[0] = '\n';
+    var keys = [12]u8{ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L' };
+    r.shuffle(u8, &keys);
+    var vals: [4]u8 = undefined;
+    for (0..4) |i| {
+        vals[i] = '0' + r.intRangeLessThan(u8, 0, 10);
+        dst[1 + 2 * i] = keys[i];
+        dst[2 + 2 * i] = vals[i];
+    }
+    for (9..q_start) |i| dst[i] = 'm' + r.intRangeLessThan(u8, 0, 8);
+    var ord = [4]usize{ 0, 1, 2, 3 };
+    r.shuffle(usize, &ord);
+    for (0..4) |qi| {
+        const p = q_start + 2 * qi;
+        dst[p] = keys[ord[qi]];
+        dst[p + 1] = vals[ord[qi]];
+        if (q_pos) |qp| qp[qi] = p;
+    }
+    for (q_start + 8..dst.len) |i| dst[i] = 'm' + r.intRangeLessThan(u8, 0, 8);
 }
 
 fn activate2dRotors(m: *cpu.CpuModel) void {
@@ -92,30 +124,21 @@ pub fn checkRtrlExactLayer(
     var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
     const d_st = mod.allocBatchState(&eng, B);
 
-    const seq0 = try gpa.alloc(i16, T);
-    defer gpa.free(seq0);
-    const seq1 = try gpa.alloc(i16, T);
-    defer gpa.free(seq1);
-    const tgt_mask = try gpa.alloc(i32, T);
-    defer gpa.free(tgt_mask);
-    const tgt1 = try gpa.alloc(i32, T);
-    defer gpa.free(tgt1);
-    const seq_all = try gpa.alloc(i16, T2);
-    defer gpa.free(seq_all);
-    const tgt_all = try gpa.alloc(i32, T2);
-    defer gpa.free(tgt_all);
-    const loss_t = try gpa.alloc(f32, T);
-    defer gpa.free(loss_t);
-    const loss_2 = try gpa.alloc(f32, T2);
-    defer gpa.free(loss_2);
-    const grad_tmp = try gpa.alloc(f32, host_m.lay.n_total);
-    defer gpa.free(grad_tmp);
-    const g_exact = try gpa.alloc(f32, wu_len);
-    defer gpa.free(g_exact);
-    const g_t1 = try gpa.alloc(f32, wu_len);
-    defer gpa.free(g_t1);
-    const g_rtrl = try gpa.alloc(f32, wu_len);
-    defer gpa.free(g_rtrl);
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const seq0 = try aa.alloc(i16, T);
+    const seq1 = try aa.alloc(i16, T);
+    const tgt_mask = try aa.alloc(i32, T);
+    const tgt1 = try aa.alloc(i32, T);
+    const seq_all = try aa.alloc(i16, T2);
+    const tgt_all = try aa.alloc(i32, T2);
+    const loss_t = try aa.alloc(f32, T);
+    const loss_2 = try aa.alloc(f32, T2);
+    const grad_tmp = try aa.alloc(f32, host_m.lay.n_total);
+    const g_exact = try aa.alloc(f32, wu_len);
+    const g_t1 = try aa.alloc(f32, wu_len);
+    const g_rtrl = try aa.alloc(f32, wu_len);
 
     var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b9);
     const rng = prng.random();
@@ -258,20 +281,79 @@ fn evalS5(
             for (0..32) |li| {
                 const p = off + li;
                 if (p == 0 or p > k_mults) continue;
-                const gold: usize = @intCast(tgt[p]);
-                const row = h_scores[li * 256 ..][0..256];
-                var best_b: usize = 0;
-                var best_v: f32 = row[0];
-                for (1..256) |bi| if (row[bi] > best_v) {
-                    best_v = row[bi];
-                    best_b = bi;
-                };
-                if (best_b == gold) correct += 1;
+                if (argmax256(h_scores[li * 256 ..][0..256]) == @as(usize, @intCast(tgt[p]))) correct += 1;
                 total += 1;
             }
         }
     }
     return @as(f64, @floatFromInt(correct)) / @as(f64, @floatFromInt(total));
+}
+
+fn initDiagOpt(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, mod: *gpu.GpuModel, lay: ckpt.Layout, B: u32, C: u32) !optim.MuonOptimizer {
+    mod.enableRtrl(eng, B);
+    _ = eng.pinPersistentInL2();
+    var opt = try optim.MuonOptimizer.init(gpa, eng, lay, @as(usize, B) * @as(usize, C));
+    var lm: [4]f32 = undefined;
+    _ = optim.computeDepthLrDecay(lay.L, &lm);
+    try opt.setDepthLrDecay(gpa, eng, 4.0, &lm);
+    return opt;
+}
+
+pub const WyParity = struct { mean_dloss: f64, max_dloss: f64, state_cos: f64, grad_cos: f64, st_ratio: f64, gr_ratio: f64 };
+
+pub fn checkWyParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: u32, C: u32, n_steps: usize, seed: u64) !WyParity {
+    const b_u: usize = B;
+    const c_u: usize = C;
+    const T: usize = b_u * c_u;
+    var host_m = try cpu.CpuModel.initRandom(gpa, D, L, M, seed);
+    defer host_m.deinit(gpa);
+    activate2dRotors(&host_m);
+    var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(host_m.lay, B, 0), gpu.estimateWorkBytes(host_m.lay, B, C, true));
+    defer eng.deinit();
+    const gmod = gpu.GpuModel.initFromCpu(&eng, &host_m);
+    const d_state = gmod.allocBatchState(&eng, B);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const aa = arena.allocator();
+    const st_cpu = try aa.alloc(f32, host_m.lay.stateFloats() * b_u);
+    const st_gpu = try aa.alloc(f32, host_m.lay.stateFloats() * b_u);
+    const grad_cpu = try aa.alloc(f32, host_m.lay.n_total);
+    const grad_gpu = try aa.alloc(f32, host_m.lay.n_total);
+    const seq = try aa.alloc(i16, T);
+    const tgt = try aa.alloc(i32, T);
+    const loss_cpu = try aa.alloc(f32, T);
+    const loss_gpu = try aa.alloc(f32, T);
+    @memset(st_cpu, 0.0);
+    @memset(grad_cpu, 0.0);
+    gmod.zeroBatchState(&eng, d_state, B);
+    gmod.zeroGrad(&eng);
+
+    var sum_dloss: f64 = 0.0;
+    var max_dloss: f64 = 0.0;
+    for (0..n_steps) |step| {
+        for (0..T) |i| {
+            seq[i] = @intCast((i * 19 + step * 37 + 33) % 95 + 32);
+            tgt[i] = @intCast(((i + 1) * 19 + step * 37 + 33) % 95 + 32);
+        }
+        _ = try host_m.backwardBatch(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu);
+        gmod.forwardBackwardBatch(&eng, seq, tgt, d_state, B, C, true, loss_gpu);
+        for (loss_cpu, loss_gpu) |lc, lg| {
+            const d = @abs(@as(f64, lc) - @as(f64, lg));
+            sum_dloss += d;
+            if (d > max_dloss) max_dloss = d;
+        }
+    }
+    gmod.downloadBatchState(&eng, d_state, st_gpu, B);
+    gmod.downloadGrad(&eng, grad_gpu);
+    return .{
+        .mean_dloss = sum_dloss / @as(f64, @floatFromInt(T * n_steps)),
+        .max_dloss = max_dloss,
+        .state_cos = cosineSim(st_cpu, st_gpu),
+        .grad_cos = cosineSim(grad_cpu, grad_gpu),
+        .st_ratio = normRatio(st_gpu, st_cpu),
+        .gr_ratio = normRatio(grad_gpu, grad_cpu),
+    };
 }
 
 pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
@@ -283,45 +365,9 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     // Gate 1/4: Compact WY parity (256xL4xM64, 512xL8xM128) + Exact Zero-Noise 1D & 2D RTRL cross-tile parity
     std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D RTRL Parity ---\n", .{});
     for ([_][3]usize{ .{ 256, 4, 64 }, .{ 512, 8, 128 } }) |cfg| {
-        const D = cfg[0];
-        const L = cfg[1];
-        const M = cfg[2];
-        const B: u32 = 2;
-        const C: u32 = 32;
-        const T: usize = B * C;
-        var host_m = try cpu.CpuModel.initRandom(gpa, D, L, M, 777 + D);
-        defer host_m.deinit(gpa);
-        activate2dRotors(&host_m);
-        var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(host_m.lay, B, 0), gpu.estimateWorkBytes(host_m.lay, B, C, true));
-        defer eng.deinit();
-        const mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        const d_st = mod.allocBatchState(&eng, B);
-        const seq = try gpa.alloc(i16, T);
-        defer gpa.free(seq);
-        const tgt = try gpa.alloc(i32, T);
-        defer gpa.free(tgt);
-        for (0..T) |i| {
-            seq[i] = @intCast((i * 19 + 33) % 95 + 32);
-            tgt[i] = @intCast(((i + 1) * 19 + 33) % 95 + 32);
-        }
-        const st_c = try gpa.alloc(f32, host_m.lay.stateFloats() * B);
-        defer gpa.free(st_c);
-        const g_c = try gpa.alloc(f32, host_m.lay.n_total);
-        defer gpa.free(g_c);
-        const g_g = try gpa.alloc(f32, host_m.lay.n_total);
-        defer gpa.free(g_g);
-        const lc = try gpa.alloc(f32, T);
-        defer gpa.free(lc);
-        const lg = try gpa.alloc(f32, T);
-        defer gpa.free(lg);
-        @memset(st_c, 0.0);
-        @memset(g_c, 0.0);
-        _ = try host_m.backwardBatch(gpa, seq, tgt, st_c, B, C, lc, g_c);
-        mod.forwardBackwardBatch(&eng, seq, tgt, d_st, B, C, true, lg);
-        mod.downloadGrad(&eng, g_g);
-        const gcos = cosineSim(g_c, g_g);
-        std.debug.print("  [WY]   {d}xL{d}xM{d} (B={d} C=32): grad_cos={d:.6}\n", .{ D, L, M, B, gcos });
-        if (gcos <= 0.9994 or std.math.isNan(gcos)) return error.Gate1WyParityFailed;
+        const res = try checkWyParity(gpa, cfg[0], cfg[1], cfg[2], 2, 32, 1, 777 + cfg[0]);
+        std.debug.print("  [WY]   {d}xL{d}xM{d} (B=2 C=32): grad_cos={d:.6}\n", .{ cfg[0], cfg[1], cfg[2], res.grad_cos });
+        if (res.grad_cos <= 0.9994 or std.math.isNan(res.grad_cos)) return error.Gate1WyParityFailed;
     }
     const r1d = try checkRtrlExactLayer(gpa, 64, 3, 16, 2, 4, 301);
     const r2d = try checkRtrlExactLayer(gpa, 64, 4, 16, 3, 4, 302);
@@ -343,13 +389,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, C, false)));
         defer eng.deinit();
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        mod.enableRtrl(&eng, B);
-        _ = eng.pinPersistentInL2();
-        var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
+        var opt = try initDiagOpt(gpa, &eng, &mod, lay, B, C);
         defer opt.deinit();
-        var lm: [4]f32 = undefined;
-        _ = optim.computeDepthLrDecay(lay.L, &lm);
-        try opt.setDepthLrDecay(gpa, &eng, 4.0, &lm);
 
         const d_bst = mod.allocBatchState(&eng, B);
         const d_ev = mod.allocBatchState(&eng, 1);
@@ -410,13 +451,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, 4096, false)));
         defer eng.deinit();
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-        mod.enableRtrl(&eng, B);
-        _ = eng.pinPersistentInL2();
-        var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
+        var opt = try initDiagOpt(gpa, &eng, &mod, lay, B, C);
         defer opt.deinit();
-        var lm: [4]f32 = undefined;
-        _ = optim.computeDepthLrDecay(lay.L, &lm);
-        try opt.setDepthLrDecay(gpa, &eng, 4.0, &lm);
 
         const d_bst = mod.allocBatchState(&eng, B);
         const d_ev = mod.allocBatchState(&eng, 1);
@@ -427,55 +463,11 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         defer gpa.free(tgt);
         var prng = std.Random.DefaultPrng.init(0xA550C1A7);
         const rng = prng.random();
-        const genMqar36 = struct {
-            fn go(r: std.Random, dst: *[36]u8) void {
-                dst[0] = '\n';
-                var keys = [12]u8{ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L' };
-                r.shuffle(u8, &keys);
-                var vals: [4]u8 = undefined;
-                for (0..4) |i| {
-                    vals[i] = '0' + r.intRangeLessThan(u8, 0, 10);
-                    dst[1 + 2 * i] = keys[i];
-                    dst[2 + 2 * i] = vals[i];
-                }
-                for (9..28) |i| dst[i] = 'm' + r.intRangeLessThan(u8, 0, 8);
-                var ord = [4]usize{ 0, 1, 2, 3 };
-                r.shuffle(usize, &ord);
-                for (0..4) |qi| {
-                    dst[28 + 2 * qi] = keys[ord[qi]];
-                    dst[29 + 2 * qi] = vals[ord[qi]];
-                }
-            }
-        }.go;
-        const fillEp64 = struct {
-            fn go(r: std.Random, dst: *[64]u8, q_pos: *[4]usize) void {
-                dst[0] = '\n';
-                var keys = [12]u8{ 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L' };
-                r.shuffle(u8, &keys);
-                var vals: [4]u8 = undefined;
-                for (0..4) |i| {
-                    vals[i] = '0' + r.intRangeLessThan(u8, 0, 10);
-                    dst[1 + 2 * i] = keys[i];
-                    dst[2 + 2 * i] = vals[i];
-                }
-                for (9..52) |i| dst[i] = 'm' + r.intRangeLessThan(u8, 0, 8);
-                var ord = [4]usize{ 0, 1, 2, 3 };
-                r.shuffle(usize, &ord);
-                for (0..4) |qi| {
-                    const p = 52 + 2 * qi;
-                    dst[p] = keys[ord[qi]];
-                    dst[p + 1] = vals[ord[qi]];
-                    q_pos[qi] = p;
-                }
-                for (60..64) |i| dst[i] = 'm' + r.intRangeLessThan(u8, 0, 8);
-            }
-        }.go;
-
         var lane_ep: [32][36]u8 = undefined;
         var lane_cur: [32]usize = undefined;
         var started: [32]bool = @splat(false);
         for (0..B) |bi| {
-            genMqar36(rng, &lane_ep[bi]);
+            fillMqarEp(rng, &lane_ep[bi], 28, null);
             lane_cur[bi] = (bi * 7) % 36;
             if (lane_cur[bi] == 0) started[bi] = true;
         }
@@ -485,7 +477,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
                 for (0..C) |ci| {
                     const c = lane_cur[bi];
                     if (c == 0) {
-                        genMqar36(rng, &lane_ep[bi]);
+                        fillMqarEp(rng, &lane_ep[bi], 28, null);
                         started[bi] = true;
                     }
                     seq[bi * C + ci] = lane_ep[bi][c];
@@ -509,7 +501,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var mq_ok: usize = 0;
         var mq_tot: usize = 0;
         for (0..64) |_| {
-            fillEp64(rng, &ep_ev, &qp);
+            fillMqarEp(rng, &ep_ev, 52, &qp);
             mod.zeroBatchState(&eng, d_ev, 1);
             for (0..32) |i| {
                 ev_seq[i] = ep_ev[i];
@@ -525,29 +517,20 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
             eng.sync();
             for (qp) |p| {
                 const li = p - 32;
-                const gold: usize = @intCast(ev_tgt[li]);
-                const row = h_sc[li * 256 ..][0..256];
-                var bb: usize = 0;
-                var bv: f32 = row[0];
-                for (1..256) |bi| if (row[bi] > bv) {
-                    bv = row[bi];
-                    bb = bi;
-                };
-                if (bb == gold) mq_ok += 1;
+                if (argmax256(h_sc[li * 256 ..][0..256]) == @as(usize, @intCast(ev_tgt[li]))) mq_ok += 1;
                 mq_tot += 1;
             }
         }
         mod.out_scores_capture = prev_cap;
         const mq_acc = @as(f64, @floatFromInt(mq_ok)) / @as(f64, @floatFromInt(mq_tot));
 
-        const roll_s = try gpa.alloc(i16, 4096);
-        defer gpa.free(roll_s);
-        const roll_t = try gpa.alloc(i32, 4096);
-        defer gpa.free(roll_t);
-        const roll_l = try gpa.alloc(f32, 4096);
-        defer gpa.free(roll_l);
-        const h_st = try gpa.alloc(f32, lay.stateFloats());
-        defer gpa.free(h_st);
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        const aa = arena.allocator();
+        const roll_s = try aa.alloc(i16, 4096);
+        const roll_t = try aa.alloc(i32, 4096);
+        const roll_l = try aa.alloc(f32, 4096);
+        const h_st = try aa.alloc(f32, lay.stateFloats());
         mod.zeroBatchState(&eng, d_ev, 1);
         var max_loss: f32 = 0.0;
         for (0..16) |_| {

@@ -18,6 +18,21 @@ pub const cuda = if (build_options.enable_cuda) @import("cuda.zig") else struct 
 pub const gpu = if (build_options.enable_cuda) @import("gpu.zig") else struct {};
 pub const bench = if (build_options.enable_cuda) @import("bench.zig") else struct {};
 
+fn froSq(buf: []const f32) f64 {
+    var s: f64 = 0.0;
+    for (buf) |v| s += @as(f64, v) * @as(f64, v);
+    return s;
+}
+
+fn bumpQuat(q: quat.Quat, i: usize, d: f32) quat.Quat {
+    return .{
+        .r = q.r + if (i == 0) d else 0.0,
+        .x = q.x + if (i == 1) d else 0.0,
+        .y = q.y + if (i == 2) d else 0.0,
+        .z = q.z + if (i == 3) d else 0.0,
+    };
+}
+
 test "Theorem 1A: Cayley contractivity & SU(2) unitary limit" {
     const gs = [_]f32{ -1000.0, -3.5, -0.25, 0.0, 0.1, 1.0, 17.0, 1000.0 };
     const ws = [_][3]f32{
@@ -85,19 +100,8 @@ test "Theorem 1B: quaternion algebra & mulBwd finite-difference check" {
     const da_arr = [4]f32{ grads.da.r, grads.da.x, grads.da.y, grads.da.z };
     const db_arr = [4]f32{ grads.db.r, grads.db.x, grads.db.y, grads.db.z };
     inline for (0..4) |i| {
-        var ap = a;
-        var am = a;
-        var bp = b;
-        var bm = b;
-        switch (i) {
-            0 => { ap.r += eps; am.r -= eps; bp.r += eps; bm.r -= eps; },
-            1 => { ap.x += eps; am.x -= eps; bp.x += eps; bm.x -= eps; },
-            2 => { ap.y += eps; am.y -= eps; bp.y += eps; bm.y -= eps; },
-            3 => { ap.z += eps; am.z -= eps; bp.z += eps; bm.z -= eps; },
-            else => unreachable,
-        }
-        const fd_a = (dot4(quat.Quat.mul(ap, b), dc) - dot4(quat.Quat.mul(am, b), dc)) / (2.0 * eps);
-        const fd_b = (dot4(quat.Quat.mul(a, bp), dc) - dot4(quat.Quat.mul(a, bm), dc)) / (2.0 * eps);
+        const fd_a = (dot4(quat.Quat.mul(bumpQuat(a, i, eps), b), dc) - dot4(quat.Quat.mul(bumpQuat(a, i, -eps), b), dc)) / (2.0 * eps);
+        const fd_b = (dot4(quat.Quat.mul(a, bumpQuat(b, i, eps)), dc) - dot4(quat.Quat.mul(a, bumpQuat(b, i, -eps)), dc)) / (2.0 * eps);
         try std.testing.expectApproxEqAbs(da_arr[i], fd_a, 1.0e-3);
         try std.testing.expectApproxEqAbs(db_arr[i], fd_b, 1.0e-3);
     }
@@ -115,7 +119,7 @@ test "Theorem 2A: 2D Householder with M=1 reduces identically to 1D Cayley" {
     for (0..16) |t| {
         const tf: f32 = @floatFromInt(t);
         const u = [_]f32{
-            @sin(tf * 0.7), @cos(tf * 0.5), @sin(tf * 1.1), @cos(tf * 0.3),
+            @sin(tf * 0.7), @cos(tf * 0.5),  @sin(tf * 1.1), @cos(tf * 0.3),
             @sin(tf * 0.9), -@cos(tf * 0.4), @sin(tf * 0.2), @cos(tf * 1.3),
         };
         const g_t = 0.15 * @sin(tf);
@@ -148,14 +152,6 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
     var H_u: [M * D]f32 = undefined;
     for (&H) |*v| v.* = @floatCast(rng.floatNorm(f64));
     @memcpy(&H_u, &H);
-
-    const froSq = struct {
-        fn f(buf: []const f32) f64 {
-            var s: f64 = 0.0;
-            for (buf) |v| s += @as(f64, v) * @as(f64, v);
-            return s;
-        }
-    }.f;
     const norm0 = @sqrt(froSq(&H));
     const zero_u: [D]f32 = @splat(0.0);
     var raw_a: [M]f32 = undefined;
@@ -308,7 +304,9 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const dummy_grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(dummy_grad);
 
-    for (model.W[model.lay.offMS(0)..][0 .. model.lay.s_rows * 2 * model.lay.d_s], 0..) |*v, i| if (v.* == 0.0) { v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.2; };
+    for (model.W[model.lay.offMS(0)..][0 .. model.lay.s_rows * 2 * model.lay.d_s], 0..) |*v, i| if (v.* == 0.0) {
+        v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.2;
+    };
     @memset(st, 0.0);
     @memset(grad, 0.0);
     _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
@@ -396,108 +394,21 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     }
 }
 
-fn cosineSim(a: []const f32, b: []const f32) f64 {
-    var dot: f64 = 0.0;
-    var n1: f64 = 0.0;
-    var n2: f64 = 0.0;
-    for (a, b) |av, bv| {
-        const fa: f64 = av;
-        const fb: f64 = bv;
-        dot += fa * fb;
-        n1 += fa * fa;
-        n2 += fb * fb;
-    }
-    return dot / (@sqrt(n1) * @sqrt(n2) + 1.0e-12);
-}
-
-fn l2NormRatio(a: []const f32, b: []const f32) f64 {
-    var na: f64 = 0.0;
-    var nb: f64 = 0.0;
-    for (a, b) |av, bv| {
-        const fa: f64 = av;
-        const fb: f64 = bv;
-        na += fa * fa;
-        nb += fb * fb;
-    }
-    return @sqrt(na) / (@sqrt(nb) + 1.0e-12);
-}
-
 fn checkGpuVsCpuParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: u32, C: u32, n_steps: usize, seed: u64) !void {
     if (!build_options.enable_cuda) return;
-    const b_u: usize = B;
-    const c_u: usize = C;
-    const T: usize = b_u * c_u;
-
-    var host_m = try cpu.CpuModel.initRandom(gpa, D, L, M, seed);
-    defer host_m.deinit(gpa);
-    activate2dRotorsForTest(&host_m);
-
-    var eng = gpu.GpuEngine.init(
-        gpu.estimatePermBytes(host_m.lay, B, 0),
-        gpu.estimateWorkBytes(host_m.lay, B, C, true),
-    );
-    defer eng.deinit();
-
-    const gmod = gpu.GpuModel.initFromCpu(&eng, &host_m);
-    const d_state = gmod.allocBatchState(&eng, B);
-
-    const st_cpu = try gpa.alloc(f32, host_m.lay.stateFloats() * b_u);
-    defer gpa.free(st_cpu);
-    const st_gpu = try gpa.alloc(f32, host_m.lay.stateFloats() * b_u);
-    defer gpa.free(st_gpu);
-    const grad_cpu = try gpa.alloc(f32, host_m.lay.n_total);
-    defer gpa.free(grad_cpu);
-    const grad_gpu = try gpa.alloc(f32, host_m.lay.n_total);
-    defer gpa.free(grad_gpu);
-    const seq = try gpa.alloc(i16, T);
-    defer gpa.free(seq);
-    const tgt = try gpa.alloc(i32, T);
-    defer gpa.free(tgt);
-    const loss_cpu = try gpa.alloc(f32, T);
-    defer gpa.free(loss_cpu);
-    const loss_gpu = try gpa.alloc(f32, T);
-    defer gpa.free(loss_gpu);
-
-    @memset(st_cpu, 0.0);
-    @memset(grad_cpu, 0.0);
-    gmod.zeroBatchState(&eng, d_state, B);
-    gmod.zeroGrad(&eng);
-
-    var sum_dloss: f64 = 0.0;
-    var max_dloss: f64 = 0.0;
-    for (0..n_steps) |step| {
-        for (0..T) |i| {
-            seq[i] = @intCast((i * 19 + step * 37 + 33) % 95 + 32);
-            tgt[i] = @intCast(((i + 1) * 19 + step * 37 + 33) % 95 + 32);
-        }
-        _ = try host_m.backwardBatch(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu);
-        gmod.forwardBackwardBatch(&eng, seq, tgt, d_state, B, C, true, loss_gpu);
-        for (loss_cpu, loss_gpu) |lc, lg| {
-            const d = @abs(@as(f64, lc) - @as(f64, lg));
-            sum_dloss += d;
-            if (d > max_dloss) max_dloss = d;
-        }
-    }
-    gmod.downloadBatchState(&eng, d_state, st_gpu, B);
-    gmod.downloadGrad(&eng, grad_gpu);
-
-    const mean_dloss = sum_dloss / @as(f64, @floatFromInt(T * n_steps));
-    const state_cos = cosineSim(st_cpu, st_gpu);
-    const grad_cos = cosineSim(grad_cpu, grad_gpu);
-    const st_ratio = l2NormRatio(st_gpu, st_cpu);
-    const gr_ratio = l2NormRatio(grad_gpu, grad_cpu);
+    const p = try bench.checkWyParity(gpa, D, L, M, B, C, n_steps, seed);
     const tol_sc: f64 = @as(f64, @floatFromInt(@max(@as(usize, 1), L / 2))) * @sqrt(@as(f64, @floatFromInt(n_steps)));
-    if (mean_dloss >= 1.0e-2 * tol_sc or
-        max_dloss >= 7.5e-2 * tol_sc or
-        state_cos <= 1.0 - 3.0e-4 * tol_sc or
-        grad_cos <= 1.0 - 3.0e-4 * tol_sc or
-        @abs(st_ratio - 1.0) >= 1.5e-2 * tol_sc or
-        @abs(gr_ratio - 1.0) >= 1.5e-2 * tol_sc or
-        std.math.isNan(grad_cos))
+    if (p.mean_dloss >= 1.0e-2 * tol_sc or
+        p.max_dloss >= 7.5e-2 * tol_sc or
+        p.state_cos <= 1.0 - 3.0e-4 * tol_sc or
+        p.grad_cos <= 1.0 - 3.0e-4 * tol_sc or
+        @abs(p.st_ratio - 1.0) >= 1.5e-2 * tol_sc or
+        @abs(p.gr_ratio - 1.0) >= 1.5e-2 * tol_sc or
+        std.math.isNan(p.grad_cos))
     {
         std.debug.print(
             "GPU-CPU PARITY FAIL D={d} L={d} M={d} B={d} C={d} steps={d}: mean={e:.3} max={e:.3} st_cos={d:.6} gr_cos={d:.6} st_r={d:.4} gr_r={d:.4}\n",
-            .{ D, L, M, B, C, n_steps, mean_dloss, max_dloss, state_cos, grad_cos, st_ratio, gr_ratio },
+            .{ D, L, M, B, C, n_steps, p.mean_dloss, p.max_dloss, p.state_cos, p.grad_cos, p.st_ratio, p.gr_ratio },
         );
         return error.GpuCpuParityFailed;
     }
@@ -639,13 +550,6 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     var dst = try expand.expandBlockDiagVH(gpa, &a, &b, &c, &d);
     defer dst.deinit(gpa);
 
-    const froSq = struct {
-        fn f(s: []const f32) f64 {
-            var acc: f64 = 0.0;
-            for (s) |v| acc += @as(f64, v) * @as(f64, v);
-            return acc;
-        }
-    }.f;
     // E scaled by 0.5 (exact 1.0x logit temperature): ||E_dst||^2 = 0.25 * (||E_a||^2 + ||E_b||^2)
     try std.testing.expectApproxEqRel(
         0.25 * (froSq(a.W[0 .. 256 * 32]) + froSq(b.W[0 .. 256 * 32])),

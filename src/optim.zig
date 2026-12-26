@@ -128,7 +128,25 @@ const GpuMuonOptimizer = struct {
     graph_state: cu.CUdeviceptr = 0,
     graph_cfg: MuonConfig = .{},
 
-    fn collectOps(lay: ckpt.Layout, op_R: []u32, op_off: []u64, op_layer: []usize) usize {
+    const CollectedOps = struct {
+        op_R: []u32,
+        op_off: []u64,
+        op_layer: []usize,
+        n: usize,
+        fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+            gpa.free(self.op_R);
+            gpa.free(self.op_off);
+            gpa.free(self.op_layer);
+        }
+    };
+
+    fn collectOps(gpa: std.mem.Allocator, lay: ckpt.Layout) !CollectedOps {
+        const max_ops = (12 + 4 * lay.nHeads()) * lay.L + 8;
+        const op_R = try gpa.alloc(u32, max_ops);
+        errdefer gpa.free(op_R);
+        const op_off = try gpa.alloc(u64, max_ops);
+        errdefer gpa.free(op_off);
+        const op_layer = try gpa.alloc(usize, max_ops);
         const D = lay.D;
         const dd = D * D;
         const qd = D >> 2;
@@ -165,62 +183,49 @@ const GpuMuonOptimizer = struct {
                 const split_m = (m_h >= 8 and (m_h & 7) == 0);
                 for (0..H) |h| push(op_R, op_off, op_layer, &k, d_h, wo + h * d_h * D, l);
                 push(op_R, op_off, op_layer, &k, D, wo + dd, l);
-                if (split_m) {
-                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + h * m_h) * D, l);
-                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + M + h * m_h) * D, l);
-                } else {
-                    push(op_R, op_off, op_layer, &k, M, wo + 2 * dd, l);
-                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + M) * D, l);
+                for ([_]usize{ 2 * D, 2 * D + M, 2 * D + 2 * M + wg_r }) |row0| {
+                    if (split_m) {
+                        for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (row0 + h * m_h) * D, l);
+                    } else push(op_R, op_off, op_layer, &k, M, wo + row0 * D, l);
                 }
                 push(op_R, op_off, op_layer, &k, wg_r, wo + (2 * D + 2 * M) * D, l);
-                if (split_m) {
-                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (2 * D + 2 * M + wg_r + h * m_h) * D, l);
-                } else {
-                    push(op_R, op_off, op_layer, &k, M, wo + (2 * D + 2 * M + wg_r) * D, l);
-                }
             }
         }
-        return k;
+        return .{ .op_R = op_R, .op_off = op_off, .op_layer = op_layer, .n = k };
     }
 
     pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
         const cap_toks = @max(@as(usize, 1), max_batch_tokens);
-        const max_ops = (12 + 4 * lay.nHeads()) * lay.L + 8;
-        const op_R = try gpa.alloc(u32, max_ops);
-        defer gpa.free(op_R);
-        const op_off = try gpa.alloc(u64, max_ops);
-        defer gpa.free(op_off);
-        const op_layer = try gpa.alloc(usize, max_ops);
-        defer gpa.free(op_layer);
-        const n_ops = collectOps(lay, op_R, op_off, op_layer);
+        var ops = try collectOps(gpa, lay);
+        defer ops.deinit(gpa);
 
         var groups: [MAX_GROUPS]MatGroup = @splat(.{});
         var n_groups: usize = 0;
-        for (0..n_ops) |i| {
+        for (0..ops.n) |i| {
             var found: ?usize = null;
-            for (0..n_groups) |g| if (groups[g].R == op_R[i]) {
+            for (0..n_groups) |g| if (groups[g].R == ops.op_R[i]) {
                 found = g;
                 break;
             };
             const gi = found orelse blk: {
                 const ng = n_groups;
-                groups[ng].R = op_R[i];
+                groups[ng].R = ops.op_R[i];
                 n_groups += 1;
                 break :blk ng;
             };
             groups[gi].n += 1;
         }
 
-        const tmp_offs = try gpa.alloc(u64, n_ops);
+        const tmp_offs = try gpa.alloc(u64, ops.n);
         defer gpa.free(tmp_offs);
         for (0..n_groups) |g| {
             const cnt: usize = groups[g].n;
             groups[g].d_offs = eng.perm_arena.alloc(cnt * @sizeOf(u64));
             groups[g].d_mults = eng.perm_arena.alloc(cnt * @sizeOf(f32));
             var j: usize = 0;
-            for (0..n_ops) |i| {
-                if (op_R[i] == groups[g].R) {
-                    tmp_offs[j] = op_off[i];
+            for (0..ops.n) |i| {
+                if (ops.op_R[i] == groups[g].R) {
+                    tmp_offs[j] = ops.op_off[i];
                     j += 1;
                 }
             }
@@ -279,21 +284,15 @@ const GpuMuonOptimizer = struct {
             self.graph_exec = null;
         }
         self.emb_lr_mult = emb_mult;
-        const max_ops = (12 + 4 * self.lay.nHeads()) * self.lay.L + 8;
-        const op_R = try gpa.alloc(u32, max_ops);
-        defer gpa.free(op_R);
-        const op_off = try gpa.alloc(u64, max_ops);
-        defer gpa.free(op_off);
-        const op_layer = try gpa.alloc(usize, max_ops);
-        defer gpa.free(op_layer);
-        const n_ops = collectOps(self.lay, op_R, op_off, op_layer);
-        const tmp_m = try gpa.alloc(f32, n_ops);
+        var ops = try collectOps(gpa, self.lay);
+        defer ops.deinit(gpa);
+        const tmp_m = try gpa.alloc(f32, ops.n);
         defer gpa.free(tmp_m);
         for (0..self.n_groups) |g| {
             var j: usize = 0;
-            for (0..n_ops) |i| {
-                if (op_R[i] == self.groups[g].R) {
-                    tmp_m[j] = layer_mults[op_layer[i]];
+            for (0..ops.n) |i| {
+                if (ops.op_R[i] == self.groups[g].R) {
+                    tmp_m[j] = layer_mults[ops.op_layer[i]];
                     j += 1;
                 }
             }

@@ -20,76 +20,41 @@ pub fn build(b: *std.Build) void {
 
     var found_ptxas: ?[]const u8 = ptxas_user;
     if (found_ptxas == null) {
-        var cands: [10][]const u8 = undefined;
-        var n: usize = 0;
-        if (cuda_dir_opt) |cd| {
-            cands[n] = b.fmt("{s}/bin/ptxas", .{cd});
-            n += 1;
-            cands[n] = b.fmt("{s}/ptxas", .{cd});
-            n += 1;
-        }
-        cands[n] = "/usr/local/cuda/bin/ptxas";
-        n += 1;
-        cands[n] = "/opt/cuda/bin/ptxas";
-        n += 1;
-        cands[n] = "/usr/bin/ptxas";
-        n += 1;
-        cands[n] = b.root.joinString(b.allocator, "vendor/cuda/ptxas") catch @panic("OOM");
-        n += 1;
-        for (cands[0..n]) |cand| {
-            if (pathExists(io, cand)) {
-                found_ptxas = std.Io.Dir.cwd().realPathFileAlloc(io, cand, b.allocator) catch cand;
-                break;
-            }
-        }
+        const fixed = [_][]const u8{ "/usr/local/cuda/bin/ptxas", "/opt/cuda/bin/ptxas", "/usr/bin/ptxas", b.root.joinString(b.allocator, "vendor/cuda/ptxas") catch @panic("OOM") };
+        const extra: [2]?[]const u8 = if (cuda_dir_opt) |cd| .{ b.fmt("{s}/bin/ptxas", .{cd}), b.fmt("{s}/ptxas", .{cd}) } else .{ null, null };
+        for (extra) |mc| if (mc) |cand| if (pathExists(io, cand)) {
+            found_ptxas = std.Io.Dir.cwd().realPathFileAlloc(io, cand, b.allocator) catch cand;
+            break;
+        };
+        if (found_ptxas == null) for (fixed) |cand| if (pathExists(io, cand)) {
+            found_ptxas = std.Io.Dir.cwd().realPathFileAlloc(io, cand, b.allocator) catch cand;
+            break;
+        };
     }
 
     var found_cublas_dir: ?[]const u8 = cublas_dir_user;
     var found_cublas_so: ?[]const u8 = cublas_so_user;
     const sonames = [_][]const u8{ "libcublas.so", "libcublas.so.13", "libcublas.so.12", "libcublas.so.11" };
     if (found_cublas_dir == null) {
-        var dirs: [14][]const u8 = undefined;
-        var nd: usize = 0;
-        if (cuda_dir_opt) |cd| {
-            dirs[nd] = b.fmt("{s}/lib64", .{cd});
-            nd += 1;
-            dirs[nd] = b.fmt("{s}/lib/x86_64-linux-gnu", .{cd});
-            nd += 1;
-            dirs[nd] = b.fmt("{s}/lib", .{cd});
-            nd += 1;
-            dirs[nd] = cd;
-            nd += 1;
-        }
-        dirs[nd] = "/usr/local/cuda/lib64";
-        nd += 1;
-        dirs[nd] = "/opt/cuda/lib64";
-        nd += 1;
-        dirs[nd] = "/usr/lib/x86_64-linux-gnu";
-        nd += 1;
-        dirs[nd] = "/usr/lib64";
-        nd += 1;
-        dirs[nd] = "/usr/lib";
-        nd += 1;
-        dirs[nd] = b.root.joinString(b.allocator, "vendor/cuda") catch @panic("OOM");
-        nd += 1;
-        outer: for (dirs[0..nd]) |dir| {
-            for (sonames) |so| {
-                const probe = b.fmt("{s}/{s}", .{ dir, so });
-                if (pathExists(io, probe)) {
-                    found_cublas_dir = std.Io.Dir.cwd().realPathFileAlloc(io, dir, b.allocator) catch dir;
-                    if (found_cublas_so == null) found_cublas_so = so;
-                    break :outer;
-                }
+        const fixed_dirs = [_][]const u8{ "/usr/local/cuda/lib64", "/opt/cuda/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", b.root.joinString(b.allocator, "vendor/cuda") catch @panic("OOM") };
+        const extra_dirs: [4]?[]const u8 = if (cuda_dir_opt) |cd| .{ b.fmt("{s}/lib64", .{cd}), b.fmt("{s}/lib/x86_64-linux-gnu", .{cd}), b.fmt("{s}/lib", .{cd}), cd } else .{ null, null, null, null };
+        const probeDir = struct {
+            fn go(bi: *std.Build, ioi: std.Io, dir: []const u8, sns: []const []const u8, out_dir: *?[]const u8, out_so: *?[]const u8) bool {
+                for (sns) |so| if (pathExists(ioi, bi.fmt("{s}/{s}", .{ dir, so }))) {
+                    out_dir.* = std.Io.Dir.cwd().realPathFileAlloc(ioi, dir, bi.allocator) catch dir;
+                    if (out_so.* == null) out_so.* = so;
+                    return true;
+                };
+                return false;
             }
-        }
+        }.go;
+        for (extra_dirs) |md| if (md) |dir| if (probeDir(b, io, dir, &sonames, &found_cublas_dir, &found_cublas_so)) break;
+        if (found_cublas_dir == null) for (fixed_dirs) |dir| if (probeDir(b, io, dir, &sonames, &found_cublas_dir, &found_cublas_so)) break;
     } else if (found_cublas_so == null) {
-        const dir = found_cublas_dir.?;
-        for (sonames) |so| {
-            if (pathExists(io, b.fmt("{s}/{s}", .{ dir, so }))) {
-                found_cublas_so = so;
-                break;
-            }
-        }
+        for (sonames) |so| if (pathExists(io, b.fmt("{s}/{s}", .{ found_cublas_dir.?, so }))) {
+            found_cublas_so = so;
+            break;
+        };
     }
 
     const enable_cuda = b.option(bool, "cuda", "Enable CUDA GPU engine & PTX/CUBIN build") orelse (found_ptxas != null and found_cublas_dir != null);

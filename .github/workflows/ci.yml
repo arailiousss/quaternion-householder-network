@@ -14,11 +14,12 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Enforce Zig LoC ceiling (<= 7500)
+      - name: Enforce zig fmt & Zig LoC ceiling (<= 8000)
         run: |
+          zig fmt --check build.zig src
           loc=$(cat build.zig src/*.zig | wc -l)
-          echo "Zig LoC: $loc / 7500"
-          test "$loc" -le 7500
+          echo "Zig LoC: $loc / 8000"
+          test "$loc" -le 8000
 
       - name: Pure CPU build & unit tests (zero libc)
         run: zig build -Dcuda=false && zig build test -Dcuda=false --summary all

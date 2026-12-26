@@ -28,6 +28,16 @@ fn readFileAll(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
     return buf;
 }
 
+fn nextArg(it: anytype) ![]const u8 {
+    return it.next() orelse error.MissingArgument;
+}
+fn nextInt(comptime T: type, it: anytype) !T {
+    return std.fmt.parseInt(T, try nextArg(it), 10);
+}
+fn nextFloat(it: anytype) !f32 {
+    return std.fmt.parseFloat(f32, try nextArg(it));
+}
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -43,14 +53,14 @@ pub fn main(init: std.process.Init) !void {
         printUsage();
         return;
     } else if (std.mem.eql(u8, cmd, "info")) {
-        const path = args_it.next() orelse return error.MissingArgument;
+        const path = try nextArg(&args_it);
         const hdr = try qhn.ckpt.readHeader(gpa, io, path);
         const lay = try qhn.ckpt.Layout.fromHeader(hdr);
         std.debug.print("ckpt={s} format=safetensors arch={s} v={d} D={d} L={d} M={d} H={d} P={d} params={d} opt_step={d} state_bytes={d}\n", .{
             path, qhn.ckpt.ARCH, hdr.version, lay.D, lay.L, lay.M, lay.nHeads(), lay.P, lay.n_total, hdr.opt_step, lay.stateFloats() * 4,
         });
     } else if (std.mem.eql(u8, cmd, "init")) {
-        const out_path = args_it.next() orelse return error.MissingArgument;
+        const out_path = try nextArg(&args_it);
         const d1 = qhn.ckpt.tierDims(1);
         var D: usize = d1.D;
         var L: usize = d1.L;
@@ -58,20 +68,20 @@ pub fn main(init: std.process.Init) !void {
         var seed: u64 = 2026;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--tier")) {
-                const t = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                const t = try nextInt(usize, &args_it);
                 if (t < 1 or t > 4) return error.InvalidTier;
                 const dims = qhn.ckpt.tierDims(t);
                 D = dims.D;
                 L = dims.L;
                 M = dims.M;
             } else if (std.mem.eql(u8, flag, "--d")) {
-                D = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                D = try nextInt(usize, &args_it);
             } else if (std.mem.eql(u8, flag, "--l")) {
-                L = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                L = try nextInt(usize, &args_it);
             } else if (std.mem.eql(u8, flag, "--m")) {
-                M = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                M = try nextInt(usize, &args_it);
             } else if (std.mem.eql(u8, flag, "--seed")) {
-                seed = try std.fmt.parseInt(u64, args_it.next() orelse return error.MissingArgument, 10);
+                seed = try nextInt(u64, &args_it);
             } else return error.UnknownFlag;
         }
         var m = try qhn.cpu.CpuModel.initRandom(gpa, D, L, M, seed);
@@ -79,11 +89,11 @@ pub fn main(init: std.process.Init) !void {
         try m.saveCkpt(gpa, io, out_path, false);
         std.debug.print("init -> {s} ({d}xL{d}xM{d}, {d} params, seed={d})\n", .{ out_path, D, L, M, m.lay.n_total, seed });
     } else if (std.mem.eql(u8, cmd, "expand")) {
-        const p_la = args_it.next() orelse return error.MissingArgument;
-        const p_lb = args_it.next() orelse return error.MissingArgument;
-        const p_ha = args_it.next() orelse return error.MissingArgument;
-        const p_hb = args_it.next() orelse return error.MissingArgument;
-        const out_path = args_it.next() orelse return error.MissingArgument;
+        const p_la = try nextArg(&args_it);
+        const p_lb = try nextArg(&args_it);
+        const p_ha = try nextArg(&args_it);
+        const p_hb = try nextArg(&args_it);
+        const out_path = try nextArg(&args_it);
         var la = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_la, true);
         defer la.deinit(gpa);
         var lb = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_lb, true);
@@ -97,8 +107,8 @@ pub fn main(init: std.process.Init) !void {
         try dst.saveCkpt(gpa, io, out_path, false);
         std.debug.print("expand 4:1 -> {s} ({d}xL{d}xM{d}, {d} params)\n", .{ out_path, dst.lay.D, dst.lay.L, dst.lay.M, dst.lay.n_total });
     } else if (std.mem.eql(u8, cmd, "eval")) {
-        const ckpt_path = args_it.next() orelse return error.MissingArgument;
-        const data_path = args_it.next() orelse return error.MissingArgument;
+        const ckpt_path = try nextArg(&args_it);
+        const data_path = try nextArg(&args_it);
         var force_cpu = !qhn.build_options.enable_cuda;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--cpu")) {
@@ -126,20 +136,20 @@ pub fn main(init: std.process.Init) !void {
             ckpt_path, data_path, data.len, if (force_cpu) "cpu" else "gpu", bpb,
         });
     } else if (std.mem.eql(u8, cmd, "gen")) {
-        const ckpt_path = args_it.next() orelse return error.MissingArgument;
+        const ckpt_path = try nextArg(&args_it);
         var prompt: []const u8 = "\n";
         var n_bytes: usize = 64;
         var temp: f32 = 0.0;
         var seed: u64 = 42;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--prompt")) {
-                prompt = args_it.next() orelse return error.MissingArgument;
+                prompt = try nextArg(&args_it);
             } else if (std.mem.eql(u8, flag, "--bytes")) {
-                n_bytes = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                n_bytes = try nextInt(usize, &args_it);
             } else if (std.mem.eql(u8, flag, "--temp")) {
-                temp = try std.fmt.parseFloat(f32, args_it.next() orelse return error.MissingArgument);
+                temp = try nextFloat(&args_it);
             } else if (std.mem.eql(u8, flag, "--seed")) {
-                seed = try std.fmt.parseInt(u64, args_it.next() orelse return error.MissingArgument, 10);
+                seed = try nextInt(u64, &args_it);
             } else return error.UnknownFlag;
         }
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
@@ -153,8 +163,8 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("train requires a CUDA build (omit -Dcuda=false).\n", .{});
             return error.CudaDisabled;
         }
-        const ckpt_path = args_it.next() orelse return error.MissingArgument;
-        const data_path = args_it.next() orelse return error.MissingArgument;
+        const ckpt_path = try nextArg(&args_it);
+        const data_path = try nextArg(&args_it);
         var out_path: []const u8 = ckpt_path;
         var steps: usize = 100;
         var B: u32 = 16;
@@ -164,22 +174,22 @@ pub fn main(init: std.process.Init) !void {
         var wd: f32 = qhn.optim.CANONICAL_WD;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--out")) {
-                out_path = args_it.next() orelse return error.MissingArgument;
+                out_path = try nextArg(&args_it);
             } else if (std.mem.eql(u8, flag, "--steps")) {
-                steps = try std.fmt.parseInt(usize, args_it.next() orelse return error.MissingArgument, 10);
+                steps = try nextInt(usize, &args_it);
             } else if (std.mem.eql(u8, flag, "--batch")) {
-                B = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                B = try nextInt(u32, &args_it);
                 if (B == 0) return error.InvalidBatch;
             } else if (std.mem.eql(u8, flag, "--tile")) {
-                C = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                C = try nextInt(u32, &args_it);
                 if (C < qhn.gpu.C_CHUNK or (C % qhn.gpu.C_CHUNK) != 0) return error.InvalidTile;
             } else if (std.mem.eql(u8, flag, "--accum")) {
-                K = try std.fmt.parseInt(u32, args_it.next() orelse return error.MissingArgument, 10);
+                K = try nextInt(u32, &args_it);
                 if (K == 0) return error.InvalidAccum;
             } else if (std.mem.eql(u8, flag, "--lr")) {
-                lr = try std.fmt.parseFloat(f32, args_it.next() orelse return error.MissingArgument);
+                lr = try nextFloat(&args_it);
             } else if (std.mem.eql(u8, flag, "--wd")) {
-                wd = try std.fmt.parseFloat(f32, args_it.next() orelse return error.MissingArgument);
+                wd = try nextFloat(&args_it);
             } else return error.UnknownFlag;
         }
         const KC: usize = @as(usize, K) * @as(usize, C);

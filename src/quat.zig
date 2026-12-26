@@ -24,8 +24,16 @@ pub const Quat = struct {
         return .{ .r = self.r, .x = -self.x, .y = -self.y, .z = -self.z };
     }
 
+    pub inline fn dot(a: Quat, b: Quat) f32 {
+        return a.r * b.r + a.x * b.x + a.y * b.y + a.z * b.z;
+    }
+
+    pub inline fn scale(q: Quat, s: f32) Quat {
+        return .{ .r = q.r * s, .x = q.x * s, .y = q.y * s, .z = q.z * s };
+    }
+
     pub inline fn normSq(self: Quat) f32 {
-        return self.r * self.r + self.x * self.x + self.y * self.y + self.z * self.z;
+        return dot(self, self);
     }
 
     pub inline fn norm(self: Quat) f32 {
@@ -60,50 +68,33 @@ pub const Quat = struct {
     /// Identity-centered contractive right-hand quaternion readout gate: `y_out = y * z_hat` (`|z_hat| < 1`, `1/sqrt(2)` at `z = 0`).
     pub inline fn readoutGateFwd(z: Quat, y: Quat) Quat {
         const z1 = Quat{ .r = 1.0 + z.r, .x = z.x, .y = z.y, .z = z.z };
-        const r = 1.0 / @sqrt(1.0 + z1.normSq());
-        return mul(y, .{ .r = z1.r * r, .x = z1.x * r, .y = z1.y * r, .z = z1.z * r });
+        return mul(y, scale(z1, 1.0 / @sqrt(1.0 + z1.normSq())));
     }
 
     /// Exact adjoint of `readoutGateFwd`.
     pub inline fn readoutGateBwd(z: Quat, y: Quat, dy_out: Quat) struct { dz: Quat, dy: Quat } {
         const z1 = Quat{ .r = 1.0 + z.r, .x = z.x, .y = z.y, .z = z.z };
         const r = 1.0 / @sqrt(1.0 + z1.normSq());
-        const zh = Quat{ .r = z1.r * r, .x = z1.x * r, .y = z1.y * r, .z = z1.z * r };
+        const zh = scale(z1, r);
         const bw = mulBwd(y, zh, dy_out);
-        const dot = bw.db.r * zh.r + bw.db.x * zh.x + bw.db.y * zh.y + bw.db.z * zh.z;
-        return .{
-            .dz = .{
-                .r = r * (bw.db.r - dot * zh.r),
-                .x = r * (bw.db.x - dot * zh.x),
-                .y = r * (bw.db.y - dot * zh.y),
-                .z = r * (bw.db.z - dot * zh.z),
-            },
-            .dy = bw.da,
-        };
+        return .{ .dz = scale(sub(bw.db, scale(zh, dot(bw.db, zh))), r), .dy = bw.da };
     }
 
     /// `0D` Klein-ball half-space Quaternionic GLU: `h = ((1 + z_r / sqrt(1 + |z|^2)) / 4) * (u *_{H} z)`.
     pub inline fn qgluFwd(z: Quat, u: Quat) Quat {
         const r = 1.0 / @sqrt(1.0 + z.normSq());
-        const s = 0.25 * (1.0 + z.r * r);
-        return mul(u, .{ .r = z.r * s, .x = z.x * s, .y = z.y * s, .z = z.z * s });
+        return mul(u, scale(z, 0.25 * (1.0 + z.r * r)));
     }
 
     /// Exact adjoint of `qgluFwd`.
     pub inline fn qgluBwd(z: Quat, u: Quat, dh: Quat) struct { dz: Quat, du: Quat } {
         const r = 1.0 / @sqrt(1.0 + z.normSq());
         const s = 0.25 * (1.0 + z.r * r);
-        const bw = mulBwd(u, .{ .r = z.r * s, .x = z.x * s, .y = z.y * s, .z = z.z * s }, dh);
-        const ds = bw.db.r * z.r + bw.db.x * z.x + bw.db.y * z.y + bw.db.z * z.z;
-        const alpha = 0.25 * ds * r;
+        const bw = mulBwd(u, scale(z, s), dh);
+        const alpha = 0.25 * dot(bw.db, z) * r;
         const beta = -alpha * z.r * r * r;
         return .{
-            .dz = .{
-                .r = s * bw.db.r + alpha + beta * z.r,
-                .x = s * bw.db.x + beta * z.x,
-                .y = s * bw.db.y + beta * z.y,
-                .z = s * bw.db.z + beta * z.z,
-            },
+            .dz = .{ .r = s * bw.db.r + alpha + beta * z.r, .x = s * bw.db.x + beta * z.x, .y = s * bw.db.y + beta * z.y, .z = s * bw.db.z + beta * z.z },
             .du = bw.da,
         };
     }
@@ -231,44 +222,36 @@ pub inline fn bornCayley4(s: f32) struct { w: f32, inv_h: f32 } {
 /// Hamilton-4 Native MTP horizon weights `phi^(-3h)` for orthonormal basis `{1, i, j, k}` (0 extra params).
 pub const MTP_WEIGHTS: [4]f32 = .{ 1.0, 0.23606798, 0.05572809, 0.01315562 };
 
+inline fn hamiltonUnitQ(comptime conj: bool, h: usize, a: f32, b: f32, c: f32, d: f32) [4]f32 {
+    const s: f32 = if (conj) -1.0 else 1.0;
+    return switch (h) {
+        0 => .{ a, b, c, d },
+        1 => .{ -s * b, s * a, -s * d, s * c },
+        2 => .{ -s * c, s * d, s * a, -s * b },
+        else => .{ -s * d, -s * c, s * b, s * a },
+    };
+}
+
 /// Left-multiplies quaternion vector `src` (`[D]`) by Hamilton unit `e_h` (`0=1, 1=i, 2=j, 3=k`) into `dst`.
 pub inline fn hamiltonUnitMul(h: usize, src: []const f32, dst: []f32) void {
-    const qd = src.len >> 2;
-    for (0..qd) |k| {
-        const a = src[4 * k];
-        const b = src[4 * k + 1];
-        const c = src[4 * k + 2];
-        const d = src[4 * k + 3];
-        const out: [4]f32 = switch (h) {
-            0 => .{ a, b, c, d },
-            1 => .{ -b, a, -d, c },
-            2 => .{ -c, d, a, -b },
-            else => .{ -d, -c, b, a },
-        };
-        dst[4 * k ..][0..4].* = out;
-    }
+    for (0..src.len >> 2) |k| dst[4 * k ..][0..4].* = hamiltonUnitQ(false, h, src[4 * k], src[4 * k + 1], src[4 * k + 2], src[4 * k + 3]);
 }
 
 /// Exact transpose of `hamiltonUnitMul`: accumulates `e_h^* * src` into `dst`.
 pub inline fn hamiltonUnitConjAdd(h: usize, src: []const f32, dst: []f32) void {
-    const qd = src.len >> 2;
-    for (0..qd) |k| {
-        const a = src[4 * k];
-        const b = src[4 * k + 1];
-        const c = src[4 * k + 2];
-        const d = src[4 * k + 3];
-        const out: [4]f32 = switch (h) {
-            0 => .{ a, b, c, d },
-            1 => .{ b, -a, d, -c },
-            2 => .{ c, -d, -a, b },
-            else => .{ d, c, -b, -a },
-        };
+    for (0..src.len >> 2) |k| {
+        const out = hamiltonUnitQ(true, h, src[4 * k], src[4 * k + 1], src[4 * k + 2], src[4 * k + 3]);
         for (0..4) |j| dst[4 * k + j] += out[j];
     }
 }
 
-pub inline fn sigAlg(z: f32) f32 { return 0.5 * (1.0 + z / @sqrt(1.0 + z * z)); }
-pub inline fn sigAlgDeriv(z: f32) f32 { const r = 1.0 / @sqrt(1.0 + z * z); return 0.5 * r * r * r; }
+pub inline fn sigAlg(z: f32) f32 {
+    return 0.5 * (1.0 + z / @sqrt(1.0 + z * z));
+}
+pub inline fn sigAlgDeriv(z: f32) f32 {
+    const r = 1.0 / @sqrt(1.0 + z * z);
+    return 0.5 * r * r * r;
+}
 pub inline fn unitQuat1(vx: f32, vy: f32, vz: f32) struct { q: Quat, r: f32 } {
     const r = 1.0 / @sqrt(1.0 + vx * vx + vy * vy + vz * vz);
     return .{ .q = .{ .r = r, .x = vx * r, .y = vy * r, .z = vz * r }, .r = r };
@@ -277,7 +260,9 @@ pub inline fn unitQuat1Bwd(qh: Quat, r: f32, dqh: Quat) [3]f32 {
     const dot = dqh.r * qh.r + dqh.x * qh.x + dqh.y * qh.y + dqh.z * qh.z;
     return .{ r * (dqh.x - dot * qh.x), r * (dqh.y - dot * qh.y), r * (dqh.z - dot * qh.z) };
 }
-pub inline fn so4Fwd(p: Quat, q: Quat, x: Quat) Quat { return Quat.mul(Quat.mul(p, x), q); }
+pub inline fn so4Fwd(p: Quat, q: Quat, x: Quat) Quat {
+    return Quat.mul(Quat.mul(p, x), q);
+}
 pub inline fn so4Bwd(p: Quat, q: Quat, x: Quat, dy: Quat) struct { dx: Quat, dp: Quat, dq: Quat } {
     const b2 = Quat.mulBwd(Quat.mul(p, x), q, dy);
     const b1 = Quat.mulBwd(p, x, b2.da);
@@ -293,7 +278,9 @@ pub inline fn hashByteSuffix(win: u64, n_bytes: u32, seed: u64, mask: u32) u32 {
     h *%= 0xBF58_476D_1CE4_E5B9;
     return @as(u32, @truncate(h ^ (h >> 27))) & mask;
 }
-pub inline fn sparse2dGateFwd(q: Quat, k: Quat, v: Quat) Quat { return Quat.qgluFwd(Quat.mul(q.conj(), k), v); }
+pub inline fn sparse2dGateFwd(q: Quat, k: Quat, v: Quat) Quat {
+    return Quat.qgluFwd(Quat.mul(q.conj(), k), v);
+}
 pub inline fn sparse2dGateBwd(q: Quat, k: Quat, v: Quat, dout: Quat) struct { dq: Quat, dk: Quat, dv: Quat } {
     const qc = q.conj();
     const gb = Quat.qgluBwd(Quat.mul(qc, k), v, dout);

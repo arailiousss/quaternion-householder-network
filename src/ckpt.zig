@@ -33,9 +33,19 @@ pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
 }
 
 pub const Layout = struct {
-    D: usize, L: usize, M: usize, P: usize, d_s: usize, s_rows: usize,
-    base_W_in: usize, base_W_out: usize, base_W_ffn: usize, base_W_s2d: usize,
-    n_decay: usize, n_dense: usize, n_total: usize,
+    D: usize,
+    L: usize,
+    M: usize,
+    P: usize,
+    d_s: usize,
+    s_rows: usize,
+    base_W_in: usize,
+    base_W_out: usize,
+    base_W_ffn: usize,
+    base_W_s2d: usize,
+    n_decay: usize,
+    n_dense: usize,
+    n_total: usize,
 
     pub fn compute(D: usize, L: usize, M: usize) Layout {
         const len_E = 256 * D;
@@ -45,12 +55,9 @@ pub const Layout = struct {
         const P: usize = 2 * D + ((3 * H * m_h + wg_r + 15) / 16) * 16;
         const d_s: usize = D / 8;
         const s_rows: usize = D * 16;
-        var sum_win: usize = 0;
-        var n_s2d: usize = 0;
-        for (0..L) |l| {
-            sum_win += (if ((l & 3) != 3) 3 * D else P) * D;
-            if ((l & 3) == 2) n_s2d += 1;
-        }
+        const n_2d = L >> 2;
+        const n_s2d = (L + 1) >> 2;
+        const sum_win = ((L - n_2d) * 3 * D + n_2d * P) * D;
         const base_W_in = len_E;
         const base_W_out = base_W_in + sum_win;
         const base_W_ffn = base_W_out + L * D * D;
@@ -68,36 +75,96 @@ pub const Layout = struct {
         return lay;
     }
 
-    pub inline fn is1d(_: Layout, l: usize) bool { return (l & 3) != 3; }
-    pub inline fn isSparse2d(_: Layout, l: usize) bool { return (l & 3) == 2; }
-    pub inline fn nSparse2d(self: Layout) usize { var c: usize = 0; for (0..self.L) |i| if (self.isSparse2d(i)) { c += 1; }; return c; }
-    pub inline fn idxSparse2d(_: Layout, l: usize) usize { return l >> 2; }
-    pub inline fn n1d(self: Layout) usize { var c: usize = 0; for (0..self.L) |i| if (self.is1d(i)) { c += 1; }; return @max(@as(usize, 1), c); }
-    pub inline fn n2d(self: Layout) usize { var c: usize = 0; for (0..self.L) |i| if (!self.is1d(i)) { c += 1; }; return @max(@as(usize, 1), c); }
-    pub inline fn idx1d(self: Layout, l: usize) usize { var c: usize = 0; for (0..l) |i| if (self.is1d(i)) { c += 1; }; return c; }
-    pub inline fn idx2d(self: Layout, l: usize) usize { var c: usize = 0; for (0..l) |i| if (!self.is1d(i)) { c += 1; }; return c; }
-    pub inline fn nHeads(self: Layout) usize { return headsForD(self.D); }
-    pub inline fn wgRows(self: Layout) usize { return ((self.nHeads() + 7) / 8) * 8; }
-    pub inline fn mHead(self: Layout) usize { return @max(@as(usize, 1), self.M / self.nHeads()); }
-    pub inline fn dHead(self: Layout) usize { return self.D / self.nHeads(); }
-    pub inline fn wInRows(self: Layout, l: usize) usize { return if (self.is1d(l)) 3 * self.D else self.P; }
-    pub inline fn activeWInRows(self: Layout, l: usize) usize { return if (self.is1d(l)) 3 * self.D else 2 * self.D + 3 * self.nHeads() * self.mHead() + self.wgRows(); }
-    pub inline fn offE(_: Layout) usize { return 0; }
-    pub inline fn offWIn(self: Layout, l: usize) usize { var off = self.base_W_in; for (0..l) |i| off += self.wInRows(i) * self.D; return off; }
-    pub inline fn offWOut(self: Layout, l: usize) usize { return self.base_W_out + l * self.D * self.D; }
-    pub inline fn offWGu(self: Layout, l: usize) usize { return self.base_W_ffn + 3 * l * self.D * self.D; }
-    pub inline fn offWGate(self: Layout, l: usize) usize { return self.offWGu(l); }
-    pub inline fn offWUp(self: Layout, l: usize) usize { return self.offWGu(l) + self.D * self.D; }
-    pub inline fn offWDown(self: Layout, l: usize) usize { return self.offWGu(l) + 2 * self.D * self.D; }
-    pub inline fn offWSq(self: Layout, s: usize) usize { return self.base_W_s2d + s * 2 * self.d_s * self.D; }
-    pub inline fn offWSo(self: Layout, s: usize) usize { return self.offWSq(s) + self.d_s * self.D; }
-    pub inline fn offMS(self: Layout, s: usize) usize { return self.n_dense + s * self.s_rows * 2 * self.d_s; }
-    pub inline fn offBG(self: Layout, l: usize) usize { return self.n_decay + l * self.D; }
-    pub inline fn offBHc(self: Layout, k: usize) usize { return self.n_decay + self.L * self.D + k * 16; }
-    pub inline fn layerStateFloats(self: Layout, l: usize) usize { return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead(); }
-    pub inline fn offState(self: Layout, l: usize) usize { var off: usize = 0; for (0..l) |i| off += self.layerStateFloats(i); return off; }
-    pub inline fn offS2dWin(self: Layout) usize { return self.offState(self.L); }
-    pub inline fn stateFloats(self: Layout) usize { return self.offS2dWin() + 6; }
+    pub inline fn is1d(_: Layout, l: usize) bool {
+        return (l & 3) != 3;
+    }
+    pub inline fn isSparse2d(_: Layout, l: usize) bool {
+        return (l & 3) == 2;
+    }
+    pub inline fn nSparse2d(self: Layout) usize {
+        return (self.L + 1) >> 2;
+    }
+    pub inline fn idxSparse2d(_: Layout, l: usize) usize {
+        return l >> 2;
+    }
+    pub inline fn n1d(self: Layout) usize {
+        return @max(@as(usize, 1), self.L - (self.L >> 2));
+    }
+    pub inline fn n2d(self: Layout) usize {
+        return @max(@as(usize, 1), self.L >> 2);
+    }
+    pub inline fn idx1d(_: Layout, l: usize) usize {
+        return l - (l >> 2);
+    }
+    pub inline fn idx2d(_: Layout, l: usize) usize {
+        return l >> 2;
+    }
+    pub inline fn nHeads(self: Layout) usize {
+        return headsForD(self.D);
+    }
+    pub inline fn wgRows(self: Layout) usize {
+        return ((self.nHeads() + 7) / 8) * 8;
+    }
+    pub inline fn mHead(self: Layout) usize {
+        return @max(@as(usize, 1), self.M / self.nHeads());
+    }
+    pub inline fn dHead(self: Layout) usize {
+        return self.D / self.nHeads();
+    }
+    pub inline fn wInRows(self: Layout, l: usize) usize {
+        return if (self.is1d(l)) 3 * self.D else self.P;
+    }
+    pub inline fn activeWInRows(self: Layout, l: usize) usize {
+        return if (self.is1d(l)) 3 * self.D else 2 * self.D + 3 * self.nHeads() * self.mHead() + self.wgRows();
+    }
+    pub inline fn offE(_: Layout) usize {
+        return 0;
+    }
+    pub inline fn offWIn(self: Layout, l: usize) usize {
+        return self.base_W_in + (self.idx1d(l) * 3 * self.D + self.idx2d(l) * self.P) * self.D;
+    }
+    pub inline fn offWOut(self: Layout, l: usize) usize {
+        return self.base_W_out + l * self.D * self.D;
+    }
+    pub inline fn offWGu(self: Layout, l: usize) usize {
+        return self.base_W_ffn + 3 * l * self.D * self.D;
+    }
+    pub inline fn offWGate(self: Layout, l: usize) usize {
+        return self.offWGu(l);
+    }
+    pub inline fn offWUp(self: Layout, l: usize) usize {
+        return self.offWGu(l) + self.D * self.D;
+    }
+    pub inline fn offWDown(self: Layout, l: usize) usize {
+        return self.offWGu(l) + 2 * self.D * self.D;
+    }
+    pub inline fn offWSq(self: Layout, s: usize) usize {
+        return self.base_W_s2d + s * 2 * self.d_s * self.D;
+    }
+    pub inline fn offWSo(self: Layout, s: usize) usize {
+        return self.offWSq(s) + self.d_s * self.D;
+    }
+    pub inline fn offMS(self: Layout, s: usize) usize {
+        return self.n_dense + s * self.s_rows * 2 * self.d_s;
+    }
+    pub inline fn offBG(self: Layout, l: usize) usize {
+        return self.n_decay + l * self.D;
+    }
+    pub inline fn offBHc(self: Layout, k: usize) usize {
+        return self.n_decay + self.L * self.D + k * 16;
+    }
+    pub inline fn layerStateFloats(self: Layout, l: usize) usize {
+        return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead();
+    }
+    pub inline fn offState(self: Layout, l: usize) usize {
+        return self.idx1d(l) * self.D + self.idx2d(l) * self.nHeads() * self.mHead() * self.dHead();
+    }
+    pub inline fn offS2dWin(self: Layout) usize {
+        return self.offState(self.L);
+    }
+    pub inline fn stateFloats(self: Layout) usize {
+        return self.offS2dWin() + 6;
+    }
 };
 
 fn jsonStr(obj: std.json.ObjectMap, key: []const u8) ![]const u8 {
@@ -118,11 +185,22 @@ fn metaInt(comptime T: type, meta: std.json.ObjectMap, key: []const u8) !T {
     return std.fmt.parseInt(T, try jsonStr(meta, key), 10) catch return error.InvalidSafetensorsHeader;
 }
 
-fn parseHeaderObject(root_obj: std.json.ObjectMap) !Header {
-    const meta = switch (root_obj.get("__metadata__") orelse return error.InvalidSafetensorsHeader) {
+fn jsonObj(obj: std.json.ObjectMap, key: []const u8) !std.json.ObjectMap {
+    return switch (obj.get(key) orelse return error.MissingTensor) {
         .object => |o| o,
-        else => return error.InvalidSafetensorsHeader,
+        else => error.InvalidSafetensorsHeader,
     };
+}
+
+fn jsonArr(obj: std.json.ObjectMap, key: []const u8) ![]const std.json.Value {
+    return switch (obj.get(key) orelse return error.InvalidSafetensorsHeader) {
+        .array => |a| a.items,
+        else => error.InvalidSafetensorsHeader,
+    };
+}
+
+fn parseHeaderObject(root_obj: std.json.ObjectMap) !Header {
+    const meta = jsonObj(root_obj, "__metadata__") catch return error.InvalidSafetensorsHeader;
     if (!std.mem.eql(u8, try jsonStr(meta, "arch"), ARCH)) return error.BadCheckpointMagic;
     const ver = try metaInt(u32, meta, "version");
     if (ver != VERSION) return error.UnsupportedCheckpointVersion;
@@ -154,21 +232,12 @@ fn readJsonHeader(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File, r: *std
 }
 
 fn readTensorF32(root_obj: std.json.ObjectMap, r: *std.Io.File.Reader, data_base: u64, payload_size: u64, name: []const u8, expected_shape: []const usize, dst: []f32) !void {
-    const entry = switch (root_obj.get(name) orelse return error.MissingTensor) {
-        .object => |o| o,
-        else => return error.InvalidSafetensorsHeader,
-    };
+    const entry = try jsonObj(root_obj, name);
     if (!std.mem.eql(u8, try jsonStr(entry, "dtype"), "F32")) return error.UnsupportedDtype;
-    const shape_arr = switch (entry.get("shape") orelse return error.InvalidSafetensorsHeader) {
-        .array => |a| a.items,
-        else => return error.InvalidSafetensorsHeader,
-    };
+    const shape_arr = try jsonArr(entry, "shape");
     if (shape_arr.len != expected_shape.len) return error.CkptShapeMismatch;
     for (shape_arr, expected_shape) |sv, exp| if ((try jsonU64(sv)) != exp) return error.CkptShapeMismatch;
-    const offs = switch (entry.get("data_offsets") orelse return error.InvalidSafetensorsHeader) {
-        .array => |a| a.items,
-        else => return error.InvalidSafetensorsHeader,
-    };
+    const offs = try jsonArr(entry, "data_offsets");
     if (offs.len != 2) return error.InvalidSafetensorsHeader;
     const start = try jsonU64(offs[0]);
     const end = try jsonU64(offs[1]);
@@ -211,21 +280,21 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h:
     @memset(h_init, 0.0);
 
     try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, "embed", &.{ 256, lay.D }, W[lay.offE()..][0 .. 256 * lay.D]);
-    var name_buf: [64]u8 = undefined;
+    var nb: [64]u8 = undefined;
     for (0..lay.L) |l| {
-        const rows = lay.wInRows(l); const dd = lay.D * lay.D;
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.W_in", .{l}) catch unreachable, &.{ rows, lay.D }, W[lay.offWIn(l)..][0 .. rows * lay.D]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.W_out", .{l}) catch unreachable, &.{ lay.D, lay.D }, W[lay.offWOut(l)..][0..dd]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.W_gate", .{l}) catch unreachable, &.{ lay.D, lay.D }, W[lay.offWGate(l)..][0..dd]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.W_up", .{l}) catch unreachable, &.{ lay.D, lay.D }, W[lay.offWUp(l)..][0..dd]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.W_down", .{l}) catch unreachable, &.{ lay.D, lay.D }, W[lay.offWDown(l)..][0..dd]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "layers.{d}.b_g", .{l}) catch unreachable, &.{lay.D}, W[lay.offBG(l)..][0..lay.D]);
+        const rows = lay.wInRows(l);
+        const dd = lay.D * lay.D;
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "layers.{d}.W_in", l), &.{ rows, lay.D }, W[lay.offWIn(l)..][0 .. rows * lay.D]);
+        inline for (.{ .{ "layers.{d}.W_out", lay.offWOut(l) }, .{ "layers.{d}.W_gate", lay.offWGate(l) }, .{ "layers.{d}.W_up", lay.offWUp(l) }, .{ "layers.{d}.W_down", lay.offWDown(l) } }) |spec| {
+            try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, spec[0], l), &.{ lay.D, lay.D }, W[spec[1]..][0..dd]);
+        }
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "layers.{d}.b_g", l), &.{lay.D}, W[lay.offBG(l)..][0..lay.D]);
     }
-    for (0..2 * lay.L) |k| try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "hc.{d}.b_hc", .{k}) catch unreachable, &.{16}, W[lay.offBHc(k)..][0..16]);
+    for (0..2 * lay.L) |k| try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "hc.{d}.b_hc", k), &.{16}, W[lay.offBHc(k)..][0..16]);
     for (0..lay.nSparse2d()) |s| {
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "s2d.{d}.W_sq", .{s}) catch unreachable, &.{ lay.d_s, lay.D }, W[lay.offWSq(s)..][0 .. lay.d_s * lay.D]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "s2d.{d}.W_so", .{s}) catch unreachable, &.{ lay.d_s, lay.D }, W[lay.offWSo(s)..][0 .. lay.d_s * lay.D]);
-        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, std.fmt.bufPrint(&name_buf, "s2d.{d}.M_s", .{s}) catch unreachable, &.{ lay.s_rows, 2 * lay.d_s }, W[lay.offMS(s)..][0 .. lay.s_rows * 2 * lay.d_s]);
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "s2d.{d}.W_sq", s), &.{ lay.d_s, lay.D }, W[lay.offWSq(s)..][0 .. lay.d_s * lay.D]);
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "s2d.{d}.W_so", s), &.{ lay.d_s, lay.D }, W[lay.offWSo(s)..][0 .. lay.d_s * lay.D]);
+        try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, fmtName(&nb, "s2d.{d}.M_s", s), &.{ lay.s_rows, 2 * lay.d_s }, W[lay.offMS(s)..][0 .. lay.s_rows * 2 * lay.d_s]);
     }
     if (!zero_h and root_obj.get("h_init") != null) {
         try readTensorF32(root_obj, &r, jh.data_base, jh.payload_size, "h_init", &.{lay.stateFloats()}, h_init);
@@ -233,43 +302,46 @@ pub fn loadWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, zero_h:
     return .{ .lay = lay, .opt_step = hdr.opt_step, .W = W, .h_init = h_init };
 }
 
+fn appendTensorHdr(gpa: std.mem.Allocator, hdr: *std.ArrayList(u8), name: []const u8, shape: []const usize, elem_off: usize) !void {
+    var count: usize = 1;
+    for (shape) |d| count *= d;
+    const b0 = elem_off * @sizeOf(f32);
+    const b1 = b0 + count * @sizeOf(f32);
+    try hdr.print(gpa, ",\"{s}\":{{\"dtype\":\"F32\",\"shape\":[", .{name});
+    for (shape, 0..) |d, i| try hdr.print(gpa, "{s}{d}", .{ if (i == 0) "" else ",", d });
+    try hdr.print(gpa, "],\"data_offsets\":[{d},{d}]}}", .{ b0, b1 });
+}
+
+fn fmtName(buf: *[64]u8, comptime fmt: []const u8, idx: usize) []const u8 {
+    return std.fmt.bufPrint(buf, fmt, .{idx}) catch unreachable;
+}
+
 pub fn saveWeights(gpa: std.mem.Allocator, io: std.Io, path: []const u8, lay: Layout, opt_step: u64, W: []const f32, h_init: ?[]const f32) !void {
     std.debug.assert(W.len == lay.n_total);
     var hdr: std.ArrayList(u8) = .empty;
     defer hdr.deinit(gpa);
+    var nb: [64]u8 = undefined;
 
     try hdr.print(gpa, "{{\"__metadata__\":{{\"arch\":\"{s}\",\"version\":\"{d}\",\"D\":\"{d}\",\"L\":\"{d}\",\"M\":\"{d}\",\"opt_step\":\"{d}\"}}", .{
         ARCH, VERSION, lay.D, lay.L, lay.M, opt_step,
     });
-    const eb = lay.offE() * @sizeOf(f32);
-    try hdr.print(gpa, ",\"embed\":{{\"dtype\":\"F32\",\"shape\":[256,{d}],\"data_offsets\":[{d},{d}]}}", .{ lay.D, eb, eb + 256 * lay.D * @sizeOf(f32) });
+    try appendTensorHdr(gpa, &hdr, "embed", &.{ 256, lay.D }, lay.offE());
     for (0..lay.L) |l| {
-        const rows = lay.wInRows(l); const sz = lay.D * lay.D * @sizeOf(f32);
-        const bi = lay.offWIn(l) * @sizeOf(f32); const bo = lay.offWOut(l) * @sizeOf(f32);
-        const bg0 = lay.offWGate(l) * @sizeOf(f32); const bu0 = lay.offWUp(l) * @sizeOf(f32); const bd0 = lay.offWDown(l) * @sizeOf(f32);
-        const bbg = lay.offBG(l) * @sizeOf(f32);
-        try hdr.print(gpa, ",\"layers.{d}.W_in\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, rows, lay.D, bi, bi + rows * lay.D * @sizeOf(f32) });
-        try hdr.print(gpa, ",\"layers.{d}.W_out\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bo, bo + sz });
-        try hdr.print(gpa, ",\"layers.{d}.W_gate\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bg0, bg0 + sz });
-        try hdr.print(gpa, ",\"layers.{d}.W_up\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bu0, bu0 + sz });
-        try hdr.print(gpa, ",\"layers.{d}.W_down\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, lay.D, bd0, bd0 + sz });
-        try hdr.print(gpa, ",\"layers.{d}.b_g\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ l, lay.D, bbg, bbg + lay.D * @sizeOf(f32) });
+        try appendTensorHdr(gpa, &hdr, fmtName(&nb, "layers.{d}.W_in", l), &.{ lay.wInRows(l), lay.D }, lay.offWIn(l));
+        inline for (.{ .{ "layers.{d}.W_out", lay.offWOut(l) }, .{ "layers.{d}.W_gate", lay.offWGate(l) }, .{ "layers.{d}.W_up", lay.offWUp(l) }, .{ "layers.{d}.W_down", lay.offWDown(l) } }) |spec| {
+            try appendTensorHdr(gpa, &hdr, fmtName(&nb, spec[0], l), &.{ lay.D, lay.D }, spec[1]);
+        }
+        try appendTensorHdr(gpa, &hdr, fmtName(&nb, "layers.{d}.b_g", l), &.{lay.D}, lay.offBG(l));
     }
-    for (0..2 * lay.L) |k| {
-        const bb = lay.offBHc(k) * @sizeOf(f32);
-        try hdr.print(gpa, ",\"hc.{d}.b_hc\":{{\"dtype\":\"F32\",\"shape\":[16],\"data_offsets\":[{d},{d}]}}", .{ k, bb, bb + 16 * @sizeOf(f32) });
-    }
+    for (0..2 * lay.L) |k| try appendTensorHdr(gpa, &hdr, fmtName(&nb, "hc.{d}.b_hc", k), &.{16}, lay.offBHc(k));
     for (0..lay.nSparse2d()) |s| {
-        const pq_sz = lay.d_s * lay.D * @sizeOf(f32); const ms_sz = lay.s_rows * 2 * lay.d_s * @sizeOf(f32);
-        const bq = lay.offWSq(s) * @sizeOf(f32); const bo = lay.offWSo(s) * @sizeOf(f32); const bm = lay.offMS(s) * @sizeOf(f32);
-        try hdr.print(gpa, ",\"s2d.{d}.W_sq\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ s, lay.d_s, lay.D, bq, bq + pq_sz });
-        try hdr.print(gpa, ",\"s2d.{d}.W_so\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ s, lay.d_s, lay.D, bo, bo + pq_sz });
-        try hdr.print(gpa, ",\"s2d.{d}.M_s\":{{\"dtype\":\"F32\",\"shape\":[{d},{d}],\"data_offsets\":[{d},{d}]}}", .{ s, lay.s_rows, 2 * lay.d_s, bm, bm + ms_sz });
+        try appendTensorHdr(gpa, &hdr, fmtName(&nb, "s2d.{d}.W_sq", s), &.{ lay.d_s, lay.D }, lay.offWSq(s));
+        try appendTensorHdr(gpa, &hdr, fmtName(&nb, "s2d.{d}.W_so", s), &.{ lay.d_s, lay.D }, lay.offWSo(s));
+        try appendTensorHdr(gpa, &hdr, fmtName(&nb, "s2d.{d}.M_s", s), &.{ lay.s_rows, 2 * lay.d_s }, lay.offMS(s));
     }
     if (h_init) |h| {
         std.debug.assert(h.len == lay.stateFloats());
-        const b0 = lay.n_total * @sizeOf(f32);
-        try hdr.print(gpa, ",\"h_init\":{{\"dtype\":\"F32\",\"shape\":[{d}],\"data_offsets\":[{d},{d}]}}", .{ h.len, b0, b0 + h.len * @sizeOf(f32) });
+        try appendTensorHdr(gpa, &hdr, "h_init", &.{h.len}, lay.n_total);
     }
     try hdr.append(gpa, '}');
     while ((hdr.items.len & 7) != 0) try hdr.append(gpa, ' ');

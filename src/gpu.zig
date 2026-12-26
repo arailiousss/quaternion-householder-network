@@ -185,7 +185,9 @@ pub const GpuEngine = struct {
         if (self.blas != null) _ = cu.cublasDestroy_v2(self.blas);
         self.work_arena.deinit();
         self.perm_arena.deinit();
-        for (self.ev_rtrl_k_done) |ev| if (ev != null) { _ = cu.cuEventDestroy_v2(ev); };
+        for (self.ev_rtrl_k_done) |ev| if (ev != null) {
+            _ = cu.cuEventDestroy_v2(ev);
+        };
         if (self.ev_rtrl_2d_done != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_2d_done);
         if (self.ev_rtrl_done != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_done);
         if (self.ev_rtrl_go != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_go);
@@ -431,7 +433,9 @@ pub const GpuModel = struct {
         const n2d: usize = if (do_backward) self.lay.n2d() else 1;
         const nff: usize = if (do_backward) l_u else 1;
         const n_s2d: usize = @max(@as(usize, 1), self.lay.nSparse2d());
-        const d_s: u32 = @intCast(self.lay.d_s); const qds: u32 = d_s >> 2; const s_mask: u32 = @intCast(self.lay.s_rows - 1);
+        const d_s: u32 = @intCast(self.lay.d_s);
+        const qds: u32 = d_s >> 2;
+        const s_mask: u32 = @intCast(self.lay.s_rows - 1);
         const tds_bf16 = t_u * self.lay.d_s * @sizeOf(u16);
         const d_s2d_win = d_batch_state + self.lay.offS2dWin() * b_u * @sizeOf(f32);
 
@@ -741,7 +745,6 @@ pub const GpuModel = struct {
                 }
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_dXn, cu.CUDA_R_32F);
             }
-
         }
 
         // 5. Fused pre(0) + Embedding backward

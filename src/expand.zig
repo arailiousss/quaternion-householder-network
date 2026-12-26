@@ -10,6 +10,13 @@ const std = @import("std");
 const ckpt = @import("ckpt.zig");
 const cpu = @import("cpu.zig");
 
+fn copyBlockDiag(dst: []f32, d_off: usize, db: usize, a: []const f32, a_off: usize, b: []const f32, b_off: usize, ds: usize, rows: usize, sc: f32) void {
+    for (0..rows) |r| for (0..ds) |c| {
+        dst[d_off + r * db + c] = a[a_off + r * ds + c] * sc;
+        dst[d_off + (rows + r) * db + (ds + c)] = b[b_off + r * ds + c] * sc;
+    };
+}
+
 fn writeBlockDiagLayer(
     src_a: *const cpu.CpuModel,
     src_b: *const cpu.CpuModel,
@@ -37,39 +44,29 @@ fn writeBlockDiagLayer(
     const b_ff = src_b.lay.offWGu(sl);
     const d_ff = dst.lay.offWGu(dl);
     @memset(dst.W[d_ff .. d_ff + 3 * db * db], 0.0);
-    for (0..3) |p| {
-        const sc: f32 = if (p == 2) wout_scale else 1.0;
-        const as = a_ff + p * ds * ds;
-        const bs = b_ff + p * ds * ds;
-        const dd = d_ff + p * db * db;
-        for (0..ds) |r| {
-            for (0..ds) |c| {
-                dst.W[dd + r * db + c] = src_a.W[as + r * ds + c] * sc;
-                dst.W[dd + (ds + r) * db + (ds + c)] = src_b.W[bs + r * ds + c] * sc;
-            }
-        }
-    }
+    for (0..3) |p| copyBlockDiag(dst.W, d_ff + p * db * db, db, src_a.W, a_ff + p * ds * ds, src_b.W, b_ff + p * ds * ds, ds, ds, if (p == 2) wout_scale else 1.0);
     for (0..2) |sub| {
-        const sk = 2 * sl + sub; const dk = 2 * dl + sub;
+        const sk = 2 * sl + sub;
+        const dk = 2 * dl + sub;
         const sc_hc: f32 = if (wout_scale < 0.4) 0.0 else 0.5;
         for (0..14) |r| dst.W[dst.lay.offBHc(dk) + r] = sc_hc * (src_a.W[src_a.lay.offBHc(sk) + r] + src_b.W[src_b.lay.offBHc(sk) + r]);
     }
     if (src_a.lay.isSparse2d(sl)) {
-        const ss = src_a.lay.idxSparse2d(sl); const ds_idx = dst.lay.idxSparse2d(dl);
-        const dss = src_a.lay.d_s; const dsb = dst.lay.d_s;
+        const ss = src_a.lay.idxSparse2d(sl);
+        const ds_idx = dst.lay.idxSparse2d(dl);
+        const dss = src_a.lay.d_s;
+        const dsb = dst.lay.d_s;
         std.debug.assert(dsb == 2 * dss);
-        const d_sq = dst.lay.offWSq(ds_idx); const d_so = dst.lay.offWSo(ds_idx);
+        const d_sq = dst.lay.offWSq(ds_idx);
+        const d_so = dst.lay.offWSo(ds_idx);
         @memset(dst.W[d_sq .. d_sq + 2 * dsb * db], 0.0);
-        for (0..dss) |r| for (0..ds) |c| {
-            dst.W[d_sq + r * db + c] = src_a.W[src_a.lay.offWSq(ss) + r * ds + c];
-            dst.W[d_sq + (dss + r) * db + (ds + c)] = src_b.W[src_b.lay.offWSq(ss) + r * ds + c];
-            dst.W[d_so + r * db + c] = src_a.W[src_a.lay.offWSo(ss) + r * ds + c] * wout_scale;
-            dst.W[d_so + (dss + r) * db + (ds + c)] = src_b.W[src_b.lay.offWSo(ss) + r * ds + c] * wout_scale;
-        };
+        copyBlockDiag(dst.W, d_sq, db, src_a.W, src_a.lay.offWSq(ss), src_b.W, src_b.lay.offWSq(ss), ds, dss, 1.0);
+        copyBlockDiag(dst.W, d_so, db, src_a.W, src_a.lay.offWSo(ss), src_b.W, src_b.lay.offWSo(ss), ds, dss, wout_scale);
         const sr_s = src_a.lay.s_rows;
         for (0..sr_s) |row| for (0..2) |dup| {
             const dst_row = dst.lay.offMS(ds_idx) + (dup * sr_s + row) * 2 * dsb;
-            const ar = src_a.lay.offMS(ss) + row * 2 * dss; const br = src_b.lay.offMS(ss) + row * 2 * dss;
+            const ar = src_a.lay.offMS(ss) + row * 2 * dss;
+            const br = src_b.lay.offMS(ss) + row * 2 * dss;
             @memcpy(dst.W[dst_row..][0..dss], src_a.W[ar..][0..dss]);
             @memcpy(dst.W[dst_row + dss ..][0..dss], src_b.W[br..][0..dss]);
             @memcpy(dst.W[dst_row + dsb ..][0..dss], src_a.W[ar + dss ..][0..dss]);
@@ -78,17 +75,9 @@ fn writeBlockDiagLayer(
     }
 
     if (is_1d) {
-        // W_u (0..D), W_z (2D..3D), and W_out block diagonal [ds, ds] (+) [ds, ds]
-        for (0..ds) |r| {
-            for (0..ds) |c| {
-                dst.W[d_win + r * db + c] = src_a.W[a_win + r * ds + c];
-                dst.W[d_win + (ds + r) * db + (ds + c)] = src_b.W[b_win + r * ds + c];
-                dst.W[d_win + (2 * db + r) * db + c] = src_a.W[a_win + (2 * ds + r) * ds + c];
-                dst.W[d_win + (2 * db + ds + r) * db + (ds + c)] = src_b.W[b_win + (2 * ds + r) * ds + c];
-                dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
-                dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
-            }
-        }
+        copyBlockDiag(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, ds, 1.0);
+        copyBlockDiag(dst.W, d_win + 2 * db * db, db, src_a.W, a_win + 2 * ds * ds, src_b.W, b_win + 2 * ds * ds, ds, ds, 1.0);
+        copyBlockDiag(dst.W, d_wout, db, src_a.W, a_wout, src_b.W, b_wout, ds, ds, wout_scale);
         const qds = ds >> 2;
         const qdb = db >> 2;
         for (0..4) |part| {
@@ -150,12 +139,7 @@ fn writeBlockDiagLayer(
                 dst.W[dst.lay.offBG(dl) + h] = src_a.W[src_a.lay.offBG(sl) + h];
                 dst.W[dst.lay.offBG(dl) + hb] = src_b.W[src_b.lay.offBG(sl) + h];
             }
-            for (0..ds) |r| {
-                for (0..ds) |c| {
-                    dst.W[d_wout + r * db + c] = src_a.W[a_wout + r * ds + c] * wout_scale;
-                    dst.W[d_wout + (ds + r) * db + (ds + c)] = src_b.W[b_wout + r * ds + c] * wout_scale;
-                }
-            }
+            copyBlockDiag(dst.W, d_wout, db, src_a.W, a_wout, src_b.W, b_wout, ds, ds, wout_scale);
         } else {
             std.debug.assert(H_b == H_s);
             for (0..H_s) |h| {
