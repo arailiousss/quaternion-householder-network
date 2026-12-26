@@ -1,0 +1,52 @@
+=== PAIRED FREE GENERATION (temp=0.65, raw UTF-8 bytes, zero tokenizer) ===
+
+--- opt_step=74905 (2.45 GB, 1.1128 BPB) ---
+Loaded T1 best.safetensors (opt_step=74905)
+
+==================== PROMPT 1 (temp=0.65) ====================
+Montreal, Quebec is a non-synonymous syndrome with the interaction between the external and internal systems. In contrast, the non-synonymous syndrome is a syndrome characterized by interactions between the interactions and the external system. The syndrome is
+
+==================== PROMPT 2 (temp=0.65) ====================
+In quantum mechanics, the three dimensional systems are defined as an orthogonal system in which the points are in the same closed path orbit and their corresponding edges are described by a single edge. Assuming that the orbitals are in the same closed path as the 
+
+==================== PROMPT 3 (temp=0.65) ====================
+func binarySearch(nums []int, target int) int {
+		Search Search Search for Target Nodes in Special-Like Matrices
+		int M = 0;
+		Search Search for Target Nodes in Special-Like Matrices in Special-Like Matrices
+		Search for Target Nodes in Special-Like Matrices in Special-Like Matrices in 
+
+==================== PROMPT 4 (temp=0.65) ====================
+Question: Why is the sky blue?
+Answer: How is it compatible with other sky?
+
+
+The woods bowl does not have a tinter grass and therefore it has the same colour and shape. It is difficult to confirm whether the grass is a bright shirt or whether it is considered a common shirt and
+
+--- opt_step=147852 (4.84 GB, 1.0362 BPB) ---
+Loaded T1 best.safetensors (opt_step=147852)
+
+==================== PROMPT 1 (temp=0.65) ====================
+Montreal, Quebec is a modernized country with several high-power technology systems. The sources of the heavy dependence of software programs in the face of the universal use of these technologies are the concerns of the political and social scientists who dev
+
+==================== PROMPT 2 (temp=0.65) ====================
+In quantum mechanics, the term G is used to describe the decoupling of the approximately independent parts of the probability distributions. For instance, for the Feynman diagrams with the Coulomb potential, the probability distribution functions (PDFs) are describe
+
+==================== PROMPT 3 (temp=0.65) ====================
+func binarySearch(nums []int, target int) int {
+
+    var binSearch = 0;
+    var binLoad = 0;
+    var binLoad = 0;
+
+    // select a list of inputs
+    var inputs = new List<int>();
+
+    while(inputs.length > 0){
+        var input = inputs[inputs[i]];
+        var list = inputs[inputs[i]];
+
+
+==================== PROMPT 4 (temp=0.65) ====================
+Question: Why is the sky blue?
+Answer: If the sky blue, the sky blue, and the sky red then the sky blue and the red the yellow. This is the same as the one shown by Morton et al. (2012) in his field study of the sky blue in skyrocket angled at 35 degrees. The sky blue gradually 

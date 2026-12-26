@@ -1,0 +1,145 @@
+# QHN `T1` (`932M`, `v0.2.0`) Behavioral, Long-Context, Memory & Depth-Ablation Benchmarks (`5.01 GB`)
+
+Read-only CPU evaluation battery on the live continual-pretraining `T1` (`932M`, `v0.2.0`, `C = 32` byte training tiles + Exact Zero-Noise `RTRL`, zero KV cache, zero attention, zero tokenizer, zero LR annealing, zero instruction tuning) at `opt_step = 147,852` (`4.84 GB`, `1.0362 BPB`) and `opt_step = 152,852` (`5.01 GB`, **`1.0352 BPB`**).
+
+Companion mechanistic/weight-space report: [`t1_mechanistic_evolution.md`](t1_mechanistic_evolution.md). All verbatim raw logs live in [`raw/`](raw/).
+
+---
+
+## 1. Long-Context Utilization, Causal Context Gain & $O(1)$ Boundedness (`0 B → 4,096 B`, `128×` Tile)
+
+Raw log: [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) (`opt_step = 152,852`, held-out `code`, `prose`, `science`, `qa_long` from `offset = 131072`, `16,384` continuous zero-reset bytes).
+
+### 1.1 Continuous Zero-Reset BPB & $O(1)$ State Norms (`0 B → 4,096 B`)
+
+| Position Bin (`B`) | `code` | `prose` | `science` | `qa_long` | **Mean BPB** | `1D \|\|h\|\|_rms` | `2D \|\|H\|\|_rms` | `max\|state\|` | `non_finite` |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `[0 .. 32)` | `3.5074` | `1.8304` | `2.1200` | `2.4550` | **`2.4782`** | `0.2278` | `0.0957` | `5.0922` | `0` |
+| `[32 .. 64)` | `1.7233` | `0.3206` | `1.6962` | `1.7704` | **`1.3777`** | `0.2374` | `0.1099` | `4.5722` | `0` |
+| `[64 .. 128)` | `1.5106` | `1.5202` | `0.9777` | `1.2436` | **`1.3130`** | `0.2296` | `0.1279` | `4.7946` | `0` |
+| `[128 .. 256)` | `1.1341` | `1.3955` | `1.0300` | `1.0451` | **`1.1512`** | `0.2334` | `0.1475` | `3.6522` | `0` |
+| `[256 .. 512)` | `1.0643` | `1.2676` | `0.8795` | `1.2522` | **`1.1159`** | `0.2360` | `0.1614` | `6.4622` | `0` |
+| `[512 .. 1024)` | `0.9713` | `0.8992` | `1.0410` | `1.1682` | **`1.0199`** | `0.2257` | `0.1854` | `5.0862` | `0` |
+| `[1024 .. 2048)` | `0.8860` | `0.8716` | `0.8793` | `1.2649` | **`0.9754`** | `0.2378` | `0.2071` | `5.8027` | `0` |
+| `[2048 .. 4096)` | `0.5828` | `0.7715` | `0.9002` | `1.0907` | **`0.8363`** | `0.2237` | `0.2212` | `4.5444` | `0` |
+
+*Max single-byte loss over `16,384` continuous bytes: `16.9698 BPB` (`0` clamps, `0` resets, `0` non-finite).*
+
+### 1.2 Zero-Confound Matched Causal Context Gain (Warm Continuous vs. Cold State-Reset Control on Exact Same Bytes)
+
+| Target Window (Prior Context) | `code` (Warm / Cold, Gain) | `prose` (Warm / Cold, Gain) | `science` (Warm / Cold, Gain) | `qa_long` (Warm / Cold, Gain) | **Mean Causal Gain** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `1024..2048` (`1 KB` prior) | `0.8860 / 1.0129 (+0.1270)` | `0.8716 / 0.9742 (+0.1025)` | `0.8793 / 0.9278 (+0.0486)` | `1.2649 / 1.4159 (+0.1509)` | **`+0.1073 BPB`** |
+| `2048..3072` (`2 KB` prior) | `0.6146 / 0.9037 (+0.2891)` | `0.7649 / 0.8245 (+0.0596)` | `0.8565 / 1.0048 (+0.1484)` | `1.1435 / 1.3095 (+0.1660)` | **`+0.1658 BPB`** |
+| `3072..4096` (`3 KB` prior) | `0.5509 / 0.8394 (+0.2885)` | `0.7781 / 1.0154 (+0.2372)` | `0.9440 / 1.0992 (+0.1552)` | `1.0378 / 1.2877 (+0.2499)` | **`+0.2327 BPB`** |
+
+### 1.3 Context-Gain Persistence After Reset Point (Pooled Over All `3 KB`, `12,288` Target Bytes)
+
+| Offset After Cold-Start Reset | `code` Gain | `prose` Gain | `science` Gain | `qa_long` Gain | **Mean Gain (`Cold - Warm`)** |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `+0 .. +64 B` | `+1.3662` | `+0.9725` | `+0.5513` | `+1.0444` | **`+0.9836 BPB`** |
+| `+64 .. +256 B` | `+0.4448` | `+0.3356` | `+0.2662` | `+0.2500` | **`+0.3241 BPB`** |
+| `+256 .. +512 B` | `+0.1754` | `+0.0389` | `+0.0789` | `+0.2141` | **`+0.1268 BPB`** |
+| `+512 .. +1024 B` | `+0.0445` | `-0.0006` | `+0.0266` | `+0.0465` | **`+0.0292 BPB`** |
+
+Even `512–1,024 B` *after* the cold-start control has warmed up on its own `512–1,024 B`, the continuous $O(1)$ stream still beats it on `code` (`+0.0445`), `science` (`+0.0266`), and `qa_long` (`+0.0465`), proving causal utilization beyond `1 KB` from a model trained strictly on `C = 32` byte tiles.
+
+---
+
+## 2. Needle-in-a-Haystack (`0 B → 2,048 B`), Multi-Needle (`K = 4, 8`) & Mutable Overwrite
+
+Raw logs: [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) (`opt_step = 147,852`, `0..1,023 B`) & [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) (`opt_step = 152,852`, Code-NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, Mutable Overwrite).
+
+### 2.1 Prose-Haystack NIAH (`0 B → 1,023 B`, `32×` Training Tile, `opt_step = 147,852`)
+
+| Haystack Distance | Exact Greedy (`4` Needles) | Forced-Choice (`True` vs `Distractor`) | Mean Causal Lift (`needle` vs `no-needle`) | Mean Margin (`bits/B`) | Verbatim Greedy Examples |
+| ---: | :---: | :---: | :---: | :---: | :--- |
+| `0 B` | `3/4` | **`4/4` (100%)** | `+20.49 bits` | `+3.09 bits/B` | `"7492"`, `"Kyoto in Oct"`, `"sapphire com"` |
+| `58 B` | `3/4` | **`4/4` (100%)** | `+18.81 bits` | `+3.26 bits/B` | `"7492"`, `"Kyoto in Oct"`, `"sapphire com"` |
+| `120 B` | `3/4` | **`4/4` (100%)** | `+19.12 bits` | `+3.20 bits/B` | `"7492"`, `"Kyoto in Oct"`, `"sapphire com"` |
+| `250 B` | `3/4` | **`4/4` (100%)** | `+18.37 bits` | `+3.09 bits/B` | `"7492"`, `"Kyoto in Oct"`, `"sapphire com"` |
+| `512 B` | `2/4` | **`4/4` (100%)** | `+15.18 bits` | `+2.54 bits/B` | `"Kyoto and th"`, `"sapphire com"` (`"7492"`: `+23.83 bits`, `#3`) |
+| `1,023 B` | `2/4` | **`4/4` (100%)** | `+10.19 bits` | `+1.48 bits/B` | **`"Kyoto and th"`** (`+10.03 bits`), **`"sapphire pat"`** (`+11.64 bits`), `"7492"` (`+13.87 bits`) |
+
+### 2.2 Extended `2 KB` NIAH (`64×` Tile), Clean Code-in-Code NIAH, Multi-Needle & Mutable Overwrite (`opt_step = 152,852`)
+
+| Suite | Probe | Stem (`B`) | Byte-0 Rank | Exact Greedy | Causal Lift / vs Distractor | Margin (`good - alt`) | Greedy `10 B` |
+| :--- | :--- | ---: | ---: | :---: | :---: | :---: | :--- |
+| **Code-in-Code NIAH** | `0 B` (`ZX94Q` vs `KM27B`) | `54` | `#30` | no | `+24.46 bits` | `+4.30 bits/B` | `""` |
+| **Code-in-Code NIAH** | `~64 B` | `114` | `#46` | no | `+14.68 bits` | `+2.40 bits/B` | `""` |
+| **Code-in-Code NIAH** | `~128 B` | `159` | `#45` | no | `+14.97 bits` | `+2.65 bits/B` | `""` |
+| **Code-in-Code NIAH** | `~256 B` | `291` | `#68` | no | `+9.79 bits` | `+1.55 bits/B` | `""` |
+| **Code-in-Code NIAH** | `~512 B` | `550` | `#78` | no | `+6.27 bits` | `+0.60 bits/B` | `""` |
+| **Code-in-Code NIAH** | `~1024 B` | `1,054` | `#94` | no | `+0.10 bits` | `-0.36 bits/B` | `""` |
+| **2 KB NIAH (`64×` tile)** | `PASSCODE@2KB` (`7492`) | `2,160` | `#26` | no | **`+8.54 bits`** (`372×`) | **`+0.60 bits/B`** | `"a simple a"` |
+| **2 KB NIAH (`64×` tile)** | `CITY@2KB` (`Kyoto`) | `2,172` | `#7` | no | **`+4.66 bits`** (`25×`) | `+0.05 bits/B` | `"the study "` |
+| **2 KB NIAH (`64×` tile)** | `ARTIFACT@2KB` (`sapphire`) | `2,168` | `#1` | no | **`+4.07 bits`** (`17×`) | `-0.00 bits/B` | `"significan"` |
+| **2 KB NIAH (`64×` tile)** | `CODE_TOK@2KB` (`ZX94Q`) | `2,312` | `#97` | no | `-1.24 bits` | `-0.60 bits/B` | `""` |
+| **Multi-Needle `K = 4`** | `alpha` (`4821`, `+256 B` hay) | `386` | `#5` | no | `+1.00 bits/B` vs dist | `-0.34 bits/B` vs sib | `"7104. The "` |
+| **Multi-Needle `K = 4`** | `bravo` (`7163`, `+256 B` hay) | `386` | `#2` | no | `+1.95 bits/B` vs dist | `-0.50 bits/B` vs sib | `"6311. The "` |
+| **Multi-Needle `K = 4`** | `charlie` (`5904`, `+256 B` hay) | `388` | `#1` | **YES** | **`+2.29 bits/B`** vs dist | **`+0.48 bits/B`** vs sib | **`"5904. Char"`** |
+| **Multi-Needle `K = 4`** | `delta` (`6318`, `+256 B` hay) | `386` | `#2` | no | `+1.49 bits/B` vs dist | **`+0.47 bits/B`** vs sib | `"7163. The "` |
+| **Multi-Needle `K = 8`** | `0/alpha`, `2/charl`, `5/foxtr`, `7/hotel` | `~500` | `#3–#9` | `0/4` | `2/4 > dist` (`charl +1.40/B`) | `1/4 > sib` | recency (`"9516"`) |
+| **Mutable Overwrite** | `OW:PIN` (`1842 → 7492`) | `359` | `#2` | no | `+3.54 bits/B` vs dist | **`+0.46 bits/B`** (`v2 > v1`) | `"initially "` |
+| **Mutable Overwrite** | `OW:CITY` (`Madrid → Kyoto`) | `337` | `#3` | no | `+1.27 bits/B` vs dist | `-0.01 bits/B` (tie) | `"the stream"` |
+| **Mutable Overwrite** | `OW:COLOR` (`crimson → emerald`) | `350` | `#6` | no | `+2.40 bits/B` vs dist | `-0.27 bits/B` (`v1 > v2`) | `"with a bla"` |
+| **Mutable Overwrite** | `OW:PORT` (`3000 → 8443`) | `305` | `#16` | no | `+2.28 bits/B` vs dist | **`+0.14 bits/B`** (`v2 > v1`) | `"1000 m a.s"` |
+
+*Honest `5 GB` (`v0.2.0`) frontier:* Single-needle retrieval survives `32×–64×` beyond the `C = 32` training tile (`+8.54 bits` at `2,160 B`), while simultaneous `K = 8` random 4-digit PINs exhibit recency interference (`"9516"` dominating), random-syntax code tokens fade past `~512–1,024 B`, and zero-shot mutable overwrite sits at `2/4` beating stale `v1` (`1` tie, `1` stale intrusion).
+
+---
+
+## 3. Depth-Resolved Per-Block Causal Ablation Map (`B0..B7 × 5 Mechanisms × 4 Domains`)
+
+Raw log: [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) (`opt_step = 152,852`, `offset = 65536`, `T = 256 B × 4 domains`, Baseline Mean = `1.5495 BPB`). Each row ablates **only one block (`4` layers)** while leaving the remaining `28` layers intact:
+
+| Block (Layers) | `1D H → R` (norm-matched) | `Readout Im(z) = 0` | `0D Q-GLU (u × z = 0)` | `2D beta <= 1.0` | **`2D Mem = 0` (`alpha = 0`, single `2D` layer)** |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `B0 (L00..L03)` | `+0.0285` | `-0.0023` | **`+0.0961`** | `+0.0024` | **`+0.0311`** (`L03`) |
+| `B1 (L04..L07)` | `-0.0090` | `+0.0027` | `-0.0042` | `+0.0012` | **`+0.0218`** (`L07`) |
+| `B2 (L08..L11)` | `+0.0058` | `+0.0098` | `-0.0040` | `-0.0099` | **`+0.0287`** (`L11`) |
+| `B3 (L12..L15)` | `+0.0072` | `+0.0029` | `-0.0030` | `-0.0012` | **`+0.0222`** (`L15`) |
+| `B4 (L16..L19)` | `-0.0016` | `+0.0123` | `-0.0035` | `+0.0050` | **`+0.0949`** (`L19` — `sci +0.129`, `qa +0.130`) |
+| `B5 (L20..L23)` | `-0.0195` | `-0.0107` | `-0.0049` | `+0.0052` | **`+0.0684`** (`L23` — `code +0.135`, `qa +0.071`) |
+| `B6 (L24..L27)` | `+0.0109` | `-0.0021` | `-0.0064` | `+0.0016` | **`+0.0367`** (`L27`) |
+| `B7 (L28..L31)` | `-0.0088` | `+0.0048` | **`+0.0215`** | `+0.0062` | **`+0.0455`** (`L31`) |
+| **Sum of `8` single blocks** | `+0.0135` | `+0.0174` | `+0.0916` | `+0.0105` | **`+0.3493`** (`8/8` strictly positive!) |
+| **Global all-layer knockout** (`147,852`) | **`+1.0553`** (`78×` super-additive) | **`+0.1665`** (`9.6×`) | **`+0.6608`** (`7.2×`) | **`+0.0211`** (`2.0×`) | — |
+
+**Mechanistic finding:** `1D` $\mathrm{SU}(2)$ phase transport and `0D Q-GLU` form a deeply distributed, fault-tolerant residual ensemble across depth (single-block ablations are compensated by the remaining 7 blocks, except `B0` input `Q-GLU = +0.0961 BPB` and `B7` exit `Q-GLU = +0.0215 BPB`), whereas **all `8/8` `2D` Householder layers are individually non-redundant**, peaking sharply at `L19` (`+0.0949 BPB`) and `L23` (`+0.0684 BPB`) right across the `15 B → 304 B` timescale phase transition.
+
+---
+
+## 4. 40-Item Cognitive, Structural Nesting, Code & ICL Battery (`init(0)` vs. `best(152,852)`)
+
+Raw log: [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) (`40` forced-choice + greedy probes across `8` tiers; per-byte length-normalized BPB margin `> 0`):
+
+| Tier (`5` items each) | `init (step = 0)` | `best (step = 152,852)` | Mean Margin (`bits/B`) | Highlights (`best` Greedy Completions) |
+| :--- | :---: | :---: | :---: | :--- |
+| **`1-Syntax`** | `1/5` | **`4/5`** | `+1.55` | `were vs was` (`+1.93/B`), `to vs from` (`+3.28/B`) |
+| **`2-Code`** | `2/5` | **`5/5` (100%)** | **`+3.15`** | `i++)` (`+3.80/B`), `np` (`+5.43/B`, exact `"np"`), `a + b` (`+3.23/B`) |
+| **`3-Nesting`** | `1/5` | **`5/5` (100%)** | **`+1.87`** | Exact greedy `")]))"`, `"span>"`, `"], x[1]); } else"`; JSON `]}]` (`+2.29/B`) |
+| **`4-Science`** | `2/5` | `1/5` | `+0.10` | `DNA -> acid` (`+4.46/B`); encyclopedic facts still early at `5 GB` |
+| **`5-Facts`** | `2/5` | `3/5` | `+0.03` | `Japan`, `Quebec`, `Sun` pass; `France` (`-0.20/B`), `Egypt` (`-0.25/B`) |
+| **`6-ICL`** | `0/5` | **`4/5`** | `+0.89` | Exact greedy `"7492"`, `"pilot. She is a "`, `"cellar. The red "` |
+| **`7-Induct`** | `2/5` | **`4/5`** | `+0.12` | Exact greedy `"spring, then sum"`; `a->1, b->2` (`+0.40/B`) |
+| **`8-Common`** | `3/5` | **`5/5` (100%)** | `+0.60` | `Thursday` (`+1.14/B`), `four`, `water`, `five`, `April` |
+| **OVERALL** | **`13/40` (`32.5%`)** | **`31/40` (`77.5%`)** | — | **`27/30 (90.0%)`** across the `6` non-trivia structural/code/ICL tiers |
+
+---
+
+## 5. Paired Free-Generation Showcase (`opt_step = 74,905` vs. `147,852`)
+
+Verbatim `temp = 0.65` zero-tokenizer raw-byte samples archived in [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) across prose (`Montreal, Quebec`), physics (`In quantum mechanics,` → `Feynman diagrams`, `Coulomb potential`, `probability distribution functions (PDFs)`), code (`func binarySearch` escaping the `74k` repetition loop into indented multi-line code with comments and `while` loops), and QA (`Question: Why is the sky blue?`).
+
+---
+
+## 6. Verbatim Raw Archive Index (`docs/raw/`)
+
+- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`79` checkpoints, `opt_step = 500 .. 152,852`, `0.02 → 5.01 GB`)
+- [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) — `0 → 4,096 B` zero-reset streaming, $O(1)$ state norms, & matched `1 KB / 2 KB / 3 KB` causal context gain
+- [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) — `0 → 1,023 B` NIAH (`4` needles × `6` distances + controls)
+- [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) — Code-in-Code NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, & Mutable Overwrite
+- [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) — `8`-block × `5`-mechanism × `4`-domain depth-resolved causal ablation map
+- [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) — `40`-item cognitive, structural nesting, code & ICL battery (`init(0)` vs. `best(152,852)`)
+- [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) — Paired `temp = 0.65` raw-byte free generation samples (`74,905` vs. `147,852`)

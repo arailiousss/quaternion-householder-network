@@ -1,0 +1,39 @@
+
+=== T1 932M NEEDLE-IN-A-HAYSTACK (NIAH) PROBE (opt_step=147852, 4.84 GB, 1.0362 BPB) ===
+  Needle   | Dist(B) | Rank0 | Exact | Lift(bits) | Margin(bits/B) | Greedy 12B
+  PASSCODE |      0B | #1    | YES   | +   25.02  | +  3.00/B       | "7492. The se"
+  PASSCODE |     58B | #1    | YES   | +   27.08  | +  4.28/B       | "7492. The se"
+  PASSCODE |    120B | #1    | YES   | +   26.41  | +  3.80/B       | "7492. The se"
+  PASSCODE |    250B | #1    | YES   | +   26.78  | +  4.19/B       | "7492. The se"
+  PASSCODE |    512B | #3    | no    | +   23.83  | +  3.60/B       | "a combinatio"
+  PASSCODE |   1023B | #24   | no    | +   13.87  | +  1.93/B       | "a solar ecli"
+  PASSCODE |  NO-NDL | #52   |  ---  |  (ctrl)    | (log2P=-27.75) | "the same as "
+  CODE_TOK |      0B | #26   | no    | +   30.27  | +  4.71/B       | "SERVER_TOKEN"
+  CODE_TOK |     58B | #51   | no    | +   20.57  | +  3.26/B       | "cold" // ver"
+  CODE_TOK |    120B | #50   | no    | +   22.75  | +  3.67/B       | "cold upwelli"
+  CODE_TOK |    250B | #49   | no    | +   19.28  | +  2.82/B       | "stone bridge"
+  CODE_TOK |    512B | #54   | no    | +   10.99  | +  1.60/B       | "standard" me"
+  CODE_TOK |   1023B | #60   | no    | +    5.21  | +  0.37/B       | "standard" gl"
+  CODE_TOK |  NO-NDL | #78   |  ---  |  (ctrl)    | (log2P=-40.04) | "stone bridge"
+  CITY     |      0B | #1    | YES   | +   11.72  | +  3.00/B       | "Kyoto in Oct"
+  CITY     |     58B | #1    | YES   | +   11.60  | +  2.78/B       | "Kyoto in Oct"
+  CITY     |    120B | #1    | YES   | +   11.69  | +  2.97/B       | "Kyoto in Oct"
+  CITY     |    250B | #1    | YES   | +   11.66  | +  2.80/B       | "Kyoto in Oct"
+  CITY     |    512B | #1    | YES   | +   10.99  | +  2.50/B       | "Kyoto and th"
+  CITY     |   1023B | #1    | YES   | +   10.03  | +  2.17/B       | "Kyoto and th"
+  CITY     |  NO-NDL | #21   |  ---  |  (ctrl)    | (log2P=-11.80) | "the Universi"
+  ARTIFACT |      0B | #1    | YES   | +   14.93  | +  1.65/B       | "sapphire com"
+  ARTIFACT |     58B | #1    | YES   | +   15.99  | +  2.71/B       | "sapphire com"
+  ARTIFACT |    120B | #1    | YES   | +   15.64  | +  2.37/B       | "sapphire com"
+  ARTIFACT |    250B | #1    | YES   | +   15.76  | +  2.53/B       | "sapphire com"
+  ARTIFACT |    512B | #1    | YES   | +   14.91  | +  2.47/B       | "sapphire com"
+  ARTIFACT |   1023B | #1    | YES   | +   11.64  | +  1.45/B       | "sapphire pat"
+  ARTIFACT |  NO-NDL | #1    |  ---  |  (ctrl)    | (log2P=-16.08) | "source of so"
+
+=== SUMMARY BY HAYSTACK DISTANCE (4 Needles: PASSCODE, CODE_TOK, CITY, ARTIFACT) ===
+  Dist ~   0B: Exact Greedy = 3/4 | Forced-Choice = 4/4 | Mean Causal Lift = +20.49 bits | Mean Margin = +3.09 bits/B
+  Dist ~  58B: Exact Greedy = 3/4 | Forced-Choice = 4/4 | Mean Causal Lift = +18.81 bits | Mean Margin = +3.26 bits/B
+  Dist ~ 120B: Exact Greedy = 3/4 | Forced-Choice = 4/4 | Mean Causal Lift = +19.12 bits | Mean Margin = +3.20 bits/B
+  Dist ~ 250B: Exact Greedy = 3/4 | Forced-Choice = 4/4 | Mean Causal Lift = +18.37 bits | Mean Margin = +3.09 bits/B
+  Dist ~ 512B: Exact Greedy = 2/4 | Forced-Choice = 4/4 | Mean Causal Lift = +15.18 bits | Mean Margin = +2.54 bits/B
+  Dist ~1023B: Exact Greedy = 2/4 | Forced-Choice = 4/4 | Mean Causal Lift = +10.19 bits | Mean Margin = +1.48 bits/B

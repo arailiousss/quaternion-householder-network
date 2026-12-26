@@ -1,0 +1,54 @@
+
+=== T1 932M 40-ITEM COGNITIVE, NESTING & ICL BATTERY: init(step=0) vs best(step=152852) ===
+  Tier      | Init(B/B) | Best(B/B) | Pass | Good vs Bad             | Best Greedy 16B
+  1-Syntax  |  - 1.05   |  + 1.93   | PASS | were vs was             | "are the followin"
+  1-Syntax  |  - 0.02   |  + 0.01   | PASS | years vs year           | "years. She has b"
+  1-Syntax  |  + 1.41   |  + 3.28   | PASS | to vs from              | "to stop the sear"
+  1-Syntax  |  - 0.09   |  + 2.65   | PASS | get vs got              | "can use the foll"
+  1-Syntax  |  - 0.11   |  - 0.12   | MISS | know vs knows           | "can see the sail"
+  2-Code    |  - 0.35   |  + 3.80   | PASS | i++) vs n--)            | "i++) { } } } } }"
+  2-Code    |  + 0.46   |  + 2.15   | PASS | NULL; vs while          | "{\n        id: pt"
+  2-Code    |  + 1.28   |  + 3.23   | PASS | a + b vs x * y          | "{\n        a: a,\n"
+  2-Code    |  - 0.05   |  + 5.43   | PASS | np vs pd                | "np function in n"
+  2-Code    |  - 0.04   |  + 1.14   | PASS | x * x; vs y + z;        | "x + x + x + y + "
+  3-Nesting |  - 2.63   |  + 2.29   | PASS | ]}] vs }]]              | ", 30, 40, 50, 60"
+  3-Nesting |  - 1.29   |  + 2.40   | PASS | )]) vs ]))              | ")])) + b * (d + "
+  3-Nesting |  - 0.34   |  + 1.18   | PASS |                         | "span></u></u></u"
+  3-Nesting |  + 0.70   |  + 1.62   | PASS | )]) vs ]))              | ")])) > 0] < 0, t"
+  3-Nesting |  - 0.53   |  + 1.85   | PASS | ]); } } vs ]); ) }      | "], x[1]); } else"
+  4-Science |  - 1.19   |  + 4.46   | PASS | acid vs salt            | "acid (DNA) stand"
+  4-Science |  - 1.28   |  - 0.50   | MISS | Au vs Fe                | "given by the fol"
+  4-Science |  + 0.10   |  - 0.14   | MISS | c^2 vs g^2              | " 2 (x, y) = m 2 "
+  4-Science |  - 0.41   |  - 1.36   | MISS | H2O vs CO2              | "given in Eq. (1)"
+  4-Science |  + 0.41   |  - 1.95   | MISS | 2x vs x^3               | "given by x^2 = x"
+  5-Facts   |  - 0.33   |  + 0.32   | PASS | Japan vs Brazil         | "the United State"
+  5-Facts   |  - 0.39   |  - 0.20   | MISS | France vs Germany       | "the United State"
+  5-Facts   |  + 0.21   |  + 0.15   | PASS | Quebec vs Texas         | "the world. It is"
+  5-Facts   |  - 1.11   |  + 0.11   | PASS | Sun vs Moon             | "sun and the sun "
+  5-Facts   |  + 0.18   |  - 0.25   | MISS | Egypt vs Canada         | "the Nile River a"
+  6-ICL     |  - 0.05   |  - 0.09   | MISS | Berlin vs Madrid        | "Madrid. He lives"
+  6-ICL     |  - 1.22   |  + 0.33   | PASS | 7492 vs 3185            | "7492. The secret"
+  6-ICL     |  - 2.40   |  + 3.49   | PASS | 42 vs 9                 | "to 0. The veloci"
+  6-ICL     |  - 1.64   |  + 0.30   | PASS | pilot vs baker          | "pilot. She is a "
+  6-ICL     |  - 0.90   |  + 0.42   | PASS | cellar vs attic         | "cellar. The red "
+  7-Induct  |  - 0.91   |  + 0.40   | PASS | 2 vs 3                  | "4, c -> 5, d -> "
+  7-Induct  |  - 2.03   |  + 0.17   | PASS | bark vs moo             | "dog; dog: dog; d"
+  7-Induct  |  + 1.06   |  + 0.16   | PASS | red vs blue             | "green; X7Q -> gr"
+  7-Induct  |  + 0.66   |  - 0.39   | MISS | copper vs nickel        | "nickel. Item #29"
+  7-Induct  |  - 0.15   |  + 0.27   | PASS | spring vs autumn        | "spring, then sum"
+  8-Common  |  + 0.68   |  + 1.14   | PASS | Thursday vs Sunday      | "and Friday. The "
+  8-Common  |  + 0.16   |  + 0.17   | PASS | April vs November       | "and April 2019. "
+  8-Common  |  + 1.11   |  + 0.66   | PASS | four vs seven           | "three sides. The"
+  8-Common  |  - 2.42   |  + 0.41   | PASS | water vs desert         | "sky. The sky is "
+  8-Common  |  - 1.50   |  + 0.63   | PASS | five vs nine            | "and four stages "
+
+=== TIER SUMMARY (init vs best) ===
+  1-Syntax : init 1/5 -> best 4/5 | mean margin = +1.55 bits/B
+  2-Code   : init 2/5 -> best 5/5 | mean margin = +3.15 bits/B
+  3-Nesting: init 1/5 -> best 5/5 | mean margin = +1.87 bits/B
+  4-Science: init 2/5 -> best 1/5 | mean margin = +0.10 bits/B
+  5-Facts  : init 2/5 -> best 3/5 | mean margin = +0.03 bits/B
+  6-ICL    : init 0/5 -> best 4/5 | mean margin = +0.89 bits/B
+  7-Induct : init 2/5 -> best 4/5 | mean margin = +0.12 bits/B
+  8-Common : init 3/5 -> best 5/5 | mean margin = +0.60 bits/B
+  OVERALL  : init 13/40 (32.5%) -> best 31/40 (77.5%)
