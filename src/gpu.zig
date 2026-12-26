@@ -68,7 +68,7 @@ pub const KernelSuite = struct {
 pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const b_u: usize = B;
     const state_bytes_1 = lay.stateFloats() * @sizeOf(f32);
-    const param_bytes = lay.n_total * 2 * @sizeOf(f32) + lay.n_decay * @sizeOf(u16);
+    const param_bytes = lay.n_total * 2 * @sizeOf(f32) + lay.n_decay * @sizeOf(u16) + lay.nSparse2d() * lay.s_rows + 64;
     const muon_bytes = lay.n_dense * @sizeOf(f32) + (256 + lay.D + (lay.n_dense - lay.n_decay) + lay.nSparse2d() * lay.s_rows + 64) * @sizeOf(f32) + b_u * 4096 * 12;
     const n1d: usize = lay.n1d();
     const n2d: usize = lay.n2d();
@@ -210,6 +210,7 @@ pub const GpuModel = struct {
     d_W_f32: cu.CUdeviceptr,
     d_W_bf16: cu.CUdeviceptr,
     d_grad_f32: cu.CUdeviceptr,
+    d_s2d_dirty: cu.CUdeviceptr = 0,
     // Optional logits capture buffer (`T * 256 * f32`) for S_5 / MQAR evaluation.
     out_scores_capture: cu.CUdeviceptr = 0,
     // Exact Zero-Noise RTRL (`Z_1D` [n1d, B, D, D] + real `Z_2D` [n2d, H, B, m_h, D], C = infinity).
@@ -226,6 +227,7 @@ pub const GpuModel = struct {
             .d_W_f32 = eng.perm_arena.alloc(lay.n_total * @sizeOf(f32)),
             .d_W_bf16 = eng.perm_arena.alloc(lay.n_decay * @sizeOf(u16)),
             .d_grad_f32 = eng.perm_arena.alloc(lay.n_total * @sizeOf(f32)),
+            .d_s2d_dirty = eng.perm_arena.alloc(@max(@as(usize, 16), lay.nSparse2d() * lay.s_rows)),
         };
         self.uploadWeights(eng, host_W);
         self.zeroGrad(eng);
@@ -251,6 +253,8 @@ pub const GpuModel = struct {
 
     pub fn zeroGrad(self: *const GpuModel, eng: *const GpuEngine) void {
         cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, self.lay.n_total, eng.stream), "zero grad");
+        const n_srows = self.lay.nSparse2d() * self.lay.s_rows;
+        if (n_srows > 0) cu.checkCu(cu.cuMemsetD8Async(self.d_s2d_dirty, 0, n_srows, eng.stream), "zero dirty");
     }
 
     pub fn downloadGrad(self: *const GpuModel, eng: *const GpuEngine, out_grad: []f32) void {
@@ -589,7 +593,7 @@ pub const GpuModel = struct {
         const grad_beta: f32 = if (accum_grad) 1.0 else 0.0;
         if (!accum_grad) {
             cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, 256 * d_u, eng.stream), "z dE");
-            cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_total - self.lay.n_decay, eng.stream), "z dBG");
+            cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z dBG");
         }
         cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 1024, D, T, 1.0, d_dScores, cu.CUDA_R_16BF, d_Xn_L, cu.CUDA_R_16BF, 0.0, d_dE4, cu.CUDA_R_32F);
         cu.launch(eng.k.hamilton_de_fold_f32, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dE4, self.ptrGradF32(self.lay.offE()), D }, "ham_de_fold");
@@ -650,7 +654,7 @@ pub const GpuModel = struct {
                 const si = self.lay.idxSparse2d(l_rev);
                 const d_sq_l = d_s2d_q + si * tds_bf16;
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, d_s, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWSo(si)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
-                cu.launch(eng.k.sparse_2d_bwd_f32, .{ (T * qds + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_seq, d_s2d_win, d_sq_l, self.ptrWF32(self.lay.offMS(si)), d_dY, d_dP_bf16, d_ff_h, self.ptrGradF32(self.lay.offMS(si)), T, C, d_s, s_mask }, "s2d_bwd");
+                cu.launch(eng.k.sparse_2d_bwd_f32, .{ (T * qds + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_seq, d_s2d_win, d_sq_l, self.ptrWF32(self.lay.offMS(si)), d_dY, d_dP_bf16, d_ff_h, self.ptrGradF32(self.lay.offMS(si)), self.d_s2d_dirty + si * self.lay.s_rows, T, C, d_s, s_mask }, "s2d_bwd");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_s, D, T, 1.0, d_ff_h, cu.CUDA_R_16BF, d_dX_bf16, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWSo(si)), cu.CUDA_R_32F);
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_s, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_m, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWSq(si)), cu.CUDA_R_32F);
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, d_s, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWSq(si)), cu.CUDA_R_16BF, 1.0, d_dXn, cu.CUDA_R_32F);

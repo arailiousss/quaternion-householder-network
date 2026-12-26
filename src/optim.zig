@@ -384,7 +384,7 @@ const GpuMuonOptimizer = struct {
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
         const n_srows: u32 = @intCast(self.lay.nSparse2d() * self.lay.s_rows);
         if (n_srows > 0) {
-            cu.launch(eng.k.sparse_2d_resolvent_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), cfg.lr, cfg.beta2, sigma0_sq }, "s2d_res");
+            cu.launch(eng.k.sparse_2d_resolvent_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, model.d_s2d_dirty, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), cfg.lr, cfg.beta2, sigma0_sq }, "s2d_res");
         }
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block

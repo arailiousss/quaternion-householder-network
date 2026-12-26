@@ -289,8 +289,6 @@ pub inline fn sparse2dGateFwd(q: Quat, k: Quat, v: Quat) Quat {
     return Quat.qgluFwd(Quat.mul(q.conj(), k), v);
 }
 pub inline fn sparse2dGateBwd(q: Quat, k: Quat, v: Quat, dout: Quat) struct { dq: Quat, dk: Quat, dv: Quat } {
-    const qc = q.conj();
-    const gb = Quat.qgluBwd(Quat.mul(qc, k), v, dout);
-    const mb = Quat.mulBwd(qc, k, gb.dz);
-    return .{ .dq = mb.da.conj(), .dk = mb.db, .dv = gb.du };
+    const gb = Quat.qgluBwd(Quat.mul(q.conj(), k), v, dout);
+    return .{ .dq = Quat.mul(k, gb.dz.conj()), .dk = Quat.mul(q, gb.dz), .dv = gb.du };
 }
