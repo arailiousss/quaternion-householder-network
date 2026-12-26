@@ -115,7 +115,42 @@ Raw log: [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablati
 
 ---
 
-## 4. 40-Item Cognitive, Structural Nesting, Code & ICL Battery (`init(0)` vs. `best(152,852)`)
+## 4. Cross-Mechanism Factorial Global Knockouts (`1D × 2D × 0D × z_hat`)
+
+Raw log: [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) (`opt_step = 152,852`, `offset = 65536`, `T = 512 B × 4 domains`, all `12` conditions evaluated in a single matched `B = 48` pass).
+
+### 4.1 Single, Pairwise, Triple & Quad Global Knockouts
+
+| Condition | `code` BPB ($\Delta$) | `prose` BPB ($\Delta$) | `science` BPB ($\Delta$) | `qa_long` BPB ($\Delta$) | **Mean BPB ($\Delta$BPB)** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Baseline (Full QHN)** | `1.5490 (+0.0000)` | `1.1040 (+0.0000)` | `1.1670 (+0.0000)` | `1.5648 (+0.0000)` | **`1.3462 (+0.0000)`** |
+| **`1D` only (`H → R`, norm-matched)** | `2.4310 (+0.8820)` | `1.8580 (+0.7539)` | `2.2080 (+1.0410)` | `2.5220 (+0.9572)` | `2.2548 (+0.9085)` |
+| **`2D` only (`Mem = 0`, `alpha = 0`)** | `2.4432 (+0.8942)` | `1.6180 (+0.5139)` | `2.5461 (+1.3791)` | `2.2987 (+0.7340)` | `2.2265 (+0.8803)` |
+| **`0D` only (`Q-GLU u × z = 0`)** | `2.3612 (+0.8121)` | `1.6387 (+0.5347)` | `1.3219 (+0.1549)` | `2.4355 (+0.8708)` | `1.9393 (+0.5931)` |
+| **`z_hat` only (`Im = 0`, norm-matched)** | `1.6681 (+0.1191)` | `1.2873 (+0.1832)` | `1.2710 (+0.1040)` | `1.8036 (+0.2388)` | `1.5075 (+0.1613)` |
+| **Joint `1D + 2D`** | `2.5503 (+1.0012)` | `1.9157 (+0.8116)` | `3.5407 (+2.3737)` | `2.4152 (+0.8504)` | `2.6055 (+1.2592)` |
+| **Joint `1D + 0D`** | `4.7230 (+3.1740)` | `3.9621 (+2.8581)` | `3.8948 (+2.7278)` | `4.9096 (+3.3449)` | **`4.3724 (+3.0262)`** |
+| **Joint `2D + 0D`** | `2.8030 (+1.2540)` | `1.9751 (+0.8711)` | `2.7455 (+1.5785)` | `2.5495 (+0.9848)` | `2.5183 (+1.1721)` |
+| **Joint `1D + z_hat`** | `2.8496 (+1.3006)` | `2.3648 (+1.2607)` | `2.6275 (+1.4605)` | `2.9821 (+1.4173)` | `2.7060 (+1.3598)` |
+| **Joint `2D + z_hat`** | `2.2782 (+0.7292)` | `1.6569 (+0.5529)` | `2.5846 (+1.4176)` | `2.1667 (+0.6019)` | `2.1716 (+0.8254)` |
+| **Triple `1D + 2D + 0D`** | `3.3964 (+1.8474)` | `2.7734 (+1.6694)` | `5.1623 (+3.9953)` | `3.4139 (+1.8491)` | `3.6865 (+2.3403)` |
+| **Quad `1D + 2D + 0D + z_hat`** | `4.1382 (+2.5892)` | `3.4761 (+2.3720)` | `5.8366 (+4.6695)` | `4.1631 (+2.5983)` | **`4.4035 (+3.0573)`** |
+
+### 4.2 Cross-Mechanism Interaction Matrix: $I(A, B) = \Delta(A + B) - [\Delta(A) + \Delta(B)]$
+
+| Interaction | Additive Sum | Observed Joint | Interaction $I$ | Ratio | Per-Domain $I$ (`code` / `prose` / `science` / `qa_long`) | Interpretation |
+| :--- | ---: | ---: | ---: | ---: | :---: | :--- |
+| **`1D × 0D`** | `+1.5016` | **`+3.0262`** | **`+1.5245 BPB`** | **`2.02×`** | `+1.480 / +1.569 / +1.532 / +1.517` | **Strong mutual-backup quaternion pair** (`4/4` uniform synergy) |
+| **`1D × z_hat`** | `+1.0698` | **`+1.3598`** | **`+0.2900 BPB`** | **`1.27×`** | `+0.299 / +0.324 / +0.316 / +0.221` | **Complementary quaternion phase rotators** (`4/4` synergy) |
+| **`1D × 2D`** | `+1.7888` | `+1.2592` | **`-0.5296 BPB`** | **`0.70×`** | `-0.775 / -0.456 / -0.046 / -0.841` | **Serial pipeline on `code`/`prose`/`qa`; orthogonal on `science` (`0.98×`)** |
+| **`2D × 0D`** | `+1.4734` | `+1.1721` | **`-0.3013 BPB`** | **`0.80×`** | `-0.452 / -0.177 / +0.045 / -0.620` | **Serial pipeline on `code`/`prose`/`qa`; orthogonal on `science`** |
+| **`2D × z_hat`** | `+1.0416` | `+0.8254` | **`-0.2162 BPB`** | **`0.79×`** | `-0.284 / -0.144 / -0.065 / -0.371` | **Direct causal proof: `z_hat` rotates `2D` readouts into $\mathbb{H}$** (`Δ(2D+z) < Δ(2D)`) |
+| **Triple `1D+2D+0D`** | `+2.3819` | `+2.3403` | `-0.0416 BPB` | `0.98×` | — | Turning off `2D` under broken `1D+0D` removes misaligned memory interference (`-0.69 BPB` vs `1D+0D`) except on `science` (`+1.27 BPB`) |
+| **Quad `ALL 4`** | `+2.5432` | **`+3.0573`** | **`+0.5140 BPB`** | **`1.20×`** | — | Removing all 4 geometric operators collapses mean loss to `4.4035 BPB` (`science 5.8366 BPB`) |
+
+---
+
+## 5. 40-Item Cognitive, Structural Nesting, Code & ICL Battery (`init(0)` vs. `best(152,852)`)
 
 Raw log: [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) (`40` forced-choice + greedy probes across `8` tiers; per-byte length-normalized BPB margin `> 0`):
 
@@ -133,18 +168,19 @@ Raw log: [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) 
 
 ---
 
-## 5. Paired Free-Generation Showcase (`opt_step = 74,905` vs. `147,852`)
+## 6. Paired Free-Generation Showcase (`opt_step = 74,905` vs. `147,852`)
 
 Verbatim `temp = 0.65` zero-tokenizer raw-byte samples archived in [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) across prose (`Montreal, Quebec`), physics (`In quantum mechanics,` → `Feynman diagrams`, `Coulomb potential`, `probability distribution functions (PDFs)`), code (`func binarySearch` escaping the `74k` repetition loop into indented multi-line code with comments and `while` loops), and QA (`Question: Why is the sky blue?`).
 
 ---
 
-## 6. Verbatim Raw Archive Index (`docs/raw/`)
+## 7. Verbatim Raw Archive Index (`docs/raw/`)
 
 - [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`79` checkpoints, `opt_step = 500 .. 152,852`, `0.02 → 5.01 GB`)
 - [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) — `0 → 4,096 B` zero-reset streaming, $O(1)$ state norms, & matched `1 KB / 2 KB / 3 KB` causal context gain
 - [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) — `0 → 1,023 B` NIAH (`4` needles × `6` distances + controls)
 - [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) — Code-in-Code NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, & Mutable Overwrite
-- [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) — `8`-block × `5`-mechanism × `4`-domain depth-resolved causal ablation map
+- [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) — `8`-block × `5`-mechanism × `4`-domain depth-resolved + matched global causal ablation map
+- [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) — `12`-condition cross-mechanism factorial global knockouts (`1D × 2D × 0D × z_hat`)
 - [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) — `40`-item cognitive, structural nesting, code & ICL battery (`init(0)` vs. `best(152,852)`)
 - [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) — Paired `temp = 0.65` raw-byte free generation samples (`74,905` vs. `147,852`)
