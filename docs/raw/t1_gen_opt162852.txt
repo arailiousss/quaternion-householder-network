@@ -1,0 +1,23 @@
+Loaded T1 step_00162852.safetensors (opt_step=162852)
+
+==================== PROMPT 1 (temp=0.65) ====================
+Montreal, Quebec is a non-robust country with the following institutions: the University of Bern, the University of Bristol, the University of British Columbia, the College of Veterans, the University of Cambridge, the University of Division of Sport, and the 
+
+==================== PROMPT 2 (temp=0.65) ====================
+In quantum mechanics, the term “composition” means composition of the final state that is specified by the system and is determined by the formalization of the number of states. The term “composition” means that the formalization of the system is defined by 
+
+==================== PROMPT 3 (temp=0.65) ====================
+func binarySearch(nums []int, target int) int {
+		return (nums.size() > 0 ? nums.size() : nums.select(0));
+	}),
+																																																																																																																																																																																
+
+==================== PROMPT 4 (temp=0.65) ====================
+Question: Why is the sky blue?
+Answer: What is the sky blue?
+
+Question: Read this and answer the question
+
+Question: What city is the least populous county in the United States?  Answer the question above:  What is the largest population in the United States?  Answer: 17,000
+
+Qu

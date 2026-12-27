@@ -216,14 +216,32 @@ Verbatim `temp = 0.65` zero-tokenizer raw-byte samples archived in [`raw/t1_gen_
 
 ---
 
-## 7. Verbatim Raw Archive Index (`docs/raw/`)
+## 7. Rapid Structural Evolution in `+5,000` Steps (`best 157,852 → latest 162,852`, `5.17 → 5.34 GB`)
 
-- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`80` checkpoints, `opt_step = 500 .. 157,852`, `0.02 → 5.17 GB`)
-- [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) — `0 → 4,096 B` zero-reset streaming, $O(1)$ state norms, & matched `1 KB / 2 KB / 3 KB` causal context gain
-- [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) — `0 → 1,023 B` NIAH (`4` needles × `6` distances + controls)
-- [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) — Code-in-Code NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, & Mutable Overwrite
-- [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) — `8`-block × `5`-mechanism × `4`-domain depth-resolved + matched global causal ablation map
-- [`raw/t1_bench_fact16_opt157852.txt`](raw/t1_bench_fact16_opt157852.txt) — Complete `2^4 = 16`-condition factorial (`1D H→R` vs. `1D H→C PCA`), `8`-background phase decomposition, Möbius contrasts, & exact Shapley attribution (`opt_step = 157,852`)
-- [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) — `12`-condition cross-mechanism factorial global knockouts (`opt_step = 152,852`)
-- [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) — `40`-item cognitive, structural nesting, code & ICL battery (`init(0)` vs. `best(152,852)`)
-- [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) — Paired `temp = 0.65` raw-byte free generation samples (`74,905` vs. `147,852`)
+To measure how fast QHN's weights, algebraic circuits, memory horizons, and behavioral capabilities evolve over a single `5,000`-step window under zero-annealing `Resolvent Muon`, the entire benchmark & mechanistic suite was repeated on the frozen **`step_00162852.safetensors`** (`opt_step = 162,852`, `5.34 GB`, `1.0365 BPB` mean val; new all-time records `prose = 1.2373` and `code = 0.7101`, `+5,000` steps past `best = 157,852` and `+10,000` steps past `152,852`):
+
+| Dimension | Prior Probed Baseline (`opt_step`) | **`latest` (`opt_step = 162,852`)** | Observed Shift |
+| :--- | :---: | :---: | :--- |
+| **Weight velocity (`157k → 162k`, `+5k`)** | `GLOBAL rms = 0.00789` | `rms = 0.00778`, `vel = 11.18%` (`B4 W_out = 31.1%`) | `EMBED` crystallized (`1.08%`), `W_out sr/D` locked `±0.001`, **`24/24` `1D W_w/W_g` still rising** |
+| **1D Algebraic Hierarchy (`142k → 162k`)** | `R 11.2% / C 4.2% / H2D 17.3% / H3D 67.3%` | **`R 10.4% / C 5.2% / H2D 17.8% / H3D 66.5%`** | `L04–L10` $\mathbb{C}$ band kept expanding (`L08: 13.3% → 16.6%`); `L30 Comm`: `0.346 → 0.364`; `L21 z_Im`: `22.4% → 25.1%` |
+| **2D Median Half-Lives (`142k → 162k`)** | `L19 304 B / L23 331 B / L31 729 B` | **`L19 396 B / L23 391 B / L31 842 B`** | **`+15%` to `+30%` longer associative half-lives**; `CaCq_cos` sharpened to `0.009` at `L03` |
+| **Factorial `1D (H → R)` (`157k → 162k`)** | Isolated `+0.9453`, Shapley `36.8%` | **Isolated `+1.0742`**, **Shapley `38.9%`** | `11/11` Möbius signs reproduced identically; `1D` still taking share from `0D`/`z_hat` |
+| **Factorial `1D (H → C PCA)` (`157k → 162k`)** | Isolated `+0.0315` (`3.3%`), Shapley `4.7%` | **Isolated `+0.0534` (`+69.5%`, `4/4` > 0)**, **Shapley `5.0%`** | `prose` 3D Shapley jumped **`5×`** (`0.01 → 0.05`); `3D` now `66.3%` of `1D × z_hat` synergy |
+| **`0–1 KB` NIAH (`147k → 162k`)** | `PASSCODE` exact to `250 B`; `CITY@1KB +10.03 b` | **`PASSCODE` exact `#1` to `512 B` (`+24.93 b`)**; `CITY@1KB +11.09 b` | `ARTIFACT` lift rose (`+15.20 b` at `512 B`) though greedy edged `#1 → #2` |
+| **`2 KB` NIAH (`152k → 162k`)** | `CITY@2KB +4.66 b (+0.05/B)`; `ART -0.00/B` | **`CITY@2KB +6.72 b (+0.96/B)`**; `ART +0.11/B` | **`3/3` prose `2 KB` needles now positive margin** (`PASSCODE +7.47 b`, `+0.47/B`) |
+| **Multi-Needle `K=4 / K=8` (`152k → 162k`)** | `K4`: `2/4` vs sib; `K8`: `2/4` dist, `1/4` sib | **`K4`: `3/4` vs sib**; **`K8`: `4/4` dist, `3/4` sib** | Big jump in multi-key discrimination (`K8` still recency-dominated in greedy) |
+| **`4 KB` Streaming BPB (`152k → 162k`)** | `[2048..4096)` = `0.8363 BPB` (`code 0.5828`) | **`0.8202 BPB`** (`code 0.5410`, `qa 1.0724`) | `-0.0161 BPB` lower at `4 KB`; norms tighter (`1D 0.211`, `2D 0.210`, `max 4.38`) |
+| **Causal Context Gain (`152k → 162k`)** | `1/2/3 KB`: `+0.107 / +0.166 / +0.233 BPB` | **`+0.112 / +0.174 / +0.256 BPB`** | **`+10.1%` stronger `3 KB` gain**; `+512..+1024 B` post-reset now **`4/4` domains positive (`+0.0309 BPB`)** |
+| **`40`-Item Battery (`152k → 162k`)** | `31/40` (`Science 1/5 +0.10/B`, `Nesting +1.87/B`) | `30/40` (**`Science 3/5 +0.64/B`**, **`Nesting 5/5 +2.45/B`**) | `Science` & `Nesting` surged; `ICL`/`Induct`/`Common` dipped by `1` item each during constant-LR exploration |
+
+---
+
+## 8. Verbatim Raw Archive Index (`docs/raw/`)
+
+- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`81` checkpoints, `opt_step = 500 .. 162,852`, `0.02 → 5.34 GB`)
+- **Long-context `0 → 4,096 B`:** [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) · [`raw/t1_bench_longctx_opt162852.txt`](raw/t1_bench_longctx_opt162852.txt)
+- **NIAH (`0 → 1,023 B`) & Extended Memory (`2 KB`, `K=4/8`, Overwrite):** [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) · [`raw/t1_niah_opt162852.txt`](raw/t1_niah_opt162852.txt) · [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) · [`raw/t1_bench_memory_opt162852.txt`](raw/t1_bench_memory_opt162852.txt)
+- **Depth-resolved `B0..B7` + matched global ablations:** [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt)
+- **Complete `2^4 = 16`-condition factorials (`1D H→R` vs. `H→C PCA`), Möbius contrasts & Shapley:** [`raw/t1_bench_fact16_opt157852.txt`](raw/t1_bench_fact16_opt157852.txt) · [`raw/t1_bench_fact16_opt162852.txt`](raw/t1_bench_fact16_opt162852.txt) · [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt)
+- **`40`-item cognitive/nesting/ICL battery & paired free generation:** [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) · [`raw/t1_bench_cog40_opt162852.txt`](raw/t1_bench_cog40_opt162852.txt) · [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) · [`raw/t1_gen_opt162852.txt`](raw/t1_gen_opt162852.txt)
+- **Mechanistic anatomy & weight diffs (`162,852` update):** [`raw/t1_weight_diff_0_157852_162852.txt`](raw/t1_weight_diff_0_157852_162852.txt) · [`raw/t1_dump32_opt162852.txt`](raw/t1_dump32_opt162852.txt) · [`raw/t1_probe2d_opt162852.txt`](raw/t1_probe2d_opt162852.txt)
