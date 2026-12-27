@@ -91,3 +91,4 @@
 {"event":"val","opt_step":197852,"bytes":6483214336,"mean_val_bpb":1.019518,"best_val_bpb":1.017731,"domains":{"prose":1.229808,"science":0.840716,"code":0.698320,"qa_long":1.309229}}
 {"event":"val","opt_step":202852,"bytes":6647054336,"mean_val_bpb":1.015066,"best_val_bpb":1.015066,"domains":{"prose":1.228400,"science":0.824144,"code":0.694794,"qa_long":1.312924}}
 {"event":"val","opt_step":207852,"bytes":6810894336,"mean_val_bpb":1.013535,"best_val_bpb":1.013535,"domains":{"prose":1.226759,"science":0.820133,"code":0.691336,"qa_long":1.315912}}
+{"event":"val","opt_step":212852,"bytes":6974734336,"mean_val_bpb":1.009889,"best_val_bpb":1.009889,"domains":{"prose":1.221170,"science":0.815235,"code":0.690840,"qa_long":1.312310}}
