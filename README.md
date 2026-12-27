@@ -137,7 +137,7 @@ qhn verify
 - `src/expand.zig` — Lossless `4:1` block-diagonal dyadic expansion (`expandBlockDiag2x`, `expandBlockDiagVH`) across dense layers, `W_fir`, untied `W_head`/`b_out`, modulo-doubled Engram tables `M_s`, and `SO(4)` `b_hc`.
 - `src/bench.zig` — Self-contained 4-gate GPU validity suite (`qhn verify`).
 - `src/main.zig` — Minimal `qhn` CLI entrypoint.
-- `src/root.zig` — Public library root (`@import("qhn")`) and `15` unit/integration tests.
+- `src/root.zig` — Public library root (`@import("qhn")`) and `18` unit/integration tests.
 
 ## License
 

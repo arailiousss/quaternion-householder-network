@@ -180,24 +180,18 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
 }
 
 test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state sizes" {
-    const t1 = ckpt.tierDims(1);
-    const t2 = ckpt.tierDims(2);
-    const t3 = ckpt.tierDims(3);
-    const t4 = ckpt.tierDims(4);
-    const l1 = ckpt.Layout.compute(t1.D, t1.L, t1.M);
-    const l2 = ckpt.Layout.compute(t2.D, t2.L, t2.M);
-    const l3 = ckpt.Layout.compute(t3.D, t3.L, t3.M);
-    const l4 = ckpt.Layout.compute(t4.D, t4.L, t4.M);
-    try std.testing.expectEqual(@as(usize, 931_987_456 + 256 * 2048 + 256 + 64 * 16 + 32 * 4 * 2048 + 8 * (2 * 256 * 2048 + 32_768 * 512)), l1.n_total);
-    try std.testing.expectEqual(@as(usize, 7_451_443_200 + 256 * 4096 + 256 + 128 * 16 + 64 * 4 * 4096 + 16 * (2 * 512 * 4096 + 65_536 * 1024)), l2.n_total);
-    try std.testing.expectEqual(@as(usize, 59_600_011_264 + 256 * 8192 + 256 + 256 * 16 + 128 * 4 * 8192 + 32 * (2 * 1024 * 8192 + 131_072 * 2048)), l3.n_total);
-    try std.testing.expectEqual(@as(usize, 476_783_312_896 + 256 * 16384 + 256 + 512 * 16 + 256 * 4 * 16384 + 64 * (2 * 2048 * 16384 + 262_144 * 4096)), l4.n_total);
-    try std.testing.expectEqual(@as(usize, 8_585_216 + 24 + 32 * 3 * 2048 * 4), l1.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 34_340_864 + 24 + 64 * 3 * 4096 * 4), l2.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 137_363_456 + 24 + 128 * 3 * 8192 * 4), l3.stateFloats() * 4);
-    try std.testing.expectEqual(@as(usize, 549_453_824 + 24 + 256 * 3 * 16384 * 4), l4.stateFloats() * 4);
-    for ([_]ckpt.Layout{ l1, l2, l3, l4 }, [_]usize{ 4, 8, 16, 32 }) |lay, exp_h| {
-        try std.testing.expectEqual(exp_h, lay.nHeads());
+    const specs = [_]struct { t: usize, dense_base: usize, engram_blk: usize, st_base: usize, h: usize }{
+        .{ .t = 1, .dense_base = 931_987_456, .engram_blk = 8 * (2 * 256 * 2048 + 32_768 * 512), .st_base = 8_585_216, .h = 4 },
+        .{ .t = 2, .dense_base = 7_451_443_200, .engram_blk = 16 * (2 * 512 * 4096 + 65_536 * 1024), .st_base = 34_340_864, .h = 8 },
+        .{ .t = 3, .dense_base = 59_600_011_264, .engram_blk = 32 * (2 * 1024 * 8192 + 131_072 * 2048), .st_base = 137_363_456, .h = 16 },
+        .{ .t = 4, .dense_base = 476_783_312_896, .engram_blk = 64 * (2 * 2048 * 16384 + 262_144 * 4096), .st_base = 549_453_824, .h = 32 },
+    };
+    for (specs) |s| {
+        const td = ckpt.tierDims(s.t);
+        const lay = ckpt.Layout.compute(td.D, td.L, td.M);
+        try std.testing.expectEqual(s.dense_base + 256 * td.D + 256 + 2 * td.L * 16 + td.L * 4 * td.D + s.engram_blk, lay.n_total);
+        try std.testing.expectEqual(s.st_base + 24 + td.L * 3 * td.D * 4, lay.stateFloats() * 4);
+        try std.testing.expectEqual(s.h, lay.nHeads());
         try std.testing.expectEqual(@as(usize, 128), lay.mHead());
         try std.testing.expectEqual(@as(usize, 512), lay.dHead());
     }
@@ -265,17 +259,33 @@ test "Safetensors round-trip checkpoint compatibility" {
     try std.testing.expectEqual(@as(f32, 0.0), reloaded_noh.h_init[0]);
 }
 
-fn activate2dRotorsForTest(m: *cpu.CpuModel) void {
+fn perturbModel(m: *cpu.CpuModel, trained: bool) void {
+    const D = m.lay.D;
     const H = m.lay.nHeads();
     for (0..m.lay.L) |l| {
-        if (m.lay.is1d(l)) continue;
-        const bg = m.W[m.lay.offBG(l)..];
-        const m_h = m.lay.mHead();
-        for (0..H) |h| {
-            bg[h] = 0.75 + 0.15 * @as(f32, @floatFromInt(h));
-            for (0..m_h) |mi| bg[H + h * m_h + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
+        if (!m.lay.is1d(l)) {
+            const bg = m.W[m.lay.offBG(l)..];
+            const m_h = m.lay.mHead();
+            for (0..H) |h| {
+                bg[h] = 0.75 + 0.15 * @as(f32, @floatFromInt(h));
+                for (0..m_h) |mi| bg[H + h * m_h + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
+            }
+        }
+        if (trained) {
+            for (m.W[m.lay.offWFir(l)..][0 .. 4 * D], 0..) |*v, i| v.* += @as(f32, @floatFromInt(@as(i32, @intCast((i + 3 * l) % 5)) - 2)) * 0.1;
         }
     }
+    if (!trained) return;
+    for (0..m.lay.nSparse2d()) |s| {
+        for (m.W[m.lay.offMS(s)..][0 .. m.lay.s_rows * 2 * m.lay.d_s], 0..) |*v, i| if (v.* == 0.0) {
+            v.* = @as(f32, @floatFromInt(@as(i32, @intCast((i + s) % 7)) - 3)) * 0.2;
+        };
+    }
+    for (m.W[m.lay.offBOut()..][0..256], 0..) |*v, i| v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.25;
+    for (m.W[m.lay.offWHead()..][0 .. 256 * D], 0..) |*v, i| v.* += @as(f32, @floatFromInt(@as(i32, @intCast((i * 5 + 1) % 9)) - 4)) * 0.03;
+    for (0..2 * m.lay.L) |k| for (m.W[m.lay.offBHc(k)..][0..14], 0..) |*v, i| {
+        v.* += @as(f32, @floatFromInt(@as(i32, @intCast((k + i) % 5)) - 2)) * 0.05;
+    };
 }
 
 test "Part 2A: analytical CPU BPTT matches central finite differences" {
@@ -285,16 +295,10 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const D = 32;
     var model = try cpu.CpuModel.initRandom(gpa, D, 4, 16, 12345);
     defer model.deinit(gpa);
-    activate2dRotorsForTest(&model);
+    perturbModel(&model, true);
 
-    const seq = [_]i16{
-        'i', 'f', ' ', '(', 'a', ')',
-        'x', '+', 'y', '=', '1', ';',
-    };
-    const tgt = [_]i32{
-        'f', ' ', '(', 'a', ')', -1,
-        '+', 'y', '=', '1', ';', '\n',
-    };
+    const seq = [_]i16{ 'i', 'f', ' ', '(', 'a', ')', 'x', '+', 'y', '=', '1', ';' };
+    const tgt = [_]i32{ 'f', ' ', '(', 'a', ')', -1, '+', 'y', '=', '1', ';', '\n' };
 
     const st = try gpa.alloc(f32, model.lay.stateFloats() * B);
     defer gpa.free(st);
@@ -303,16 +307,6 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     var losses: [B * C]f32 = undefined;
     const dummy_grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(dummy_grad);
-
-    for (model.W[model.lay.offMS(0)..][0 .. model.lay.s_rows * 2 * model.lay.d_s], 0..) |*v, i| if (v.* == 0.0) {
-        v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.2;
-    };
-    for (0..model.lay.L) |l| for (model.W[model.lay.offWFir(l)..][0 .. 4 * D], 0..) |*v, i| {
-        v.* += @as(f32, @floatFromInt(@as(i32, @intCast((i + 3 * l) % 5)) - 2)) * 0.1;
-    };
-    for (model.W[model.lay.offBOut()..][0..256], 0..) |*v, i| {
-        v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.25;
-    }
     @memset(st, 0.0);
     @memset(grad, 0.0);
     _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
@@ -322,59 +316,24 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const wg3 = model.lay.wgRows();
     var win_probe: u64 = 0;
     for (seq[0..4]) |sb| win_probe = (win_probe << 8) | @as(u64, @intCast(sb));
-    const ms_row_probe = quat.hashByteSuffix(win_probe, quat.S2D_LENS[2], quat.S2D_SEEDS[2], @intCast(model.lay.s_rows - 1));
+    const ms_p = model.lay.offMS(0) + @as(usize, quat.hashByteSuffix(win_probe, quat.S2D_LENS[2], quat.S2D_SEEDS[2], @intCast(model.lay.s_rows - 1))) * 2 * model.lay.d_s;
+    const w0 = model.lay.offWIn(0);
+    const w2 = model.lay.offWIn(2);
+    const w3 = model.lay.offWIn(3);
     const probe_indices = [_]usize{
-        @as(usize, 'i') * D + 3,
-        model.lay.offWHead() + @as(usize, 's') * D + 4,
-        model.lay.offBOut() + @as(usize, 's'),
-        model.lay.offBOut() + @as(usize, ' '),
-        model.lay.offWIn(0) + 5,
-        model.lay.offWIn(0) + D * D + 2,
-        model.lay.offWIn(0) + (D + 4) * D + 1,
-        model.lay.offWIn(0) + (2 * D + 2) * D + 5,
-        model.lay.offWOut(0) + 11,
-        model.lay.offWGate(0) + 7,
-        model.lay.offWUp(0) + 13,
-        model.lay.offWDown(0) + 19,
-        model.lay.offBG(0) + 1,
-        model.lay.offWFir(0) + 1,
-        model.lay.offWFir(0) + 2 * D + 2,
-        model.lay.offWFir(3) + D + 3,
-        model.lay.offBHc(0) + 1,
-        model.lay.offBHc(0) + 5,
-        model.lay.offBHc(0) + 9,
-        model.lay.offBHc(0) + 12,
-        model.lay.offBHc(1) + 2,
-        model.lay.offBHc(1) + 6,
-        model.lay.offBHc(1) + 10,
-        model.lay.offBHc(1) + 13,
-        model.lay.offWSq(0) + 2 * D + 5,
-        model.lay.offWSo(0) + 1 * D + 7,
-        model.lay.offMS(0) + @as(usize, ms_row_probe) * 2 * model.lay.d_s + 1,
-        model.lay.offMS(0) + @as(usize, ms_row_probe) * 2 * model.lay.d_s + model.lay.d_s + 2,
-        model.lay.offWIn(2) + 7,
-        model.lay.offWIn(2) + D * D + 2,
-        model.lay.offWIn(2) + (2 * D + 3) * D + 3,
-        model.lay.offWOut(2) + 5,
-        model.lay.offWIn(3) + 7,
-        model.lay.offWIn(3) + 10 * D + 5,
-        model.lay.offWIn(3) + (D + 2) * D + 4,
-        model.lay.offWIn(3) + (2 * D) * D + 2,
-        model.lay.offWIn(3) + (2 * D + hm3 / 2) * D + 3,
-        model.lay.offWIn(3) + (2 * D + hm3 + 1) * D + 4,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + H3 - 1) * D + 1,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + wg3) * D + 2,
-        model.lay.offWIn(3) + (2 * D + 2 * hm3 + wg3 + hm3 - 1) * D + 5,
-        model.lay.offWOut(3) + 9,
-        model.lay.offWGate(3) + 11,
-        model.lay.offWUp(3) + 17,
-        model.lay.offWDown(3) + 23,
-        model.lay.offBG(3) + 0,
-        model.lay.offBG(3) + 2,
-        model.lay.offBG(3) + H3 - 1,
-        model.lay.offBG(3) + H3,
-        model.lay.offBG(3) + H3 + hm3 - 1,
+        @as(usize, 'i') * D + 3,              model.lay.offWHead() + @as(usize, 's') * D + 4, model.lay.offBOut() + @as(usize, 's'), model.lay.offBOut() + @as(usize, ' '),
+        w0 + 5,                               w0 + D * D + 2,                                 w0 + (D + 4) * D + 1,                  w0 + (2 * D + 2) * D + 5,
+        model.lay.offWOut(0) + 11,            model.lay.offWGate(0) + 7,                      model.lay.offWUp(0) + 13,              model.lay.offWDown(0) + 19,
+        model.lay.offBG(0) + 1,               model.lay.offWFir(0) + 1,                       model.lay.offWFir(0) + 2 * D + 2,      model.lay.offWFir(3) + D + 3,
+        model.lay.offBHc(0) + 1,              model.lay.offBHc(0) + 5,                        model.lay.offBHc(0) + 9,               model.lay.offBHc(0) + 12,
+        model.lay.offBHc(1) + 2,              model.lay.offBHc(1) + 6,                        model.lay.offBHc(1) + 10,              model.lay.offBHc(1) + 13,
+        model.lay.offWSq(0) + 2 * D + 5,      model.lay.offWSo(0) + D + 7,                    ms_p + 1,                              ms_p + model.lay.d_s + 2,
+        w2 + 7,                               w2 + D * D + 2,                                 w2 + (2 * D + 3) * D + 3,              model.lay.offWOut(2) + 5,
+        w3 + 7,                               w3 + 10 * D + 5,                                w3 + (D + 2) * D + 4,                  w3 + (2 * D) * D + 2,
+        w3 + (2 * D + hm3 / 2) * D + 3,       w3 + (2 * D + hm3 + 1) * D + 4,                 w3 + (2 * D + 2 * hm3) * D + 2,        w3 + (2 * D + 2 * hm3 + H3 - 1) * D + 1,
+        w3 + (2 * D + 2 * hm3 + wg3) * D + 2, w3 + (2 * D + 2 * hm3 + wg3 + hm3 - 1) * D + 5, model.lay.offWOut(3) + 9,              model.lay.offWGate(3) + 11,
+        model.lay.offWUp(3) + 17,             model.lay.offWDown(3) + 23,                     model.lay.offBG(3),                    model.lay.offBG(3) + 2,
+        model.lay.offBG(3) + H3 - 1,          model.lay.offBG(3) + H3,                        model.lay.offBG(3) + H3 + hm3 - 1,
     };
 
     const eps: f32 = 5.0e-3;
@@ -445,7 +404,7 @@ test "Part 2D: T1 GPU vs CPU evalBytesBpb parity" {
     const gpa = std.testing.allocator;
     var t1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 32, 2026);
     defer t1.deinit(gpa);
-    activate2dRotorsForTest(&t1);
+    perturbModel(&t1, false);
 
     const sample = "Quaternion Householder Network: exact direct multi-chunk C=32 Compact WY recurrence!";
     var logits: [256]f32 = undefined;
@@ -462,6 +421,58 @@ test "Part 2D: T1 GPU vs CPU evalBytesBpb parity" {
     if (diff >= 5.0e-3 or !std.math.isFinite(bpb_gpu)) {
         std.debug.print("T1 BPB MISMATCH cpu={d:.6} gpu={d:.6} diff={e:.3}\n", .{ bpb_cpu, bpb_gpu, diff });
         return error.LiveT1BpbMismatch;
+    }
+}
+
+test "Part 2E: nonidentity FIR and nonzero output bias across multiple streaming tiles" {
+    const gpa = std.testing.allocator;
+    var model = try cpu.CpuModel.initRandom(gpa, 64, 4, 16, 2027);
+    defer model.deinit(gpa);
+    perturbModel(&model, true);
+    try std.testing.expect(froSq(model.W[model.lay.offWFir(0) + model.lay.D ..][0 .. 3 * model.lay.D]) > 0.1 and froSq(model.W[model.lay.offBOut()..][0..256]) > 1.0);
+
+    const stream = "Quaternion FIR carry + b_out!";
+    var sc = try cpu.Scratch.init(gpa, model.lay.D, model.lay.M, model.lay.P);
+    defer sc.deinit(gpa);
+    const st_step = try gpa.alloc(f32, model.lay.stateFloats());
+    defer gpa.free(st_step);
+    const st_tile = try gpa.alloc(f32, model.lay.stateFloats());
+    defer gpa.free(st_tile);
+    const grad = try gpa.alloc(f32, model.lay.n_total);
+    defer gpa.free(grad);
+    @memset(st_step, 0.0);
+    @memset(st_tile, 0.0);
+    @memset(grad, 0.0);
+    var logits: [256]f32 = undefined;
+    var losses: [8]f32 = undefined;
+    var seq: [8]i16 = undefined;
+    var tgt: [8]i32 = undefined;
+    for (0..3) |ti| {
+        var ref_l0: f32 = 0.0;
+        for (0..8) |ci| {
+            const b_in = stream[ti * 8 + ci];
+            const b_tg = stream[ti * 8 + ci + 1];
+            seq[ci] = b_in;
+            tgt[ci] = b_tg;
+            model.stepByte(&sc, st_step, b_in, &logits);
+            if (ci == 0) {
+                var sw: f64 = 0.0;
+                for (logits) |v| sw += @as(f64, quat.bornCayley4(v).w);
+                ref_l0 = @floatCast(@log(sw) - @log(@as(f64, quat.bornCayley4(logits[b_tg]).w)));
+            }
+        }
+        _ = try model.backwardBatch(gpa, &seq, &tgt, st_tile, 1, 8, &losses, grad);
+        try std.testing.expectApproxEqAbs(ref_l0, losses[0], 1.0e-4);
+    }
+    const fir0 = model.lay.offFirState(0);
+    const fir_n = model.lay.L * 3 * model.lay.D;
+    for (st_step[fir0..][0..fir_n], st_tile[fir0..][0..fir_n]) |av, bv| try std.testing.expectApproxEqAbs(av, bv, 1.0e-5);
+    try std.testing.expect(froSq(st_tile[fir0..][0..fir_n]) > 1.0 and froSq(grad[model.lay.offWFir(0)..][0 .. model.lay.L * 4 * model.lay.D]) > 1.0e-4 and froSq(grad[model.lay.offBOut()..][0..256]) > 1.0e-4);
+
+    if (build_options.enable_cuda) {
+        const p = try bench.checkWyParityModel(gpa, &model, 2, 32, 3);
+        try std.testing.expect(p.mean_dloss < 2.0e-2 and p.max_dloss < 1.5e-1 and p.state_cos > 0.999 and p.grad_cos > 0.999);
+        try std.testing.expect(p.fir_st_cos > 0.9995 and p.fir_gr_cos > 0.9985 and p.bout_gr_cos > 0.9995);
     }
 }
 
@@ -549,70 +560,181 @@ test "Part 4B: Resolvent Muon PE-3+1 + Exact RTRL zero-clamp training and CUDA G
     try std.testing.expect(optim.meanWOutStableRankRatio(host_m.W, lay) > 0.20);
 }
 
-test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
+test "Part 4C: large-index optimizer addressing exceeding 2^32" {
     const gpa = std.testing.allocator;
-    var a = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 1);
-    defer a.deinit(gpa);
-    var b = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 2);
-    defer b.deinit(gpa);
-    var c = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 3);
-    defer c.deinit(gpa);
-    var d = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, 4);
-    defer d.deinit(gpa);
-    var dst = try expand.expandBlockDiagVH(gpa, &a, &b, &c, &d);
-    defer dst.deinit(gpa);
-
-    // E scaled by 0.5 (exact 1.0x logit temperature): ||E_dst||^2 = 0.25 * (||E_a||^2 + ||E_b||^2)
-    try std.testing.expectApproxEqRel(
-        0.25 * (froSq(a.W[0 .. 256 * 32]) + froSq(b.W[0 .. 256 * 32])),
-        froSq(dst.W[0 .. 256 * 64]),
-        1.0e-5,
-    );
-    // Lower L0 1D W_in, b_g, and W_out (0.5x residual match), plus zero off-diagonal block leakage
-    try std.testing.expectApproxEqRel(
-        froSq(a.W[a.lay.offWIn(0)..][0 .. 96 * 32]) + froSq(b.W[b.lay.offWIn(0)..][0 .. 96 * 32]),
-        froSq(dst.W[dst.lay.offWIn(0)..][0 .. 192 * 64]),
-        1.0e-5,
-    );
-    try std.testing.expectApproxEqRel(
-        froSq(a.W[a.lay.offBG(0)..][0..32]) + froSq(b.W[b.lay.offBG(0)..][0..32]),
-        froSq(dst.W[dst.lay.offBG(0)..][0..64]),
-        1.0e-5,
-    );
-    try std.testing.expectApproxEqRel(
-        0.25 * (froSq(a.W[a.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(b.W[b.lay.offWOut(0)..][0 .. 32 * 32])),
-        froSq(dst.W[dst.lay.offWOut(0)..][0 .. 64 * 64]),
-        1.0e-5,
-    );
-    // Upper L4 W_out scaled by 0.25 (0.5 width x 0.5 depth): ||W_out||^2 = 0.0625 * (||c||^2 + ||d||^2)
-    try std.testing.expectApproxEqRel(
-        0.0625 * (froSq(c.W[c.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(d.W[d.lay.offWOut(0)..][0 .. 32 * 32])),
-        froSq(dst.W[dst.lay.offWOut(4)..][0 .. 64 * 64]),
-        1.0e-5,
-    );
-    for (0..32) |r| {
-        for (32..64) |col| {
-            try std.testing.expectEqual(@as(f32, 0.0), dst.W[dst.lay.offWOut(0) + r * 64 + col]);
-            try std.testing.expectEqual(@as(f32, 0.0), dst.W[dst.lay.offWOut(4) + r * 64 + col]);
-        }
+    const lim32: usize = @as(usize, 1) << 32;
+    for ([_]usize{ 2, 3, 4 }) |tier| {
+        const td = ckpt.tierDims(tier);
+        const lay = ckpt.Layout.compute(td.D, td.L, td.M);
+        try std.testing.expect(lay.n_decay > lim32 and lay.offBG(lay.L - 1) > lim32 and lay.offWFir(lay.L - 1) > lim32 and lay.offBOut() > lim32 and lay.offMS(lay.nSparse2d() - 1) > lim32);
+        var ops = try optim.collectOps(gpa, lay);
+        defer ops.deinit(gpa);
+        var saw_hi = false;
+        for (ops.op_off[0..ops.n]) |off| if (off == lay.offWDown(lay.L - 1) and off > lim32) {
+            saw_hi = true;
+        };
+        try std.testing.expect(saw_hi);
     }
+    if (!build_options.enable_cuda) return;
 
-    // 2:1 width doubling on identical clones is exact function-preserving (0 logit drift)
-    const sample = "Quaternion Householder";
+    const cu = cuda;
+    const BIG_OFF: u64 = (@as(u64, 1) << 32) + 256;
+    const D: u32 = 32;
+    const L: u32 = 4;
+    const n_bias: u32 = L * D + 2 * L * 16 + L * 4 * D + 256;
+    const mat_n: usize = @as(usize, D) * @as(usize, D);
+    const s_row: usize = (@as(usize, 1) << 20) + 1;
+    const s_elems: u32 = 4096;
+    try std.testing.expect(s_row * s_elems > lim32);
+
+    var eng = gpu.GpuEngine.init(16 * 1024 * 1024, 2 * 1024 * 1024);
+    defer eng.deinit();
+    const h2d = struct {
+        fn f(e: *const gpu.GpuEngine, dst: cu.CUdeviceptr, src: *const anyopaque, n: usize) void {
+            cu.checkCu(cu.cuMemcpyHtoDAsync_v2(dst, src, n, e.stream), "t_h2d");
+        }
+    }.f;
+    const d2h = struct {
+        fn f(e: *const gpu.GpuEngine, dst: *anyopaque, src: cu.CUdeviceptr, n: usize) void {
+            cu.checkCu(cu.cuMemcpyDtoHAsync_v2(dst, src, n, e.stream), "t_d2h");
+        }
+    }.f;
+    const z32 = struct {
+        fn f(e: *const gpu.GpuEngine, dst: cu.CUdeviceptr, n: usize) void {
+            cu.checkCu(cu.cuMemsetD32Async(dst, 0, n, e.stream), "t_z32");
+        }
+    }.f;
+    const h_lm = [4]f32{ 1.0, 1.0, 1.0, 1.0 };
+    const d_lm = eng.perm_arena.alloc(L * 4);
+    const d_ps = eng.perm_arena.alloc(256 * 4);
+    const d_w = eng.perm_arena.alloc(s_elems * 4);
+    const d_g = eng.perm_arena.alloc(s_elems * 4);
+    const d_m = eng.perm_arena.alloc(s_elems * 4);
+    h2d(&eng, d_lm, &h_lm, L * 4);
+
+    // 1. muon_radam_emb_bias at n_decay = BIG_OFF > 2^32 vs n_decay = 0 reference
+    var h_b: [4 * n_bias]f32 = undefined;
+    for (0..n_bias) |i| {
+        h_b[i] = 0.2 + 0.01 * @as(f32, @floatFromInt(i % 13));
+        h_b[n_bias + i] = -0.3 + 0.05 * @as(f32, @floatFromInt(i % 11));
+    }
+    const d_vb = eng.perm_arena.alloc(n_bias * 4);
+    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 2 * n_bias, 3 * n_bias }) |base_off, out_i| {
+        h2d(&eng, d_w, &h_b[0], n_bias * 4);
+        h2d(&eng, d_g, &h_b[n_bias], n_bias * 4);
+        z32(&eng, d_m, n_bias);
+        z32(&eng, d_vb, n_bias);
+        z32(&eng, d_ps, 256);
+        const sh4 = base_off * 4;
+        cu.launch(eng.k.muon_radam_emb_bias, .{ (n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_w -% sh4, d_w, d_g -% sh4, d_m -% sh4, d_lm, d_lm, d_lm, d_vb, @as(f32, 1.0), d_ps, @as(u32, 0), base_off, n_bias, D, L, @as(f32, 1.0e-2), @as(f32, 1.0e-2), @as(f32, 0.9), @as(f32, 0.999), @as(f32, 1.0e-16), @as(f32, 0.05), @as(f32, 1.0), d_lm }, "big_radam");
+        d2h(&eng, &h_b[out_i], d_w, n_bias * 4);
+        eng.sync();
+    }
+    try std.testing.expectEqualSlices(f32, h_b[2 * n_bias .. 3 * n_bias], h_b[3 * n_bias .. 4 * n_bias]);
+    try std.testing.expect(froSq(h_b[3 * n_bias .. 4 * n_bias]) != froSq(h_b[0..n_bias]));
+
+    // 2. muon_nesterov_sq + muon_norm_to_f16 + muon_gemm_f16 at mat_offs[0] = BIG_OFF > 2^32
+    var h_m: [4 * mat_n]f32 = undefined;
+    for (0..mat_n) |i| {
+        h_m[i] = 0.1 * @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3));
+        h_m[mat_n + i] = 0.05 * @as(f32, @floatFromInt(@as(i32, @intCast((i * 3) % 9)) - 4));
+    }
+    const d_wb16 = eng.perm_arena.alloc(mat_n * 2);
+    const d_x16 = eng.perm_arena.alloc(mat_n * 2);
+    const d_b16 = eng.perm_arena.alloc(mat_n * 2);
+    const d_psq = eng.perm_arena.alloc(32 * 4);
+    const d_off = eng.perm_arena.alloc(8);
+    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 2 * mat_n, 3 * mat_n }) |base_off, out_i| {
+        var o_val = base_off;
+        h2d(&eng, d_off, &o_val, 8);
+        h2d(&eng, d_w, &h_m[0], mat_n * 4);
+        h2d(&eng, d_g, &h_m[mat_n], mat_n * 4);
+        z32(&eng, d_m, mat_n);
+        const sh4 = base_off * 4;
+        const sh2 = base_off * 2;
+        cu.launch(eng.k.muon_nesterov_sq, .{ 1, 1, 1 }, 256, eng.stream, .{ d_g -% sh4, d_m -% sh4, @as(f32, 1.0), d_off, d_psq, d_ps, @as(u32, mat_n), @as(f32, 0.95), @as(u32, 1) }, "big_nest");
+        cu.launch(eng.k.muon_norm_to_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_g -% sh4, d_m -% sh4, @as(f32, 1.0), d_off, d_psq, d_x16, @as(u32, mat_n), @as(f32, 0.95), @as(u32, 1) }, "big_norm");
+        cu.launch(eng.k.muon_syrk_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_x16, @as(cu.CUdeviceptr, 0), d_b16, D, D, @as(f32, -0.5), @as(f32, 0.0), @as(f32, 1.8) }, "big_syrk");
+        cu.launch(eng.k.muon_gemm_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_b16, d_x16, @as(cu.CUdeviceptr, 0), d_w -% sh4, d_wb16 -% sh2, d_off, d_lm, D, D, @as(f32, 1.0e-2), @as(f32, 5.0e-4) }, "big_gemm");
+        d2h(&eng, &h_m[out_i], d_w, mat_n * 4);
+        eng.sync();
+    }
+    try std.testing.expectEqualSlices(f32, h_m[2 * mat_n .. 3 * mat_n], h_m[3 * mat_n .. 4 * mat_n]);
+    try std.testing.expect(froSq(h_m[3 * mat_n .. 4 * mat_n]) != froSq(h_m[0..mat_n]));
+
+    // 3. sparse_2d_resolvent_upd at row * row_elems = 2^32 + 4096 > 2^32
+    const n_srows: u32 = @intCast(s_row + 1);
+    const d_vs = eng.perm_arena.alloc(@as(usize, n_srows) * 4);
+    const d_dirty = eng.perm_arena.alloc(n_srows);
+    var h_ms: [s_elems]f32 = @splat(0.25);
+    var h_gms: [s_elems]f32 = @splat(0.5);
+    var one_u8: u8 = 1;
+    h2d(&eng, d_w, &h_ms, s_elems * 4);
+    h2d(&eng, d_g, &h_gms, s_elems * 4);
+    z32(&eng, d_vs, n_srows);
+    cu.checkCu(cu.cuMemsetD8Async(d_dirty, 0, n_srows, eng.stream), "z dirty");
+    h2d(&eng, d_dirty + s_row, &one_u8, 1);
+    const sh_s = @as(u64, s_row) * @as(u64, s_elems) * 4;
+    cu.launch(eng.k.sparse_2d_resolvent_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_w -% sh_s, d_g -% sh_s, d_vs, d_dirty, @as(f32, 1.0), d_ps, n_srows, s_elems, @as(f32, 1.0e-2), @as(f32, 0.999), @as(f32, 1.0e-16) }, "big_s2d");
+    d2h(&eng, &h_ms, d_w, s_elems * 4);
+    d2h(&eng, &h_gms, d_g, s_elems * 4);
+    d2h(&eng, &one_u8, d_dirty + s_row, 1);
+    eng.sync();
+    try std.testing.expect(one_u8 == 0 and h_gms[0] == 0.0);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.25 - 1.0e-2), h_ms[0], 1.0e-4);
+}
+
+fn expectClone2xInvariance(gpa: std.mem.Allocator, src: *const cpu.CpuModel, sample: []const u8) !void {
     var log_a: [256]f32 = undefined;
     var log_2x: [256]f32 = undefined;
-    const bpb_a = try a.evalBytesBpb(gpa, sample, &log_a);
-    const lay_2x = ckpt.Layout.compute(64, 4, 16);
+    const bpb_a = try src.evalBytesBpb(gpa, sample, &log_a);
+    const lay_2x = ckpt.Layout.compute(2 * src.lay.D, src.lay.L, 2 * src.lay.M);
     var m_2x = cpu.CpuModel{ .lay = lay_2x, .W = try gpa.alloc(f32, lay_2x.n_total), .h_init = try gpa.alloc(f32, lay_2x.stateFloats()) };
     defer m_2x.deinit(gpa);
     @memset(m_2x.W, 0.0);
     @memset(m_2x.h_init, 0.0);
-    expand.expandBlockDiag2x(&a, &a, &m_2x, 1.0);
+    expand.expandBlockDiag2x(src, src, &m_2x, 1.0);
     const bpb_2x = try m_2x.evalBytesBpb(gpa, sample, &log_2x);
     try std.testing.expectApproxEqAbs(bpb_a, bpb_2x, 1.0e-3);
     for (log_a, log_2x) |la, l2| try std.testing.expectApproxEqAbs(la, l2, 2.0e-3);
+}
 
-    // 256xL4xM64 -> 512xL8xM128 4:1 dyadic expansion parameter & forward sanity
+fn initFour(gpa: std.mem.Allocator, seed0: u64, trained: bool) ![4]cpu.CpuModel {
+    var ms: [4]cpu.CpuModel = undefined;
+    var n: usize = 0;
+    errdefer for (ms[0..n]) |*m| m.deinit(gpa);
+    for (0..4) |i| {
+        ms[i] = try cpu.CpuModel.initRandom(gpa, 32, 4, 8, seed0 + i);
+        if (trained) perturbModel(&ms[i], true);
+        n += 1;
+    }
+    return ms;
+}
+
+test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
+    const gpa = std.testing.allocator;
+    var ms = try initFour(gpa, 1, false);
+    defer for (&ms) |*m| m.deinit(gpa);
+    const a = &ms[0];
+    const b = &ms[1];
+    const c = &ms[2];
+    const d = &ms[3];
+    var dst = try expand.expandBlockDiagVH(gpa, a, b, c, d);
+    defer dst.deinit(gpa);
+
+    try std.testing.expectApproxEqRel(0.25 * (froSq(a.W[0 .. 256 * 32]) + froSq(b.W[0 .. 256 * 32])), froSq(dst.W[0 .. 256 * 64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(froSq(a.W[a.lay.offWIn(0)..][0 .. 96 * 32]) + froSq(b.W[b.lay.offWIn(0)..][0 .. 96 * 32]), froSq(dst.W[dst.lay.offWIn(0)..][0 .. 192 * 64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(froSq(a.W[a.lay.offBG(0)..][0..32]) + froSq(b.W[b.lay.offBG(0)..][0..32]), froSq(dst.W[dst.lay.offBG(0)..][0..64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(0.25 * (froSq(a.W[a.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(b.W[b.lay.offWOut(0)..][0 .. 32 * 32])), froSq(dst.W[dst.lay.offWOut(0)..][0 .. 64 * 64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(0.0625 * (froSq(c.W[c.lay.offWOut(0)..][0 .. 32 * 32]) + froSq(d.W[d.lay.offWOut(0)..][0 .. 32 * 32])), froSq(dst.W[dst.lay.offWOut(4)..][0 .. 64 * 64]), 1.0e-5);
+    for (0..32) |r| for (32..64) |col| {
+        try std.testing.expectEqual(@as(f32, 0.0), dst.W[dst.lay.offWOut(0) + r * 64 + col]);
+        try std.testing.expectEqual(@as(f32, 0.0), dst.W[dst.lay.offWOut(4) + r * 64 + col]);
+    };
+
+    const sample = "Quaternion Householder";
+    try expectClone2xInvariance(gpa, a, sample);
+
     var s1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 64, 77);
     defer s1.deinit(gpa);
     var s2 = try expand.expandBlockDiagVH(gpa, &s1, &s1, &s1, &s1);
@@ -621,4 +743,26 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     var logits: [256]f32 = undefined;
     const bpb = try s2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);
+}
+
+test "Part 5B: clone expansion with trained nonidentity FIR and diverged output head" {
+    const gpa = std.testing.allocator;
+    var ms = try initFour(gpa, 31, true);
+    defer for (&ms) |*m| m.deinit(gpa);
+    const a = &ms[0];
+    const b = &ms[1];
+    const c = &ms[2];
+    const d = &ms[3];
+
+    var head_diff: f64 = 0.0;
+    for (a.W[0 .. 256 * 32], a.W[a.lay.offWHead()..][0 .. 256 * 32]) |ev, hv| head_diff += @abs(ev - hv);
+    try std.testing.expect(head_diff > 1.0 and froSq(a.W[a.lay.offWFir(0) + 32 ..][0 .. 3 * 32]) > 0.1 and froSq(a.W[a.lay.offBOut()..][0..256]) > 1.0);
+    try expectClone2xInvariance(gpa, a, "Quaternion Householder Network: non-identity k=4 FIR & untied head!");
+
+    var vh = try expand.expandBlockDiagVH(gpa, a, b, c, d);
+    defer vh.deinit(gpa);
+    try std.testing.expectApproxEqRel(0.25 * (froSq(a.W[a.lay.offWHead()..][0 .. 256 * 32]) + froSq(b.W[b.lay.offWHead()..][0 .. 256 * 32])), froSq(vh.W[vh.lay.offWHead()..][0 .. 256 * 64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(froSq(a.W[a.lay.offWFir(0)..][0 .. 4 * 32]) + froSq(b.W[b.lay.offWFir(0)..][0 .. 4 * 32]), froSq(vh.W[vh.lay.offWFir(0)..][0 .. 4 * 64]), 1.0e-5);
+    try std.testing.expectApproxEqRel(froSq(c.W[c.lay.offWFir(0)..][0 .. 4 * 32]) + froSq(d.W[d.lay.offWFir(0)..][0 .. 4 * 32]), froSq(vh.W[vh.lay.offWFir(4)..][0 .. 4 * 64]), 1.0e-5);
+    for (0..256) |v| try std.testing.expectApproxEqAbs(0.5 * (a.W[a.lay.offBOut() + v] + b.W[b.lay.offBOut() + v]), vh.W[vh.lay.offBOut() + v], 1.0e-6);
 }

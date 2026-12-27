@@ -282,17 +282,14 @@ inline fn basisQuat(comptime j: usize) Quat {
 inline fn so4Cols(p: Quat, q: Quat) [4]Quat {
     return .{ qMul(qMul(p, basisQuat(0)), q), qMul(qMul(p, basisQuat(1)), q), qMul(qMul(p, basisQuat(2)), q), qMul(qMul(p, basisQuat(3)), q) };
 }
-inline fn qLin4(c0: f32, c1: f32, c2: f32, c3: f32, x0: Quat, x1: Quat, x2: Quat, x3: Quat) Quat {
-    return .{ .r = fmaF32(c0, x0.r, fmaF32(c1, x1.r, fmaF32(c2, x2.r, c3 * x3.r))), .x = fmaF32(c0, x0.x, fmaF32(c1, x1.x, fmaF32(c2, x2.x, c3 * x3.x))), .y = fmaF32(c0, x0.y, fmaF32(c1, x1.y, fmaF32(c2, x2.y, c3 * x3.y))), .z = fmaF32(c0, x0.z, fmaF32(c1, x1.z, fmaF32(c2, x2.z, c3 * x3.z))) };
+inline fn qLin4Arr(c: [4]f32, x: [4]Quat) Quat {
+    return .{ .r = fmaF32(c[0], x[0].r, fmaF32(c[1], x[1].r, fmaF32(c[2], x[2].r, c[3] * x[3].r))), .x = fmaF32(c[0], x[0].x, fmaF32(c[1], x[1].x, fmaF32(c[2], x[2].x, c[3] * x[3].x))), .y = fmaF32(c[0], x[0].y, fmaF32(c[1], x[1].y, fmaF32(c[2], x[2].y, c[3] * x[3].y))), .z = fmaF32(c[0], x[0].z, fmaF32(c[1], x[1].z, fmaF32(c[2], x[2].z, c[3] * x[3].z))) };
 }
 inline fn ldQuat4(ptr: [*]addrspace(.global) const f32, idx: usize, td: usize) [4]Quat {
     return .{ ldQuat(ptr, idx), ldQuat(ptr, td + idx), ldQuat(ptr, 2 * td + idx), ldQuat(ptr, 3 * td + idx) };
 }
 inline fn stQuat4(ptr: [*]addrspace(.global) f32, idx: usize, td: usize, qs: [4]Quat) void {
     inline for (0..4) |s| stQuat(ptr, s * td + idx, qs[s]);
-}
-inline fn qLin4Arr(c: [4]f32, x: [4]Quat) Quat {
-    return qLin4(c[0], c[1], c[2], c[3], x[0], x[1], x[2], x[3]);
 }
 inline fn qRmsNormBwd(g: Quat, u: Quat, rstd: f32, mgx: f32) Quat {
     return .{
@@ -311,16 +308,7 @@ inline fn smSum4(sm_ptr: u32, col: u32, stride: u32) f32 {
     return acc;
 }
 
-export fn mhc_embed_pre0_fwd_bf16(
-    E_f32: [*]addrspace(.global) const f32,
-    seq_i16: [*]addrspace(.global) const i16,
-    b_hc0_f32: [*]addrspace(.global) const f32,
-    out_X4_f32: [*]addrspace(.global) f32,
-    out_Xn0_bf16: [*]addrspace(.global) u16,
-    out_rstd0_f32: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-) callconv(.nvptx_kernel) void {
+export fn mhc_embed_pre0_fwd_bf16(E_f32: [*]addrspace(.global) const f32, seq_i16: [*]addrspace(.global) const i16, b_hc0_f32: [*]addrspace(.global) const f32, out_X4_f32: [*]addrspace(.global) f32, out_Xn0_bf16: [*]addrspace(.global) u16, out_rstd0_f32: [*]addrspace(.global) f32, T: u32, D: u32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
@@ -352,17 +340,7 @@ export fn mhc_embed_pre0_fwd_bf16(
     }
 }
 
-inline fn mhcStep4(
-    inout_X4_f32: [*]addrspace(.global) f32,
-    proj_f32: [*]addrspace(.global) const f32,
-    out_Xf_f32: ?[*]addrspace(.global) f32,
-    idx: usize,
-    td: usize,
-    cols: [4]Quat,
-    ho: [4]f32,
-    hp: [4]f32,
-    is_last: u32,
-) Quat {
+inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, out_Xf_f32: ?[*]addrspace(.global) f32, idx: usize, td: usize, cols: [4]Quat, ho: [4]f32, hp: [4]f32, is_last: u32) Quat {
     const x = ldQuat4(inout_X4_f32, idx, td);
     const pv = ldQuat(proj_f32, idx);
     const y = [4]Quat{
@@ -377,22 +355,7 @@ inline fn mhcStep4(
     return u;
 }
 
-inline fn mhcPostPreVec(
-    comptime KQ: usize,
-    inout_X4_f32: [*]addrspace(.global) f32,
-    proj_f32: [*]addrspace(.global) const f32,
-    out_Xn_bf16: [*]addrspace(.global) u16,
-    out_rstd_f32: [*]addrspace(.global) f32,
-    out_Xf_f32: ?[*]addrspace(.global) f32,
-    bt: u32,
-    lane: u32,
-    td: usize,
-    row_off: usize,
-    cols: [4]Quat,
-    ho: [4]f32,
-    hp: [4]f32,
-    is_last: u32,
-) void {
+inline fn mhcPostPreVec(comptime KQ: usize, inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, out_Xn_bf16: [*]addrspace(.global) u16, out_rstd_f32: [*]addrspace(.global) f32, out_Xf_f32: ?[*]addrspace(.global) f32, bt: u32, lane: u32, td: usize, row_off: usize, cols: [4]Quat, ho: [4]f32, hp: [4]f32, is_last: u32) void {
     @setEvalBranchQuota(10000);
     var ru: [KQ]Quat = undefined;
     var sq_sum: f32 = 0.0;
@@ -406,18 +369,7 @@ inline fn mhcPostPreVec(
     inline for (0..KQ) |k| stQuatBf16(out_Xn_bf16, row_off + (@as(usize, lane) + k * 32) * 4, qScale(ru[k], rstd));
 }
 
-export fn mhc_post_pre_fwd_bf16(
-    inout_X4_f32: [*]addrspace(.global) f32,
-    proj_f32: [*]addrspace(.global) const f32,
-    b_cur_f32: [*]addrspace(.global) const f32,
-    b_nxt_f32: ?[*]addrspace(.global) const f32,
-    out_Xn_bf16: [*]addrspace(.global) u16,
-    out_rstd_f32: [*]addrspace(.global) f32,
-    out_Xf_f32: ?[*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-    is_last: u32,
-) callconv(.nvptx_kernel) void {
+export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, out_Xn_bf16: [*]addrspace(.global) u16, out_rstd_f32: [*]addrspace(.global) f32, out_Xf_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, is_last: u32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const lane = tid & 31;
     const bt = ctaidX() * 4 + (tid >> 5);
@@ -447,14 +399,7 @@ export fn mhc_post_pre_fwd_bf16(
     }
 }
 
-export fn mhc_top_bwd_f32(
-    dXn_f32: [*]addrspace(.global) const f32,
-    Xf_f32: [*]addrspace(.global) const f32,
-    rstd_f: [*]addrspace(.global) const f32,
-    out_dX4_f32: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-) callconv(.nvptx_kernel) void {
+export fn mhc_top_bwd_f32(dXn_f32: [*]addrspace(.global) const f32, Xf_f32: [*]addrspace(.global) const f32, rstd_f: [*]addrspace(.global) const f32, out_dX4_f32: [*]addrspace(.global) f32, T: u32, D: u32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const lane = tid & 31;
     const bt = ctaidX() * 4 + (tid >> 5);
@@ -591,17 +536,7 @@ export fn mhc_pre_post_bwd(
     }
 }
 
-export fn mhc_pre0_embed_bwd_f32(
-    dXn_f32: [*]addrspace(.global) const f32,
-    X4_0_f32: [*]addrspace(.global) const f32,
-    b_hc0_f32: [*]addrspace(.global) const f32,
-    rstd0_f32: [*]addrspace(.global) const f32,
-    dX4_0_f32: [*]addrspace(.global) const f32,
-    out_dX_emb_f32: [*]addrspace(.global) f32,
-    out_gb0_f32: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-) callconv(.nvptx_kernel) void {
+export fn mhc_pre0_embed_bwd_f32(dXn_f32: [*]addrspace(.global) const f32, X4_0_f32: [*]addrspace(.global) const f32, b_hc0_f32: [*]addrspace(.global) const f32, rstd0_f32: [*]addrspace(.global) const f32, dX4_0_f32: [*]addrspace(.global) const f32, out_dX_emb_f32: [*]addrspace(.global) f32, out_gb0_f32: [*]addrspace(.global) f32, T: u32, D: u32) callconv(.nvptx_kernel) void {
     @setEvalBranchQuota(10000);
     const tid = tidX();
     const warp = tid >> 5;
@@ -644,14 +579,7 @@ export fn mhc_pre0_embed_bwd_f32(
 
 var sm_de_tile: [32 * 256]f32 align(16) addrspace(.shared) = undefined;
 
-export fn embed_grad_tile_f32(
-    dX0_f32: [*]addrspace(.global) const f32,
-    seq_i16: [*]addrspace(.global) const i16,
-    out_partial_dE_f32: [*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-    chunk_toks: u32,
-) callconv(.nvptx_kernel) void {
+export fn embed_grad_tile_f32(dX0_f32: [*]addrspace(.global) const f32, seq_i16: [*]addrspace(.global) const i16, out_partial_dE_f32: [*]addrspace(.global) f32, T: u32, D: u32, chunk_toks: u32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const d_col = ctaidX() * 256 + tid;
     if (d_col >= D) return;
@@ -854,14 +782,7 @@ export fn qglu_fwd_bf16(GU_bf16: [*]addrspace(.global) const u16, out_H_bf16: [*
 }
 
 /// Exact adjoint of `qglu_fwd_bf16`: writes fused `dGU_bf16[T, 2D]` and rematerializes `out_H_bf16[T, D]`.
-export fn qglu_bwd_bf16(
-    dH_f32: [*]addrspace(.global) const f32,
-    GU_bf16: [*]addrspace(.global) const u16,
-    out_dGU_bf16: [*]addrspace(.global) u16,
-    out_H_bf16: [*]addrspace(.global) u16,
-    T: u32,
-    D: u32,
-) callconv(.nvptx_kernel) void {
+export fn qglu_bwd_bf16(dH_f32: [*]addrspace(.global) const f32, GU_bf16: [*]addrspace(.global) const u16, out_dGU_bf16: [*]addrspace(.global) u16, out_H_bf16: [*]addrspace(.global) u16, T: u32, D: u32) callconv(.nvptx_kernel) void {
     const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();
     if (idx >= T * qd) return;
@@ -899,19 +820,9 @@ export fn sparse_2d_advance_win(seq_i16: [*]addrspace(.global) const i16, win_f3
     inline for (0..6) |i| win_f32[@as(usize, b) * 6 + i] = @as(f32, @floatFromInt((w >> @intCast((5 - i) * 8)) & 0xFF)) * (1.0 / 256.0);
 }
 inline fn s2dHash(win: u64, bk: u32, mask: u32) u32 {
-    const n_b: u32 = switch (bk) {
-        0 => 2,
-        1 => 3,
-        2 => 4,
-        else => 6,
-    };
-    const seed: u64 = switch (bk) {
-        0 => 0x9E37_79B9_7F4A_7C15,
-        1 => 0xBF58_476D_1CE4_E5B9,
-        2 => 0x94D0_49BB_1331_11EB,
-        else => 0xD6E8_FEB8_6659_FD93,
-    };
-    var h: u64 = ((win << @intCast((8 - n_b) * 8)) ^ seed) *% 0x9E37_79B9_7F4A_7C15;
+    const LENS = [4]u32{ 2, 3, 4, 6 };
+    const SEEDS = [4]u64{ 0x9E37_79B9_7F4A_7C15, 0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB, 0xD6E8_FEB8_6659_FD93 };
+    var h: u64 = ((win << @intCast((8 - LENS[bk]) * 8)) ^ SEEDS[bk]) *% 0x9E37_79B9_7F4A_7C15;
     h ^= h >> 30;
     h *%= 0xBF58_476D_1CE4_E5B9;
     return @as(u32, @truncate(h ^ (h >> 27))) & mask;
@@ -2567,14 +2478,7 @@ export fn rtrl_q2d_chunk_fused(
 // 6. Resolvent Muon PE-3+1, Factored Resolvent Adam & Sparse Resolvent RMSProp (10 kernels, zero clamps)
 // =============================================================================
 
-export fn finalize_step_telemetry(
-    partial_sq_f32: [*]addrspace(.global) const f32,
-    loss_nats_f32: ?[*]addrspace(.global) const f32,
-    inout_scale_norm_bpb_f32: [*]addrspace(.global) f32,
-    n_blocks: u32,
-    loss_T: u32,
-    inv_tokens: f32,
-) callconv(.nvptx_kernel) void {
+export fn finalize_step_telemetry(partial_sq_f32: [*]addrspace(.global) const f32, loss_nats_f32: ?[*]addrspace(.global) const f32, inout_scale_norm_bpb_f32: [*]addrspace(.global) f32, n_blocks: u32, loss_T: u32, inv_tokens: f32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
@@ -2613,15 +2517,7 @@ export fn finalize_step_telemetry(
     }
 }
 
-export fn resolvent_adam_row_stats(
-    grad_f32: [*]addrspace(.global) const f32,
-    s: f32,
-    r_state: [*]addrspace(.global) f32,
-    n_rows: u32,
-    D: u32,
-    inv_D: f32,
-    beta2: f32,
-) callconv(.nvptx_kernel) void {
+export fn resolvent_adam_row_stats(grad_f32: [*]addrspace(.global) const f32, s: f32, r_state: [*]addrspace(.global) f32, n_rows: u32, D: u32, inv_D: f32, beta2: f32) callconv(.nvptx_kernel) void {
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
@@ -2680,17 +2576,7 @@ export fn resolvent_adam_col_mean(c_state: [*]addrspace(.global) const f32, out_
     }
 }
 
-export fn muon_nesterov_sq(
-    noalias grad_f32: [*]addrspace(.global) const f32,
-    noalias m_f32: [*]addrspace(.global) f32,
-    s: f32,
-    noalias mat_offs: [*]addrspace(.global) const u64,
-    noalias out_part_sq: [*]addrspace(.global) f32,
-    noalias out_g_sq: [*]addrspace(.global) f32,
-    mat_elems: u32,
-    beta1: f32,
-    n_by: u32,
-) callconv(.nvptx_kernel) void {
+export fn muon_nesterov_sq(noalias grad_f32: [*]addrspace(.global) const f32, noalias m_f32: [*]addrspace(.global) f32, s: f32, noalias mat_offs: [*]addrspace(.global) const u64, noalias out_part_sq: [*]addrspace(.global) f32, noalias out_g_sq: [*]addrspace(.global) f32, mat_elems: u32, beta1: f32, n_by: u32) callconv(.nvptx_kernel) void {
     const mat = ctaidX();
     const blk = ctaidY();
     const tid = tidX();
@@ -2728,17 +2614,7 @@ export fn muon_nesterov_sq(
     }
 }
 
-export fn muon_norm_to_f16(
-    noalias grad_f32: [*]addrspace(.global) const f32,
-    noalias m_f32: [*]addrspace(.global) const f32,
-    s: f32,
-    noalias mat_offs: [*]addrspace(.global) const u64,
-    noalias part_sq: [*]addrspace(.global) const f32,
-    noalias out_X_f16: [*]addrspace(.global) u16,
-    mat_elems: u32,
-    beta1: f32,
-    n_by: u32,
-) callconv(.nvptx_kernel) void {
+export fn muon_norm_to_f16(noalias grad_f32: [*]addrspace(.global) const f32, noalias m_f32: [*]addrspace(.global) const f32, s: f32, noalias mat_offs: [*]addrspace(.global) const u64, noalias part_sq: [*]addrspace(.global) const f32, noalias out_X_f16: [*]addrspace(.global) u16, mat_elems: u32, beta1: f32, n_by: u32) callconv(.nvptx_kernel) void {
     const mat = ctaidX();
     const blk = ctaidY();
     const tid = tidX();
@@ -2864,16 +2740,7 @@ inline fn muonStoreTile(sm_root: u32, base: u64, row_blk: u32, col_blk: u32, R: 
 }
 
 /// Batched FP16-FP16 symmetric SYRK (3-stage cp.async, 1 barSync/tile): `C[m] = alpha*(U[m]*U[m]^T) + beta*D_sym[m] + diag_add*I`.
-export fn muon_syrk_f16(
-    noalias U_f16: [*]addrspace(.global) const u16,
-    noalias D_f16: ?[*]addrspace(.global) const u16,
-    noalias C_f16: [*]addrspace(.global) u16,
-    R: u32,
-    K: u32,
-    alpha: f32,
-    beta: f32,
-    diag_add: f32,
-) callconv(.nvptx_kernel) void {
+export fn muon_syrk_f16(noalias U_f16: [*]addrspace(.global) const u16, noalias D_f16: ?[*]addrspace(.global) const u16, noalias C_f16: [*]addrspace(.global) u16, R: u32, K: u32, alpha: f32, beta: f32, diag_add: f32) callconv(.nvptx_kernel) void {
     const n_blk: u32 = (R + 127) >> 7;
     var bi: u32 = 0;
     var rem: u32 = ctaidX();
@@ -2950,19 +2817,7 @@ export fn muon_syrk_f16(
 }
 
 /// Batched FP16-FP16 GEMM (`128x128` 3-stage cp.async, `Y[m] = B[m] @ X[m]`) with optional fused final-step weight update.
-export fn muon_gemm_f16(
-    noalias B_f16: [*]addrspace(.global) const u16,
-    noalias X_f16: [*]addrspace(.global) const u16,
-    noalias Y_f16: ?[*]addrspace(.global) u16,
-    noalias W_f32: ?[*]addrspace(.global) f32,
-    noalias W_bf16: ?[*]addrspace(.global) u16,
-    noalias mat_offs: ?[*]addrspace(.global) const u64,
-    noalias mat_mults: ?[*]addrspace(.global) const f32,
-    R: u32,
-    C: u32,
-    lr_muon: f32,
-    lr_wd: f32,
-) callconv(.nvptx_kernel) void {
+export fn muon_gemm_f16(noalias B_f16: [*]addrspace(.global) const u16, noalias X_f16: [*]addrspace(.global) const u16, noalias Y_f16: ?[*]addrspace(.global) u16, noalias W_f32: ?[*]addrspace(.global) f32, noalias W_bf16: ?[*]addrspace(.global) u16, noalias mat_offs: ?[*]addrspace(.global) const u64, noalias mat_mults: ?[*]addrspace(.global) const f32, R: u32, C: u32, lr_muon: f32, lr_wd: f32) callconv(.nvptx_kernel) void {
     const n_r: u32 = (R + 127) >> 7;
     const n_c: u32 = (C + 127) >> 7;
     const blk_id: u32 = ctaidX();
@@ -3029,7 +2884,7 @@ export fn muon_gemm_f16(
     }
 }
 
-inline fn radamStep(grad_f32: [*]addrspace(.global) f32, m_f32: [*]addrspace(.global) f32, idx: u32, s: f32, beta1: f32) struct { m_new: f32, g_sq: f32 } {
+inline fn radamStep(grad_f32: [*]addrspace(.global) f32, m_f32: [*]addrspace(.global) f32, idx: usize, s: f32, beta1: f32) struct { m_new: f32, g_sq: f32 } {
     const g = grad_f32[idx] * s;
     grad_f32[idx] = 0.0;
     const m_new = fmaF32(beta1, m_f32[idx], (1.0 - beta1) * g);
@@ -3037,35 +2892,11 @@ inline fn radamStep(grad_f32: [*]addrspace(.global) f32, m_f32: [*]addrspace(.gl
     return .{ .m_new = m_new, .g_sq = g * g };
 }
 
-export fn muon_radam_emb_bias(
-    W_f32: [*]addrspace(.global) f32,
-    W_bf16: [*]addrspace(.global) u16,
-    grad_f32: [*]addrspace(.global) f32,
-    m_f32: [*]addrspace(.global) f32,
-    r_state: [*]addrspace(.global) const f32,
-    c_state: [*]addrspace(.global) const f32,
-    inv_mean_c: [*]addrspace(.global) const f32,
-    vb_state: [*]addrspace(.global) f32,
-    s: f32,
-    out_g_sq: [*]addrspace(.global) f32,
-    n_emb: u32,
-    n_decay: u32,
-    n_bias: u32,
-    D: u32,
-    L: u32,
-    lr_e: f32,
-    lr_b: f32,
-    beta1: f32,
-    beta2: f32,
-    sigma0_sq: f32,
-    wd: f32,
-    emb_mult: f32,
-    layer_mults: [*]addrspace(.global) const f32,
-) callconv(.nvptx_kernel) void {
+export fn muon_radam_emb_bias(W_f32: [*]addrspace(.global) f32, W_bf16: [*]addrspace(.global) u16, grad_f32: [*]addrspace(.global) f32, m_f32: [*]addrspace(.global) f32, r_state: [*]addrspace(.global) const f32, c_state: [*]addrspace(.global) const f32, inv_mean_c: [*]addrspace(.global) const f32, vb_state: [*]addrspace(.global) f32, s: f32, out_g_sq: [*]addrspace(.global) f32, n_emb: u32, n_decay: u64, n_bias: u32, D: u32, L: u32, lr_e: f32, lr_b: f32, beta1: f32, beta2: f32, sigma0_sq: f32, wd: f32, emb_mult: f32, layer_mults: [*]addrspace(.global) const f32) callconv(.nvptx_kernel) void {
     const tid_g = ctaidX() * 256 + tidX();
     var g_sq: f32 = 0.0;
     if (tid_g < n_emb) {
-        const st = radamStep(grad_f32, m_f32, tid_g, s, beta1);
+        const st = radamStep(grad_f32, m_f32, @as(usize, tid_g), s, beta1);
         g_sq = st.g_sq;
         const half = tid_g / (256 * D);
         const row = tid_g / D;
@@ -3077,7 +2908,7 @@ export fn muon_radam_emb_bias(
         W_bf16[tid_g] = f32ToBf16Bits(w);
     } else if (tid_g < n_emb + n_bias) {
         const b = tid_g - n_emb;
-        const idx = n_decay + b;
+        const idx: usize = @as(usize, @intCast(n_decay)) + @as(usize, b);
         const st = radamStep(grad_f32, m_f32, idx, s, beta1);
         g_sq = st.g_sq;
         const v = fmaF32(beta2, vb_state[b], (1.0 - beta2) * g_sq);

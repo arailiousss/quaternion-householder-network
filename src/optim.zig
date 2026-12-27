@@ -87,6 +87,72 @@ pub fn meanWOutStableRankRatio(W: []const f32, lay: ckpt.Layout) f64 {
     return sum_sr / @as(f64, @floatFromInt(lay.L));
 }
 
+pub const CollectedOps = struct {
+    op_R: []u32,
+    op_off: []u64,
+    op_layer: []usize,
+    n: usize,
+    pub fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
+        gpa.free(self.op_R);
+        gpa.free(self.op_off);
+        gpa.free(self.op_layer);
+    }
+};
+
+pub fn collectOps(gpa: std.mem.Allocator, lay: ckpt.Layout) !CollectedOps {
+    const max_ops = (12 + 4 * lay.nHeads()) * lay.L + 8;
+    const op_R = try gpa.alloc(u32, max_ops);
+    errdefer gpa.free(op_R);
+    const op_off = try gpa.alloc(u64, max_ops);
+    errdefer gpa.free(op_off);
+    const op_layer = try gpa.alloc(usize, max_ops);
+    const D = lay.D;
+    const dd = D * D;
+    const qd = D >> 2;
+    const M = lay.M;
+    var k: usize = 0;
+    const push = struct {
+        fn go(r_buf: []u32, o_buf: []u64, l_buf: []usize, idx: *usize, R: usize, off: usize, l: usize) void {
+            r_buf[idx.*] = @intCast(R);
+            o_buf[idx.*] = @intCast(off);
+            l_buf[idx.*] = l;
+            idx.* += 1;
+        }
+    }.go;
+    for (0..lay.L) |l| {
+        push(op_R, op_off, op_layer, &k, D, lay.offWOut(l), l);
+        push(op_R, op_off, op_layer, &k, D, lay.offWGate(l), l);
+        push(op_R, op_off, op_layer, &k, D, lay.offWUp(l), l);
+        push(op_R, op_off, op_layer, &k, D, lay.offWDown(l), l);
+        if (lay.isSparse2d(l)) {
+            const si = lay.idxSparse2d(l);
+            push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSq(si), l);
+            push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSo(si), l);
+        }
+        const wo = lay.offWIn(l);
+        if (lay.is1d(l)) {
+            push(op_R, op_off, op_layer, &k, D, wo, l);
+            for (0..4) |p| push(op_R, op_off, op_layer, &k, qd, wo + (D + p * qd) * D, l);
+            push(op_R, op_off, op_layer, &k, D, wo + 2 * dd, l);
+        } else {
+            const H = lay.nHeads();
+            const wg_r = lay.wgRows();
+            const d_h = lay.dHead();
+            const m_h = lay.mHead();
+            const split_m = (m_h >= 8 and (m_h & 7) == 0);
+            for (0..H) |h| push(op_R, op_off, op_layer, &k, d_h, wo + h * d_h * D, l);
+            push(op_R, op_off, op_layer, &k, D, wo + dd, l);
+            for ([_]usize{ 2 * D, 2 * D + M, 2 * D + 2 * M + wg_r }) |row0| {
+                if (split_m) {
+                    for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (row0 + h * m_h) * D, l);
+                } else push(op_R, op_off, op_layer, &k, M, wo + row0 * D, l);
+            }
+            push(op_R, op_off, op_layer, &k, wg_r, wo + (2 * D + 2 * M) * D, l);
+        }
+    }
+    return .{ .op_R = op_R, .op_off = op_off, .op_layer = op_layer, .n = k };
+}
+
 pub const MuonOptimizer = if (build_options.enable_cuda) GpuMuonOptimizer else struct {};
 
 const MatGroup = struct {
@@ -127,72 +193,6 @@ const GpuMuonOptimizer = struct {
     graph_K: u32 = 0,
     graph_state: cu.CUdeviceptr = 0,
     graph_cfg: MuonConfig = .{},
-
-    const CollectedOps = struct {
-        op_R: []u32,
-        op_off: []u64,
-        op_layer: []usize,
-        n: usize,
-        fn deinit(self: *@This(), gpa: std.mem.Allocator) void {
-            gpa.free(self.op_R);
-            gpa.free(self.op_off);
-            gpa.free(self.op_layer);
-        }
-    };
-
-    fn collectOps(gpa: std.mem.Allocator, lay: ckpt.Layout) !CollectedOps {
-        const max_ops = (12 + 4 * lay.nHeads()) * lay.L + 8;
-        const op_R = try gpa.alloc(u32, max_ops);
-        errdefer gpa.free(op_R);
-        const op_off = try gpa.alloc(u64, max_ops);
-        errdefer gpa.free(op_off);
-        const op_layer = try gpa.alloc(usize, max_ops);
-        const D = lay.D;
-        const dd = D * D;
-        const qd = D >> 2;
-        const M = lay.M;
-        var k: usize = 0;
-        const push = struct {
-            fn go(r_buf: []u32, o_buf: []u64, l_buf: []usize, idx: *usize, R: usize, off: usize, l: usize) void {
-                r_buf[idx.*] = @intCast(R);
-                o_buf[idx.*] = @intCast(off);
-                l_buf[idx.*] = l;
-                idx.* += 1;
-            }
-        }.go;
-        for (0..lay.L) |l| {
-            push(op_R, op_off, op_layer, &k, D, lay.offWOut(l), l);
-            push(op_R, op_off, op_layer, &k, D, lay.offWGate(l), l);
-            push(op_R, op_off, op_layer, &k, D, lay.offWUp(l), l);
-            push(op_R, op_off, op_layer, &k, D, lay.offWDown(l), l);
-            if (lay.isSparse2d(l)) {
-                const si = lay.idxSparse2d(l);
-                push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSq(si), l);
-                push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSo(si), l);
-            }
-            const wo = lay.offWIn(l);
-            if (lay.is1d(l)) {
-                push(op_R, op_off, op_layer, &k, D, wo, l);
-                for (0..4) |p| push(op_R, op_off, op_layer, &k, qd, wo + (D + p * qd) * D, l);
-                push(op_R, op_off, op_layer, &k, D, wo + 2 * dd, l);
-            } else {
-                const H = lay.nHeads();
-                const wg_r = lay.wgRows();
-                const d_h = lay.dHead();
-                const m_h = lay.mHead();
-                const split_m = (m_h >= 8 and (m_h & 7) == 0);
-                for (0..H) |h| push(op_R, op_off, op_layer, &k, d_h, wo + h * d_h * D, l);
-                push(op_R, op_off, op_layer, &k, D, wo + dd, l);
-                for ([_]usize{ 2 * D, 2 * D + M, 2 * D + 2 * M + wg_r }) |row0| {
-                    if (split_m) {
-                        for (0..H) |h| push(op_R, op_off, op_layer, &k, m_h, wo + (row0 + h * m_h) * D, l);
-                    } else push(op_R, op_off, op_layer, &k, M, wo + row0 * D, l);
-                }
-                push(op_R, op_off, op_layer, &k, wg_r, wo + (2 * D + 2 * M) * D, l);
-            }
-        }
-        return .{ .op_R = op_R, .op_off = op_off, .op_layer = op_layer, .n = k };
-    }
 
     pub fn init(gpa: std.mem.Allocator, eng: *gpu.GpuEngine, lay: ckpt.Layout, max_batch_tokens: usize) !GpuMuonOptimizer {
         const cap_toks = @max(@as(usize, 1), max_batch_tokens);
@@ -372,7 +372,7 @@ const GpuMuonOptimizer = struct {
         const inv_D: f32 = 1.0 / @as(f32, @floatFromInt(D));
         const sigma0_sq: f32 = cfg.eps * cfg.eps;
         const n_emb: u32 = 512 * D;
-        const n_dec: u32 = @intCast(self.lay.n_decay);
+        const n_dec: u64 = self.lay.n_decay;
         const n_bias: u32 = @intCast(self.lay.n_dense - self.lay.n_decay);
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));

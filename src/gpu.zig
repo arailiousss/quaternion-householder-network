@@ -176,20 +176,20 @@ pub const GpuEngine = struct {
     }
 
     pub fn deinit(self: *GpuEngine) void {
-        if (self.stream != null) self.sync();
-        if (self.rtrl_stream != null) _ = cu.cuStreamSynchronize(self.rtrl_stream);
-        if (self.rtrl_blas != null) _ = cu.cublasDestroy_v2(self.rtrl_blas);
-        if (self.blas != null) _ = cu.cublasDestroy_v2(self.blas);
+        for ([_]cu.CUstream{ self.stream, self.rtrl_stream }) |st| if (st != null) {
+            _ = cu.cuStreamSynchronize(st);
+        };
+        for ([_]cu.cublasHandle_t{ self.rtrl_blas, self.blas }) |bh| if (bh != null) {
+            _ = cu.cublasDestroy_v2(bh);
+        };
         self.work_arena.deinit();
         self.perm_arena.deinit();
-        for (self.ev_rtrl_k_done) |ev| if (ev != null) {
+        for ([_]cu.CUevent{ self.ev_rtrl_k_done[0], self.ev_rtrl_k_done[1], self.ev_rtrl_2d_done, self.ev_rtrl_done, self.ev_rtrl_go }) |ev| if (ev != null) {
             _ = cu.cuEventDestroy_v2(ev);
         };
-        if (self.ev_rtrl_2d_done != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_2d_done);
-        if (self.ev_rtrl_done != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_done);
-        if (self.ev_rtrl_go != null) _ = cu.cuEventDestroy_v2(self.ev_rtrl_go);
-        if (self.rtrl_stream != null) _ = cu.cuStreamDestroy_v2(self.rtrl_stream);
-        if (self.stream != null) _ = cu.cuStreamDestroy_v2(self.stream);
+        for ([_]cu.CUstream{ self.rtrl_stream, self.stream }) |st| if (st != null) {
+            _ = cu.cuStreamDestroy_v2(st);
+        };
     }
 
     pub inline fn sync(self: *const GpuEngine) void {
@@ -243,8 +243,12 @@ pub const GpuModel = struct {
     pub fn uploadWeights(self: *const GpuModel, eng: *const GpuEngine, host_W: []const f32) void {
         std.debug.assert(host_W.len == self.lay.n_total);
         cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_W_f32, host_W.ptr, self.lay.n_total * @sizeOf(f32), eng.stream), "upload W");
-        const pn: u32 = @intCast(self.lay.n_decay);
-        cu.launch(eng.k.f32_to_bf16, .{ (pn + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.d_W_f32, self.d_W_bf16, pn }, "W f32_to_bf16");
+        var off: usize = 0;
+        while (off < self.lay.n_decay) {
+            const n: u32 = @intCast(@min(@as(usize, 1 << 28), self.lay.n_decay - off));
+            cu.launch(eng.k.f32_to_bf16, .{ (n + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.d_W_f32 + off * @sizeOf(f32), self.d_W_bf16 + off * @sizeOf(u16), n }, "W f32_to_bf16");
+            off += n;
+        }
     }
 
     fn downloadF32(eng: *const GpuEngine, src: cu.CUdeviceptr, out: []f32, comptime label: []const u8) void {

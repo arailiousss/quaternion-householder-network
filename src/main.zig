@@ -63,15 +63,7 @@ pub fn main(init: std.process.Init) !void {
                 D = dims.D;
                 L = dims.L;
                 M = dims.M;
-            } else if (std.mem.eql(u8, flag, "--d")) {
-                D = try nextInt(usize, &args_it);
-            } else if (std.mem.eql(u8, flag, "--l")) {
-                L = try nextInt(usize, &args_it);
-            } else if (std.mem.eql(u8, flag, "--m")) {
-                M = try nextInt(usize, &args_it);
-            } else if (std.mem.eql(u8, flag, "--seed")) {
-                seed = try nextInt(u64, &args_it);
-            } else return error.UnknownFlag;
+            } else if (std.mem.eql(u8, flag, "--d")) D = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--l")) L = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--m")) M = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--seed")) seed = try nextInt(u64, &args_it) else return error.UnknownFlag;
         }
         var m = try qhn.cpu.CpuModel.initRandom(gpa, D, L, M, seed);
         defer m.deinit(gpa);
@@ -124,15 +116,7 @@ pub fn main(init: std.process.Init) !void {
         var temp: f32 = 0.0;
         var seed: u64 = 42;
         while (args_it.next()) |flag| {
-            if (std.mem.eql(u8, flag, "--prompt")) {
-                prompt = try nextArg(&args_it);
-            } else if (std.mem.eql(u8, flag, "--bytes")) {
-                n_bytes = try nextInt(usize, &args_it);
-            } else if (std.mem.eql(u8, flag, "--temp")) {
-                temp = try nextFloat(&args_it);
-            } else if (std.mem.eql(u8, flag, "--seed")) {
-                seed = try nextInt(u64, &args_it);
-            } else return error.UnknownFlag;
+            if (std.mem.eql(u8, flag, "--prompt")) prompt = try nextArg(&args_it) else if (std.mem.eql(u8, flag, "--bytes")) n_bytes = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--temp")) temp = try nextFloat(&args_it) else if (std.mem.eql(u8, flag, "--seed")) seed = try nextInt(u64, &args_it) else return error.UnknownFlag;
         }
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
         defer m.deinit(gpa);
@@ -152,11 +136,7 @@ pub fn main(init: std.process.Init) !void {
         var lr: f32 = qhn.optim.CANONICAL_LR;
         var wd: f32 = qhn.optim.CANONICAL_WD;
         while (args_it.next()) |flag| {
-            if (std.mem.eql(u8, flag, "--out")) {
-                out_path = try nextArg(&args_it);
-            } else if (std.mem.eql(u8, flag, "--steps")) {
-                steps = try nextInt(usize, &args_it);
-            } else if (std.mem.eql(u8, flag, "--batch")) {
+            if (std.mem.eql(u8, flag, "--out")) out_path = try nextArg(&args_it) else if (std.mem.eql(u8, flag, "--steps")) steps = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--batch")) {
                 B = try nextInt(u32, &args_it);
                 if (B == 0) return error.InvalidBatch;
             } else if (std.mem.eql(u8, flag, "--tile")) {
@@ -165,11 +145,7 @@ pub fn main(init: std.process.Init) !void {
             } else if (std.mem.eql(u8, flag, "--accum")) {
                 K = try nextInt(u32, &args_it);
                 if (K == 0) return error.InvalidAccum;
-            } else if (std.mem.eql(u8, flag, "--lr")) {
-                lr = try nextFloat(&args_it);
-            } else if (std.mem.eql(u8, flag, "--wd")) {
-                wd = try nextFloat(&args_it);
-            } else return error.UnknownFlag;
+            } else if (std.mem.eql(u8, flag, "--lr")) lr = try nextFloat(&args_it) else if (std.mem.eql(u8, flag, "--wd")) wd = try nextFloat(&args_it) else return error.UnknownFlag;
         }
         const KC: usize = @as(usize, K) * @as(usize, C);
         const data = try std.Io.Dir.cwd().readFileAlloc(io, data_path, gpa, .unlimited);
