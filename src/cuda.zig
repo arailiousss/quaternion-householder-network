@@ -13,8 +13,19 @@ pub const CUevent = ?*anyopaque;
 pub const CUgraph = ?*anyopaque;
 pub const CUgraphExec = ?*anyopaque;
 pub const CUdeviceptr = u64;
+pub const CUmemGenericAllocationHandle = u64;
 pub const cublasHandle_t = ?*anyopaque;
 pub const cublasStatus_t = c_int;
+
+pub const CUmemLocation = extern struct { type: c_int = 1, id: c_int = 0 };
+pub const CUmemAllocationProp = extern struct {
+    type: c_int = 1,
+    requestedHandleTypes: c_int = 0,
+    location: CUmemLocation = .{},
+    win32HandleMetaData: ?*anyopaque = null,
+    allocFlags: [8]u8 = @splat(0),
+};
+pub const CUmemAccessDesc = extern struct { location: CUmemLocation = .{}, flags: c_int = 3 };
 
 pub const CU_STREAM_NON_BLOCKING: c_uint = 1;
 pub const CU_EVENT_DISABLE_TIMING: c_uint = 2;
@@ -59,6 +70,14 @@ pub extern "c" fn cuCtxSetLimit(limit: c_int, value: usize) CUresult;
 
 pub extern "c" fn cuMemAlloc_v2(dptr: *CUdeviceptr, bytesize: usize) CUresult;
 pub extern "c" fn cuMemFree_v2(dptr: CUdeviceptr) CUresult;
+pub extern "c" fn cuMemGetAllocationGranularity(granularity: *usize, prop: *const CUmemAllocationProp, option: c_int) CUresult;
+pub extern "c" fn cuMemAddressReserve(ptr: *CUdeviceptr, size: usize, alignment: usize, addr: CUdeviceptr, flags: u64) CUresult;
+pub extern "c" fn cuMemAddressFree(ptr: CUdeviceptr, size: usize) CUresult;
+pub extern "c" fn cuMemCreate(handle: *CUmemGenericAllocationHandle, size: usize, prop: *const CUmemAllocationProp, flags: u64) CUresult;
+pub extern "c" fn cuMemRelease(handle: CUmemGenericAllocationHandle) CUresult;
+pub extern "c" fn cuMemMap(ptr: CUdeviceptr, size: usize, offset: usize, handle: CUmemGenericAllocationHandle, flags: u64) CUresult;
+pub extern "c" fn cuMemUnmap(ptr: CUdeviceptr, size: usize) CUresult;
+pub extern "c" fn cuMemSetAccess(ptr: CUdeviceptr, size: usize, desc: *const CUmemAccessDesc, count: usize) CUresult;
 pub extern "c" fn cuMemGetInfo_v2(free: *usize, total: *usize) CUresult;
 pub extern "c" fn cuMemAllocHost_v2(pp: *?*anyopaque, bytesize: usize) CUresult;
 pub extern "c" fn cuMemFreeHost(p: ?*anyopaque) CUresult;

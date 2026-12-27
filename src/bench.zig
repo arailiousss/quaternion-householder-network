@@ -100,7 +100,7 @@ pub fn checkRtrlExactLayer(
     layer_idx: usize,
     B: u32,
     seed: u64,
-) !struct { cos: f64, ratio: f64 } {
+) !struct { cos: f64, ratio: f64, fd_rel: f64 } {
     const C: u32 = gpu.C_CHUNK;
     const b_u: usize = B;
     const c_u: usize = C;
@@ -131,8 +131,8 @@ pub fn checkRtrlExactLayer(
     const tgt1 = try aa.alloc(i32, T);
     const seq_all = try aa.alloc(i16, T2);
     const tgt_all = try aa.alloc(i32, T2);
-    const loss_t = try aa.alloc(f32, T);
     const loss_2 = try aa.alloc(f32, T2);
+    const loss_t = loss_2[0..T];
     const grad_tmp = try aa.alloc(f32, host_m.lay.n_total);
     const g_exact = try aa.alloc(f32, wu_len);
     const g_t1 = try aa.alloc(f32, wu_len);
@@ -140,21 +140,19 @@ pub fn checkRtrlExactLayer(
 
     var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b9);
     const rng = prng.random();
-    for (0..b_u) |bi| {
-        for (0..c_u) |ci| {
-            const s0: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
-            const s1: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
-            const t1: i32 = @intCast(rng.intRangeLessThan(u8, 32, 126));
-            seq0[bi * c_u + ci] = s0;
-            seq1[bi * c_u + ci] = s1;
-            tgt_mask[bi * c_u + ci] = -1;
-            tgt1[bi * c_u + ci] = t1;
-            seq_all[bi * 2 * c_u + ci] = s0;
-            seq_all[bi * 2 * c_u + c_u + ci] = s1;
-            tgt_all[bi * 2 * c_u + ci] = -1;
-            tgt_all[bi * 2 * c_u + c_u + ci] = t1;
-        }
-    }
+    for (0..b_u) |bi| for (0..c_u) |ci| {
+        const s0: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+        const s1: i16 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+        const t1: i32 = @intCast(rng.intRangeLessThan(u8, 32, 126));
+        seq0[bi * c_u + ci] = s0;
+        seq1[bi * c_u + ci] = s1;
+        tgt_mask[bi * c_u + ci] = -1;
+        tgt1[bi * c_u + ci] = t1;
+        seq_all[bi * 2 * c_u + ci] = s0;
+        seq_all[bi * 2 * c_u + c_u + ci] = s1;
+        tgt_all[bi * 2 * c_u + ci] = -1;
+        tgt_all[bi * 2 * c_u + c_u + ci] = t1;
+    };
 
     // 1. Exact C=64 cross-tile BPTT gradient (Tile 0 masked to -1, Tile 1 active)
     mod.zeroBatchState(&eng, d_st, B);
@@ -183,7 +181,37 @@ pub fn checkRtrlExactLayer(
     mod.downloadGrad(&eng, grad_tmp);
     for (0..wu_len) |i| g_rtrl[i] = grad_tmp[wu_off + i] - g_t1[i];
 
-    return .{ .cos = cosineSim(g_rtrl, g_exact), .ratio = normRatio(g_rtrl, g_exact) };
+    // 4. Orthogonal CPU unrolled 2x32-byte dynamic-state FD on top-3 |g_rtrl| probes (incoming state NOT fixed)
+    var top_idx = [3]usize{ 0, 1, 2 };
+    var top_val = [3]f32{ -1.0, -1.0, -1.0 };
+    for (0..wu_len) |i| {
+        var iv = i;
+        var av = @abs(g_rtrl[i]);
+        for (0..3) |r| if (av > top_val[r]) {
+            std.mem.swap(f32, &av, &top_val[r]);
+            std.mem.swap(usize, &iv, &top_idx[r]);
+        };
+    }
+    const cpu_st = try aa.alloc(f32, host_m.lay.stateFloats() * b_u);
+    const eps: f32 = 5.0e-3;
+    var max_fd_rel: f64 = 0.0;
+    for (top_idx) |k| {
+        const orig = host_m.W[wu_off + k];
+        var l_pm: [2]f64 = undefined;
+        for ([_]f32{ eps, -eps }, 0..) |dv, si| {
+            host_m.W[wu_off + k] = orig + dv;
+            @memset(cpu_st, 0.0);
+            @memset(grad_tmp, 0.0);
+            _ = try host_m.backwardBatch(gpa, seq0, tgt_mask, cpu_st, b_u, c_u, loss_t, grad_tmp);
+            l_pm[si] = try host_m.backwardBatch(gpa, seq1, tgt1, cpu_st, b_u, c_u, loss_t, grad_tmp);
+        }
+        host_m.W[wu_off + k] = orig;
+        const num_tot = (l_pm[0] - l_pm[1]) / (@as(f64, orig + eps) - @as(f64, orig - eps));
+        const ana_tot: f64 = g_t1[k] + g_rtrl[k];
+        max_fd_rel = @max(max_fd_rel, @abs(ana_tot - num_tot) / @max(@as(f64, 1.0e-1), @max(@abs(ana_tot), @abs(num_tot))));
+    }
+
+    return .{ .cos = cosineSim(g_rtrl, g_exact), .ratio = normRatio(g_rtrl, g_exact), .fd_rel = max_fd_rel };
 }
 
 const S5Table = struct {
@@ -325,10 +353,8 @@ pub fn vecParity(gpu_v: []const f32, cpu_v: []const f32) VecParity {
 pub const WyParity = struct {
     mean_dloss: f64,
     max_dloss: f64,
-    state_cos: f64,
-    grad_cos: f64,
-    st_ratio: f64,
-    gr_ratio: f64,
+    state: VecParity,
+    grad: VecParity,
     fir_st: VecParity,
     fir_gr: VecParity,
     bout_gr: VecParity,
@@ -385,10 +411,8 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
     return .{
         .mean_dloss = sum_dloss / @as(f64, @floatFromInt(T * n_steps)),
         .max_dloss = max_dloss,
-        .state_cos = cosineSim(st_cpu, st_gpu),
-        .grad_cos = cosineSim(grad_cpu, grad_gpu),
-        .st_ratio = normRatio(st_gpu, st_cpu),
-        .gr_ratio = normRatio(grad_gpu, grad_cpu),
+        .state = vecParity(st_gpu, st_cpu),
+        .grad = vecParity(grad_gpu, grad_cpu),
         .fir_st = vecParity(st_gpu[fir_st0..][0..fir_st_n], st_cpu[fir_st0..][0..fir_st_n]),
         .fir_gr = vecParity(grad_gpu[lay.offWFir(0)..][0 .. lay.L * 4 * lay.D], grad_cpu[lay.offWFir(0)..][0 .. lay.L * 4 * lay.D]),
         .bout_gr = vecParity(grad_gpu[lay.offBOut()..][0..256], grad_cpu[lay.offBOut()..][0..256]),
@@ -415,14 +439,14 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D RTRL Parity ---\n", .{});
     for ([_][3]usize{ .{ 256, 4, 64 }, .{ 512, 8, 128 } }) |cfg| {
         const res = try checkWyParity(gpa, cfg[0], cfg[1], cfg[2], 2, 32, 1, 777 + cfg[0]);
-        std.debug.print("  [WY]   {d}xL{d}xM{d} (B=2 C=32): grad_cos={d:.6}\n", .{ cfg[0], cfg[1], cfg[2], res.grad_cos });
-        if (res.grad_cos <= 0.9994 or std.math.isNan(res.grad_cos)) return error.Gate1WyParityFailed;
+        std.debug.print("  [WY]   {d}xL{d}xM{d} (B=2 C=32): grad_cos={d:.6}\n", .{ cfg[0], cfg[1], cfg[2], res.grad.cos });
+        if (res.grad.cos <= 0.9994 or std.math.isNan(res.grad.cos)) return error.Gate1WyParityFailed;
     }
     const r1d = try checkRtrlExactLayer(gpa, 64, 3, 16, 2, 4, 301);
     const r2d = try checkRtrlExactLayer(gpa, 64, 4, 16, 3, 4, 302);
-    std.debug.print("  [RTRL] 1D L2 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r1d.cos, r1d.ratio });
-    std.debug.print("  [RTRL] 2D L3 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5}\n", .{ r2d.cos, r2d.ratio });
-    if (r1d.cos <= 0.999 or r2d.cos <= 0.999 or @abs(r1d.ratio - 1.0) > 0.01 or @abs(r2d.ratio - 1.0) > 0.01) return error.Gate1RtrlFailed;
+    std.debug.print("  [RTRL] 1D L2 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5} dyn_fd_rel={d:.4}\n", .{ r1d.cos, r1d.ratio, r1d.fd_rel });
+    std.debug.print("  [RTRL] 2D L3 Wu (B=4, R=1 exact): cos={d:.6} norm_ratio={d:.5} dyn_fd_rel={d:.4}\n", .{ r2d.cos, r2d.ratio, r2d.fd_rel });
+    if (r1d.cos <= 0.999 or r2d.cos <= 0.999 or @abs(r1d.ratio - 1.0) > 0.01 or @abs(r2d.ratio - 1.0) > 0.01 or r1d.fd_rel >= 2.5e-2 or r2d.fd_rel >= 2.5e-2) return error.Gate1RtrlFailed;
     std.debug.print("  [GATE 1 PASS]\n", .{});
 
     // Gate 2/4: Hurwitz Non-Abelian S_5 across C=32 RTRL tiles & 3x OOD (Theorem 3)

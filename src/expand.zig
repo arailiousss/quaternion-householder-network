@@ -121,71 +121,26 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
     }
 }
 
-pub fn expandBlockDiag2x(
-    src_a: *const cpu.CpuModel,
-    src_b: *const cpu.CpuModel,
-    dst: *cpu.CpuModel,
-    upper_wout_scale: f32,
-) void {
+pub fn expandBlockDiag2x(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, dst: *cpu.CpuModel) void {
     const ds = src_a.lay.D;
     const ls = src_a.lay.L;
-    const ms = src_a.lay.M;
     const db = dst.lay.D;
-    std.debug.assert(src_b.lay.D == ds and src_b.lay.L == ls and src_b.lay.M == ms);
-    std.debug.assert(db == 2 * ds and dst.lay.M == 2 * ms and dst.lay.L >= ls);
+    std.debug.assert(src_b.lay.D == ds and src_b.lay.L == ls and src_b.lay.M == src_a.lay.M);
+    std.debug.assert(db == 2 * ds and dst.lay.M == 2 * src_a.lay.M and dst.lay.L >= ls);
 
     for (0..256) |v| {
-        for (0..ds) |c| {
-            dst.W[v * db + c] = 0.5 * src_a.W[v * ds + c];
-            dst.W[v * db + ds + c] = 0.5 * src_b.W[v * ds + c];
-            dst.W[dst.lay.offWHead() + v * db + c] = 0.5 * src_a.W[src_a.lay.offWHead() + v * ds + c];
-            dst.W[dst.lay.offWHead() + v * db + ds + c] = 0.5 * src_b.W[src_b.lay.offWHead() + v * ds + c];
-        }
+        for ([_]usize{ 0, 256 }) |base| for (0..ds) |c| {
+            dst.W[(base + v) * db + c] = 0.5 * src_a.W[(base + v) * ds + c];
+            dst.W[(base + v) * db + ds + c] = 0.5 * src_b.W[(base + v) * ds + c];
+        };
         dst.W[dst.lay.offBOut() + v] = 0.5 * (src_a.W[src_a.lay.offBOut() + v] + src_b.W[src_b.lay.offBOut() + v]);
     }
-    for (0..dst.lay.L) |l| {
-        if (l < ls) {
-            writeBlockDiagLayer(src_a, src_b, dst, l, l, 0.5);
-        } else if (upper_wout_scale != 1.0) {
-            const d_wout = dst.lay.offWOut(l);
-            for (dst.W[d_wout .. d_wout + db * db]) |*w| w.* *= upper_wout_scale;
-            const d_wdown = dst.lay.offWDown(l);
-            for (dst.W[d_wdown .. d_wdown + db * db]) |*w| w.* *= upper_wout_scale;
-            if (dst.lay.isSparse2d(l)) {
-                const d_so = dst.lay.offWSo(dst.lay.idxSparse2d(l));
-                for (dst.W[d_so .. d_so + dst.lay.d_s * db]) |*w| w.* *= upper_wout_scale;
-            }
-        }
-    }
+    for (0..ls) |l| writeBlockDiagLayer(src_a, src_b, dst, l, l, 0.5);
 }
 
-pub fn expandBlockDiagVHInto(
-    lo_a: *const cpu.CpuModel,
-    lo_b: *const cpu.CpuModel,
-    hi_a: *const cpu.CpuModel,
-    hi_b: *const cpu.CpuModel,
-    dst: *cpu.CpuModel,
-) void {
-    const ds = hi_a.lay.D;
+pub fn expandBlockDiagVH(gpa: std.mem.Allocator, lo_a: *const cpu.CpuModel, lo_b: *const cpu.CpuModel, hi_a: *const cpu.CpuModel, hi_b: *const cpu.CpuModel) !cpu.CpuModel {
     const ls = hi_a.lay.L;
-    const ms = hi_a.lay.M;
-    std.debug.assert(dst.lay.L == 2 * ls and dst.lay.D == 2 * ds and dst.lay.M == 2 * ms);
-    std.debug.assert(hi_b.lay.D == ds and hi_b.lay.L == ls and hi_b.lay.M == ms);
-    std.debug.assert((ls & 3) == 0);
-
-    expandBlockDiag2x(lo_a, lo_b, dst, 1.0);
-    for (0..ls) |sl| {
-        writeBlockDiagLayer(hi_a, hi_b, dst, sl, ls + sl, 0.25);
-    }
-}
-
-pub fn expandBlockDiagVH(
-    gpa: std.mem.Allocator,
-    lo_a: *const cpu.CpuModel,
-    lo_b: *const cpu.CpuModel,
-    hi_a: *const cpu.CpuModel,
-    hi_b: *const cpu.CpuModel,
-) !cpu.CpuModel {
+    std.debug.assert((ls & 3) == 0 and hi_b.lay.D == hi_a.lay.D and hi_b.lay.L == ls and hi_b.lay.M == hi_a.lay.M);
     const lay = ckpt.Layout.compute(2 * lo_a.lay.D, 2 * lo_a.lay.L, 2 * lo_a.lay.M);
     const W = try gpa.alloc(f32, lay.n_total);
     errdefer gpa.free(W);
@@ -193,6 +148,7 @@ pub fn expandBlockDiagVH(
     @memset(W, 0.0);
     @memset(h_init, 0.0);
     var dst = cpu.CpuModel{ .lay = lay, .opt_step = 0, .W = W, .h_init = h_init };
-    expandBlockDiagVHInto(lo_a, lo_b, hi_a, hi_b, &dst);
+    expandBlockDiag2x(lo_a, lo_b, &dst);
+    for (0..ls) |sl| writeBlockDiagLayer(hi_a, hi_b, &dst, sl, ls + sl, 0.25);
     return dst;
 }

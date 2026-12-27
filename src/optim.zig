@@ -181,10 +181,10 @@ const GpuMuonOptimizer = struct {
     d_layer_mults: cu.CUdeviceptr,
     emb_lr_mult: f32 = 1.0,
 
-    d_step_seq: cu.CUdeviceptr,
-    d_step_tgt: cu.CUdeviceptr,
-    d_step_loss: cu.CUdeviceptr,
-    step_tok_cap: usize,
+    d_step_seq: cu.CUdeviceptr = 0,
+    d_step_tgt: cu.CUdeviceptr = 0,
+    d_step_loss: cu.CUdeviceptr = 0,
+    step_tok_cap: usize = 0,
     pinned_telem_raw: ?*anyopaque = null,
 
     graph_exec: cu.CUgraphExec = null,
