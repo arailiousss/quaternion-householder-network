@@ -1,6 +1,6 @@
 # QHN `T1` (`932M`, `v0.2.0`) Mechanistic & Weight-Space Evolution (`0` → `4.84 GB`)
 
-Detailed read-only CPU mechanistic record of the live continual-pretraining `T1` run (`D = 2048`, `L = 32` [`24 × 1D` Cayley + `8 × 2D` Real Householder], `M = 512`, `FF = 2048`, `931,987,456` / `932.7M` parameters, `Resolvent Muon PE-3+1`, `wd = 0.05`, zero LR annealing, $\varphi^{-\text{age}_l}$ depth decay) across five checkpoints:
+Detailed read-only CPU mechanistic record of the live continual-pretraining `T1` run (`D = 2048`, `L = 32` [`24 × 1D` Cayley + `8 × 2D` Real Householder], `M = 512`, `FF = 2048`, `931,987,456` / `932.0M` parameters, `Resolvent Muon PE-3+1`, `wd = 0.05`, zero LR annealing, $\varphi^{-\text{age}_l}$ depth decay) across five checkpoints:
 
 | Milestone | `opt_step` | Raw Bytes Seen | 4-Domain Val BPB | `code` | `science` | `prose` | `qa_long` | Raw Probe Files |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |

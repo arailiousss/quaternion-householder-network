@@ -1,8 +1,8 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`38` kernels — zero `exp()`, zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`40` kernels — zero `exp()`, zero dead ablations).
 //!
-//!   - Common + mHC + Engram (16): f32_to_bf16, mhc_{embed_pre0_fwd_bf16,post_pre_fwd_bf16,top_bwd_f32,pre_post_bwd,pre0_embed_bwd_f32},
-//!                     embed_grad_tile_f32, reduce_rows_add_f32, softmax_ce_fwd_bwd (Born-Cayley k=4), hamilton_{e_expand_bf16,de_fold_f32},
-//!                     qglu_{fwd,bwd}_bf16, sparse_2d_{advance_win,fwd_bf16,bwd_f32}.
+//!   - Common + mHC + Engram + FIR (18): f32_to_bf16, mhc_{embed_pre0_fwd_bf16,post_pre_fwd_bf16,top_bwd_f32,pre_post_bwd,pre0_embed_bwd_f32},
+//!                     embed_grad_tile_f32, reduce_rows_add_f32, born_cayley_ce_fwd_bwd (Born-Cayley k=4), hamilton_{e_expand_bf16,de_fold_f32},
+//!                     qglu_{fwd,bwd}_bf16, sparse_2d_{advance_win,fwd_bf16,bwd_f32}, qfir_{fwd_bf16,bwd_f32}.
 //!   - 1D Cayley (2):  quat_1d_{fwd,bwd}_fused.
 //!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_wy_{fwd,bwd}_fused,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
@@ -257,7 +257,7 @@ inline fn quatCayleyMu(g: f32, wx: f32, wy: f32, wz: f32) struct { mu: Quat, gam
 }
 
 // =============================================================================
-// 1. Common, mHC, Engram & 2D Readout Kernels (16 + 2 = 18)
+// 1. Common, mHC, Engram, k=4 Quaternion FIR & 2D Readout Kernels (18 + 2 = 20)
 // =============================================================================
 
 export fn f32_to_bf16(src_f32: [*]addrspace(.global) const f32, dst_bf16: [*]addrspace(.global) u16, n: u32) callconv(.nvptx_kernel) void {
@@ -691,7 +691,7 @@ export fn reduce_rows_add_f32(partial_f32: [*]addrspace(.global) const f32, inou
 
 var sm_bout_red: [4 * 256]f32 align(16) addrspace(.shared) = undefined;
 
-export fn softmax_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f32: [*]addrspace(.global) const f32, tgt_i32: [*]addrspace(.global) const i32, out_loss_nats_f32: [*]addrspace(.global) f32, out_dScores_bf16: ?[*]addrspace(.global) u16, out_gb_out_f32: ?[*]addrspace(.global) f32, T: u32, C: u32, n_heads: u32, compute_grad: u32, w1: f32, w2: f32, w3: f32) callconv(.nvptx_kernel) void {
+export fn born_cayley_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f32: [*]addrspace(.global) const f32, tgt_i32: [*]addrspace(.global) const i32, out_loss_nats_f32: [*]addrspace(.global) f32, out_dScores_bf16: ?[*]addrspace(.global) u16, out_gb_out_f32: ?[*]addrspace(.global) f32, T: u32, C: u32, n_heads: u32, compute_grad: u32, w1: f32, w2: f32, w3: f32) callconv(.nvptx_kernel) void {
     const warp = tidX() >> 5;
     const lane = tidX() & 31;
     const idx = ctaidX() * 4 + warp;

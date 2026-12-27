@@ -1,6 +1,6 @@
 //! Minimal CUDA Engine & Direct Multi-Chunk `C_CHUNK = 32` Compact WY Tensor-Core Solver (`src/gpu.zig`).
 //!
-//! Pure canonical `1D` Cayley + `2D` Householder + `0D` Q-GLU + Static Engram + Reversible FP32 `SO(4)` mHC + Born-Cayley `k=4` — zero `exp()`, zero clamps.
+//! Pure canonical `k=4` Quaternion FIR + `1D` Cayley + `2D` Householder + `0D` Q-GLU + Static Engram + Reversible FP32 `SO(4)` mHC + untied Born-Cayley `k=4` — zero `exp()`, zero clamps.
 //! Any tile `C = 32 * n_ch` (`C = 32, 64, 128, 256, ...`) steps exact `32 x 32` Compact WY chunks directly with zero `m_h x m_h` tree expansion.
 
 const std = @import("std");
@@ -21,7 +21,7 @@ pub const KernelSuite = struct {
     mhc_pre0_embed_bwd_f32: cu.CUfunction = null,
     embed_grad_tile_f32: cu.CUfunction = null,
     reduce_rows_add_f32: cu.CUfunction = null,
-    softmax_ce_fwd_bwd: cu.CUfunction = null,
+    born_cayley_ce_fwd_bwd: cu.CUfunction = null,
     hamilton_e_expand_bf16: cu.CUfunction = null,
     hamilton_de_fold_f32: cu.CUfunction = null,
     qglu_fwd_bf16: cu.CUfunction = null,
@@ -595,7 +595,7 @@ pub const GpuModel = struct {
             cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, 512 * d_u, eng.stream), "z dE");
             cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z dBG");
         }
-        cu.launch(eng.k.softmax_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, self.ptrWF32(self.lay.offBOut()), d_tgt, d_loss_out, d_dScores, if (do_backward) self.ptrGradF32(self.lay.offBOut()) else @as(cu.CUdeviceptr, 0), T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "softmax_ce");
+        cu.launch(eng.k.born_cayley_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, self.ptrWF32(self.lay.offBOut()), d_tgt, d_loss_out, d_dScores, if (do_backward) self.ptrGradF32(self.lay.offBOut()) else @as(cu.CUdeviceptr, 0), T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "born_ce");
         if (!do_backward) {
             if (self.out_scores_capture != 0) {
                 cu.checkCu(cu.cuMemcpyDtoDAsync_v2(self.out_scores_capture, d_scores, t_u * 256 * @sizeOf(f32), eng.stream), "cap scores");

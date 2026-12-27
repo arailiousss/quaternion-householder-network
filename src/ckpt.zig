@@ -1,4 +1,4 @@
-//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & `v0.3.0` (`3:1` `1D-2D`, `128x512` heads, `SO(4)` mHC, Static Engram) layout.
+//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & canonical QHN (`k=4` FIR, `3:1` `1D-2D`, `128x512` heads, `SO(4)` mHC, Static Engram, untied Born-Cayley head) layout.
 
 const std = @import("std");
 
@@ -21,7 +21,7 @@ pub inline fn headsForD(D: usize) usize {
     return @max(@as(usize, 4), D / 512);
 }
 
-/// Official full-square frontier tier ladder (`T1 = 1.07B` [`940M` dense + `134M` engram], `T2 = 8.59B`, `T3 = 68.73B`, `T4 = 549.8B`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
+/// Official full-square frontier tier ladder (`T1 = 1.08B` [`941.2M` dense + `134.2M` engram], `T2 = 8.59B`, `T3 = 68.73B`, `T4 = 549.82B`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
 pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     std.debug.assert(tier >= 1);
     const s = tier - 1;
@@ -161,9 +161,6 @@ pub const Layout = struct {
     }
     pub inline fn offBOut(self: Layout) usize {
         return self.n_dense - 256;
-    }
-    pub inline fn layerStateFloats(self: Layout, l: usize) usize {
-        return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead();
     }
     pub inline fn offState(self: Layout, l: usize) usize {
         return self.idx1d(l) * self.D + self.idx2d(l) * self.nHeads() * self.mHead() * self.dHead();

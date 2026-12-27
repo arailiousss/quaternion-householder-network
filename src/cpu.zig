@@ -221,7 +221,7 @@ pub const CpuModel = struct {
     W: []f32,
     h_init: []f32,
 
-    /// Spectral-uP random initialization (`std_u = 1/sqrt(D)`, `std_out = 1/sqrt(2*L*D)`), zero clamps.
+    /// Spectral-uP random initialization (`std_u = 1/sqrt(D)`, `std_out = 1/sqrt(4*L*D)` across `2L` residual sub-blocks), zero clamps.
     pub fn initRandom(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, seed: u64) !CpuModel {
         const lay = ckpt.Layout.compute(D, L, M);
         const W = try gpa.alloc(f32, lay.n_total);
@@ -425,7 +425,7 @@ pub const CpuModel = struct {
     }
 
     /// Exact analytical FP32 batch BPTT reference matching tight GPU per-layer state layout (`1D: [B, D]`, `2D: [H, B, m_h, d_h]`)
-    /// and unnormalized per-valid-token Born-Cayley `k=4` (`softmax_ce_fwd_bwd`) scaling (`tgt < 0` masked to 0).
+    /// and unnormalized per-valid-token Born-Cayley `k=4` (`born_cayley_ce_fwd_bwd`) scaling (`tgt < 0` masked to 0).
     pub fn backwardBatch(
         self: *const CpuModel,
         gpa: std.mem.Allocator,

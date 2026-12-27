@@ -1,12 +1,13 @@
-//! Core Quaternion (`H`) algebra, dissipative Cayley map, `2D`/`1D` Householder-Cayley, `0D Q-GLU`, `SO(4)` mHC, Static Engram, and Born-Cayley `k=4`.
+//! Core Quaternion (`H`) algebra, dissipative Cayley map, `k=4` Quaternion FIR, `2D`/`1D` Householder-Cayley, `0D Q-GLU`, `SO(4)` mHC, Static Engram, and untied Born-Cayley `k=4`.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
-//!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   beta = 1 - mu,   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)
+//!   x_tilde_{t,k} = sum_{tau=0}^3 c_{l,tau,k} *_{H} x_{n,t-tau,k}  (causal k=4 quaternion depthwise FIR, c_0=1, c_{1..3}=0)
+//!   r = g^2,   z = r + w in H,   mu(g, w) = (1 - z)(1 + z)^{-1},   gamma = r(1 + mu),   alpha_m = 1 / (1 + d_m^2)
 //!   H_t = (I_M - beta_t a_t a_t^T) Diag(alpha_t) H_{t-1} + gamma_t a_t u_t^T,   y_t = q_t^T H_t
-//!   z_hat_{t,k} = (1 + (W_z x_n)_k) / sqrt(1 + |1 + (W_z x_n)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}  (contractive right-H gate, |z_hat| < 1)
+//!   z_hat_{t,k} = (1 + (W_z x_tilde)_k) / sqrt(1 + |1 + (W_z x_tilde)_k|^2),   y_out_{t,k} = y_{t,k} *_{H} z_hat_{t,k}
 //!   - `2D` layers (`l mod 4 == 3`, M = D/4, H = max(4, D/512)): H parallel real per-slot contractive Householder heads (`beta = gamma = 2g^2/(1+g^2)`, `||a||_2 = ||q||_2 = 1`).
 //!   - `1D` layers (`l mod 4 != 3`, M = 1, a_t = q_t = 1, alpha_t = 1): D/4 quaternion Cayley channels (`SU(2)` at g = 0).
-//!   - `0D` Q-GLU (`D_ff = D`, pure `D x D` squares): `z_tilde = z / sqrt(1 + |z|^2)`, `h = ((1 + z_tilde_r) / (2*sqrt(4))) * (u *_{H} z)`.
+//!   - `0D` Q-GLU (`D_ff = D`, pure `D x D` squares): `z_tilde = z / sqrt(1 + |z|^2)`, `h = ((1 + z_tilde_r) / 4) * (u *_{H} z)`.
 
 const std = @import("std");
 
@@ -100,7 +101,7 @@ pub const Quat = struct {
     }
 };
 
-pub const CayleyGate = struct { mu: Quat, beta: Quat, gamma: Quat };
+pub const CayleyGate = struct { mu: Quat, gamma: Quat };
 
 /// Unconditionally contractive Cayley map + unit-DC-gain bilinear Tustin drive `gamma = 2g^2 / (1 + g^2 + w)`.
 pub inline fn cayley(g: f32, wx: f32, wy: f32, wz: f32) CayleyGate {
@@ -111,10 +112,8 @@ pub inline fn cayley(g: f32, wx: f32, wy: f32, wz: f32) CayleyGate {
     const mx = -2.0 * wx * inv;
     const my = -2.0 * wy * inv;
     const mz = -2.0 * wz * inv;
-    const mr = opm_r - 1.0;
     return .{
-        .mu = .{ .r = mr, .x = mx, .y = my, .z = mz },
-        .beta = .{ .r = 1.0 - mr, .x = -mx, .y = -my, .z = -mz },
+        .mu = .{ .r = opm_r - 1.0, .x = mx, .y = my, .z = mz },
         .gamma = .{ .r = r * opm_r, .x = r * mx, .y = r * my, .z = r * mz },
     };
 }
