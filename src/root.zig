@@ -288,6 +288,33 @@ fn perturbModel(m: *cpu.CpuModel, trained: bool) void {
     };
 }
 
+fn checkCentralFd(gpa: std.mem.Allocator, model: *cpu.CpuModel, seq: []const i16, tgt: []const i32, st_init: []const f32, B: usize, C: usize, grad: []const f32, probe_indices: []const usize) !void {
+    const st = try gpa.alloc(f32, st_init.len);
+    defer gpa.free(st);
+    const dummy = try gpa.alloc(f32, model.lay.n_total);
+    defer gpa.free(dummy);
+    const losses = try gpa.alloc(f32, B * C);
+    defer gpa.free(losses);
+    const eps: f32 = 5.0e-3;
+    for (probe_indices) |idx| {
+        const ana: f64 = grad[idx];
+        const orig = model.W[idx];
+        model.W[idx] = orig + eps;
+        @memcpy(st, st_init);
+        @memset(dummy, 0.0);
+        const lp = try model.backwardBatch(gpa, seq, tgt, st, B, C, losses, dummy);
+        model.W[idx] = orig - eps;
+        @memcpy(st, st_init);
+        @memset(dummy, 0.0);
+        const lm = try model.backwardBatch(gpa, seq, tgt, st, B, C, losses, dummy);
+        model.W[idx] = orig;
+        const num: f64 = (lp - lm) / (@as(f64, orig + eps) - @as(f64, orig - eps));
+        const rel = @abs(ana - num) / @max(@as(f64, 1.0e-1), @max(@abs(ana), @abs(num)));
+        if (rel >= 1.0e-2) std.debug.print("CPU BPTT FD MISMATCH idx={d}: ana={e:.6} num={e:.6} rel={e:.3}\n", .{ idx, ana, num, rel });
+        try std.testing.expect(rel < 1.0e-2);
+    }
+}
+
 test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const gpa = std.testing.allocator;
     const B = 2;
@@ -305,8 +332,6 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(grad);
     var losses: [B * C]f32 = undefined;
-    const dummy_grad = try gpa.alloc(f32, model.lay.n_total);
-    defer gpa.free(dummy_grad);
     @memset(st, 0.0);
     @memset(grad, 0.0);
     _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
@@ -335,34 +360,8 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
         model.lay.offWUp(3) + 17,             model.lay.offWDown(3) + 23,                     model.lay.offBG(3),                    model.lay.offBG(3) + 2,
         model.lay.offBG(3) + H3 - 1,          model.lay.offBG(3) + H3,                        model.lay.offBG(3) + H3 + hm3 - 1,
     };
-
-    const eps: f32 = 5.0e-3;
-    for (probe_indices) |idx| {
-        const ana: f64 = grad[idx];
-        const orig = model.W[idx];
-        const wp = orig + eps;
-        const wm = orig - eps;
-        const two_eps: f64 = @as(f64, wp) - @as(f64, wm);
-
-        model.W[idx] = wp;
-        @memset(st, 0.0);
-        @memset(dummy_grad, 0.0);
-        const lp = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
-
-        model.W[idx] = wm;
-        @memset(st, 0.0);
-        @memset(dummy_grad, 0.0);
-        const lm = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, dummy_grad);
-        model.W[idx] = orig;
-
-        const num: f64 = (lp - lm) / two_eps;
-        const denom = @max(@as(f64, 1.0e-1), @max(@abs(ana), @abs(num)));
-        const rel = @abs(ana - num) / denom;
-        if (rel >= 1.0e-2) {
-            std.debug.print("CPU BPTT FD MISMATCH idx={d}: ana={e:.6} num={e:.6} rel={e:.3}\n", .{ idx, ana, num, rel });
-        }
-        try std.testing.expect(rel < 1.0e-2);
-    }
+    @memset(st, 0.0);
+    try checkCentralFd(gpa, &model, &seq, &tgt, st, B, C, grad, &probe_indices);
 }
 
 fn checkGpuVsCpuParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: u32, C: u32, n_steps: usize, seed: u64) !void {
@@ -438,6 +437,8 @@ test "Part 2E: nonidentity FIR and nonzero output bias across multiple streaming
     defer gpa.free(st_step);
     const st_tile = try gpa.alloc(f32, model.lay.stateFloats());
     defer gpa.free(st_tile);
+    const st_mid = try gpa.alloc(f32, model.lay.stateFloats());
+    defer gpa.free(st_mid);
     const grad = try gpa.alloc(f32, model.lay.n_total);
     defer gpa.free(grad);
     @memset(st_step, 0.0);
@@ -448,6 +449,7 @@ test "Part 2E: nonidentity FIR and nonzero output bias across multiple streaming
     var seq: [8]i16 = undefined;
     var tgt: [8]i32 = undefined;
     for (0..3) |ti| {
+        if (ti == 1) @memcpy(st_mid, st_tile);
         var ref_l0: f32 = 0.0;
         for (0..8) |ci| {
             const b_in = stream[ti * 8 + ci];
@@ -469,10 +471,31 @@ test "Part 2E: nonidentity FIR and nonzero output bias across multiple streaming
     for (st_step[fir0..][0..fir_n], st_tile[fir0..][0..fir_n]) |av, bv| try std.testing.expectApproxEqAbs(av, bv, 1.0e-5);
     try std.testing.expect(froSq(st_tile[fir0..][0..fir_n]) > 1.0 and froSq(grad[model.lay.offWFir(0)..][0 .. model.lay.L * 4 * model.lay.D]) > 1.0e-4 and froSq(grad[model.lay.offBOut()..][0..256]) > 1.0e-4);
 
+    // Carried-state tile-1 central FD check on all 4 FIR taps (reading non-zero fir_carry from tile 0), b_out, and diverged W_head.
+    for (0..8) |ci| {
+        seq[ci] = stream[8 + ci];
+        tgt[ci] = stream[9 + ci];
+    }
+    @memcpy(st_step, st_mid);
+    @memset(grad, 0.0);
+    _ = try model.backwardBatch(gpa, &seq, &tgt, st_step, 1, 8, &losses, grad);
+    const D = model.lay.D;
+    try checkCentralFd(gpa, &model, &seq, &tgt, st_mid, 1, 8, grad, &[_]usize{
+        model.lay.offWFir(0) + 1,         model.lay.offWFir(0) + D + 2,     model.lay.offWFir(0) + 2 * D + 3, model.lay.offWFir(0) + 3 * D + 1,
+        model.lay.offWFir(3) + 2 * D + 1, model.lay.offWFir(3) + 3 * D + 2, model.lay.offBOut() + stream[9],  model.lay.offWHead() + @as(usize, stream[9]) * D + 5,
+    });
+
     if (build_options.enable_cuda) {
         const p = try bench.checkWyParityModel(gpa, &model, 2, 32, 3);
-        try std.testing.expect(p.mean_dloss < 2.0e-2 and p.max_dloss < 1.5e-1 and p.state_cos > 0.999 and p.grad_cos > 0.999);
-        try std.testing.expect(p.fir_st_cos > 0.9995 and p.fir_gr_cos > 0.9985 and p.bout_gr_cos > 0.9995);
+        const ok = struct {
+            fn f(vp: bench.VecParity, min_cos: f64, max_dr: f64) bool {
+                return vp.cos > min_cos and @abs(vp.ratio - 1.0) < max_dr;
+            }
+        }.f;
+        try std.testing.expect(p.mean_dloss < 2.0e-2 and p.max_dloss < 1.5e-1);
+        try std.testing.expect(ok(.{ .cos = p.state_cos, .ratio = p.st_ratio }, 0.999, 1.5e-2) and ok(.{ .cos = p.grad_cos, .ratio = p.gr_ratio }, 0.999, 1.5e-2));
+        try std.testing.expect(ok(p.fir_st, 0.9995, 1.0e-2) and ok(p.fir_gr, 0.9985, 1.5e-2) and ok(p.bout_gr, 0.9995, 1.0e-2));
+        try std.testing.expect(ok(p.whead_gr, 0.9995, 1.0e-2) and ok(p.emb_gr, 0.9985, 1.5e-2) and ok(p.s2d_gr, 0.999, 2.0e-2));
     }
 }
 
@@ -612,14 +635,15 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32" {
     const d_m = eng.perm_arena.alloc(s_elems * 4);
     h2d(&eng, d_lm, &h_lm, L * 4);
 
-    // 1. muon_radam_emb_bias at n_decay = BIG_OFF > 2^32 vs n_decay = 0 reference
-    var h_b: [4 * n_bias]f32 = undefined;
+    // 1. muon_radam_emb_bias at n_decay = BIG_OFF > 2^32 vs n_decay = 0 reference (W_f32, m_f32, zeroed grad_f32)
+    var h_b: [6 * n_bias]f32 = undefined;
     for (0..n_bias) |i| {
         h_b[i] = 0.2 + 0.01 * @as(f32, @floatFromInt(i % 13));
         h_b[n_bias + i] = -0.3 + 0.05 * @as(f32, @floatFromInt(i % 11));
     }
     const d_vb = eng.perm_arena.alloc(n_bias * 4);
-    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 2 * n_bias, 3 * n_bias }) |base_off, out_i| {
+    var h_g_chk: [n_bias]f32 = undefined;
+    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 0, 1 }) |base_off, ri| {
         h2d(&eng, d_w, &h_b[0], n_bias * 4);
         h2d(&eng, d_g, &h_b[n_bias], n_bias * 4);
         z32(&eng, d_m, n_bias);
@@ -627,14 +651,18 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32" {
         z32(&eng, d_ps, 256);
         const sh4 = base_off * 4;
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_w -% sh4, d_w, d_g -% sh4, d_m -% sh4, d_lm, d_lm, d_lm, d_vb, @as(f32, 1.0), d_ps, @as(u32, 0), base_off, n_bias, D, L, @as(f32, 1.0e-2), @as(f32, 1.0e-2), @as(f32, 0.9), @as(f32, 0.999), @as(f32, 1.0e-16), @as(f32, 0.05), @as(f32, 1.0), d_lm }, "big_radam");
-        d2h(&eng, &h_b[out_i], d_w, n_bias * 4);
+        d2h(&eng, &h_b[(2 + ri) * n_bias], d_w, n_bias * 4);
+        d2h(&eng, &h_b[(4 + ri) * n_bias], d_m, n_bias * 4);
+        d2h(&eng, &h_g_chk, d_g, n_bias * 4);
         eng.sync();
     }
     try std.testing.expectEqualSlices(f32, h_b[2 * n_bias .. 3 * n_bias], h_b[3 * n_bias .. 4 * n_bias]);
-    try std.testing.expect(froSq(h_b[3 * n_bias .. 4 * n_bias]) != froSq(h_b[0..n_bias]));
+    try std.testing.expectEqualSlices(f32, h_b[4 * n_bias .. 5 * n_bias], h_b[5 * n_bias .. 6 * n_bias]);
+    try std.testing.expect(froSq(&h_g_chk) == 0.0 and froSq(h_b[3 * n_bias .. 4 * n_bias]) != froSq(h_b[0..n_bias]));
 
-    // 2. muon_nesterov_sq + muon_norm_to_f16 + muon_gemm_f16 at mat_offs[0] = BIG_OFF > 2^32
-    var h_m: [4 * mat_n]f32 = undefined;
+    // 2. muon_nesterov_sq + muon_norm_to_f16 + muon_gemm_f16 at mat_offs[0] = BIG_OFF > 2^32 (W_f32, W_bf16, m_f32)
+    var h_m: [6 * mat_n]f32 = undefined;
+    var h_bf: [2 * mat_n]u16 = undefined;
     for (0..mat_n) |i| {
         h_m[i] = 0.1 * @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3));
         h_m[mat_n + i] = 0.05 * @as(f32, @floatFromInt(@as(i32, @intCast((i * 3) % 9)) - 4));
@@ -644,7 +672,7 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32" {
     const d_b16 = eng.perm_arena.alloc(mat_n * 2);
     const d_psq = eng.perm_arena.alloc(32 * 4);
     const d_off = eng.perm_arena.alloc(8);
-    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 2 * mat_n, 3 * mat_n }) |base_off, out_i| {
+    for ([_]u64{ 0, BIG_OFF }, [_]usize{ 0, 1 }) |base_off, ri| {
         var o_val = base_off;
         h2d(&eng, d_off, &o_val, 8);
         h2d(&eng, d_w, &h_m[0], mat_n * 4);
@@ -656,10 +684,14 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32" {
         cu.launch(eng.k.muon_norm_to_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_g -% sh4, d_m -% sh4, @as(f32, 1.0), d_off, d_psq, d_x16, @as(u32, mat_n), @as(f32, 0.95), @as(u32, 1) }, "big_norm");
         cu.launch(eng.k.muon_syrk_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_x16, @as(cu.CUdeviceptr, 0), d_b16, D, D, @as(f32, -0.5), @as(f32, 0.0), @as(f32, 1.8) }, "big_syrk");
         cu.launch(eng.k.muon_gemm_f16, .{ 1, 1, 1 }, 256, eng.stream, .{ d_b16, d_x16, @as(cu.CUdeviceptr, 0), d_w -% sh4, d_wb16 -% sh2, d_off, d_lm, D, D, @as(f32, 1.0e-2), @as(f32, 5.0e-4) }, "big_gemm");
-        d2h(&eng, &h_m[out_i], d_w, mat_n * 4);
+        d2h(&eng, &h_m[(2 + ri) * mat_n], d_w, mat_n * 4);
+        d2h(&eng, &h_m[(4 + ri) * mat_n], d_m, mat_n * 4);
+        d2h(&eng, &h_bf[ri * mat_n], d_wb16, mat_n * 2);
         eng.sync();
     }
     try std.testing.expectEqualSlices(f32, h_m[2 * mat_n .. 3 * mat_n], h_m[3 * mat_n .. 4 * mat_n]);
+    try std.testing.expectEqualSlices(f32, h_m[4 * mat_n .. 5 * mat_n], h_m[5 * mat_n .. 6 * mat_n]);
+    try std.testing.expectEqualSlices(u16, h_bf[0..mat_n], h_bf[mat_n .. 2 * mat_n]);
     try std.testing.expect(froSq(h_m[3 * mat_n .. 4 * mat_n]) != froSq(h_m[0..mat_n]));
 
     // 3. sparse_2d_resolvent_upd at row * row_elems = 2^32 + 4096 > 2^32

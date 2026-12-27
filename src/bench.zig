@@ -316,7 +316,26 @@ const DiagCell = struct {
     }
 };
 
-pub const WyParity = struct { mean_dloss: f64, max_dloss: f64, state_cos: f64, grad_cos: f64, st_ratio: f64, gr_ratio: f64, fir_st_cos: f64, fir_gr_cos: f64, bout_gr_cos: f64 };
+pub const VecParity = struct { cos: f64, ratio: f64 };
+
+pub fn vecParity(gpu_v: []const f32, cpu_v: []const f32) VecParity {
+    return .{ .cos = cosineSim(gpu_v, cpu_v), .ratio = normRatio(gpu_v, cpu_v) };
+}
+
+pub const WyParity = struct {
+    mean_dloss: f64,
+    max_dloss: f64,
+    state_cos: f64,
+    grad_cos: f64,
+    st_ratio: f64,
+    gr_ratio: f64,
+    fir_st: VecParity,
+    fir_gr: VecParity,
+    bout_gr: VecParity,
+    whead_gr: VecParity,
+    emb_gr: VecParity,
+    s2d_gr: VecParity,
+};
 
 pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B: u32, C: u32, n_steps: usize) !WyParity {
     const b_u: usize = B;
@@ -360,11 +379,9 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
     }
     gmod.downloadBatchState(&eng, d_state, st_gpu, B);
     gmod.downloadGrad(&eng, grad_gpu);
-    const fir_st0 = host_m.lay.offFirState(0) * b_u;
-    const fir_st_n = host_m.lay.L * 3 * host_m.lay.D * b_u;
-    const fir_g0 = host_m.lay.offWFir(0);
-    const fir_g_n = host_m.lay.L * 4 * host_m.lay.D;
-    const bo0 = host_m.lay.offBOut();
+    const lay = host_m.lay;
+    const fir_st0 = lay.offFirState(0) * b_u;
+    const fir_st_n = lay.L * 3 * lay.D * b_u;
     return .{
         .mean_dloss = sum_dloss / @as(f64, @floatFromInt(T * n_steps)),
         .max_dloss = max_dloss,
@@ -372,9 +389,12 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
         .grad_cos = cosineSim(grad_cpu, grad_gpu),
         .st_ratio = normRatio(st_gpu, st_cpu),
         .gr_ratio = normRatio(grad_gpu, grad_cpu),
-        .fir_st_cos = cosineSim(st_cpu[fir_st0..][0..fir_st_n], st_gpu[fir_st0..][0..fir_st_n]),
-        .fir_gr_cos = cosineSim(grad_cpu[fir_g0..][0..fir_g_n], grad_gpu[fir_g0..][0..fir_g_n]),
-        .bout_gr_cos = cosineSim(grad_cpu[bo0..][0..256], grad_gpu[bo0..][0..256]),
+        .fir_st = vecParity(st_gpu[fir_st0..][0..fir_st_n], st_cpu[fir_st0..][0..fir_st_n]),
+        .fir_gr = vecParity(grad_gpu[lay.offWFir(0)..][0 .. lay.L * 4 * lay.D], grad_cpu[lay.offWFir(0)..][0 .. lay.L * 4 * lay.D]),
+        .bout_gr = vecParity(grad_gpu[lay.offBOut()..][0..256], grad_cpu[lay.offBOut()..][0..256]),
+        .whead_gr = vecParity(grad_gpu[lay.offWHead()..][0 .. 256 * lay.D], grad_cpu[lay.offWHead()..][0 .. 256 * lay.D]),
+        .emb_gr = vecParity(grad_gpu[0 .. 256 * lay.D], grad_cpu[0 .. 256 * lay.D]),
+        .s2d_gr = vecParity(grad_gpu[lay.n_dense..], grad_cpu[lay.n_dense..]),
     };
 }
 
