@@ -115,38 +115,80 @@ Raw log: [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablati
 
 ---
 
-## 4. Cross-Mechanism Factorial Global Knockouts (`1D × 2D × 0D × z_hat`)
+## 4. Complete `2^4 = 16`-Condition Cross-Mechanism Factorial: `1D (H → R)` vs. `1D (H → C PCA)`
 
-Raw log: [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) (`opt_step = 152,852`, `offset = 65536`, `T = 512 B × 4 domains`, all `12` conditions evaluated in a single matched `B = 48` pass).
+Raw log: [`raw/t1_bench_fact16_opt157852.txt`](raw/t1_bench_fact16_opt157852.txt) (`opt_step = 157,852`, `5.17 GB`, `1.0323 BPB` val; `offset = 65536`, `T = 512 B × 4 domains`; companion `12`-condition `opt_step = 152,852` run retained in [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt)).
 
-### 4.1 Single, Pairwise, Triple & Quad Global Knockouts
+Evaluates **all `16` subsets** of `{1D, 2D (Mem=0), 0D (Q-GLU u×z=0), z_hat (Readout Im=0)}` under **both** `1D` projections on the identical checkpoint and `512 B` slice:
+- **Factorial A (`1D: H → R`, norm-matched `|μ|, |γ|`):** destroys all `1D` rotational phase (both Abelian $\mathbb{C}$ and 3D non-commutative $\mathrm{SU}(2)$).
+- **Factorial B (`1D: H → C`, per-channel `3×3` PCA axis, norm-matched `|w|`):** preserves exact per-channel Abelian $\mathbb{C}$ rotational phase magnitude/angle while destroying **only** 3D non-commutative axis-switching (`[\mu_t, \mu_{t+1}] = 0`).
 
-| Condition | `code` BPB ($\Delta$) | `prose` BPB ($\Delta$) | `science` BPB ($\Delta$) | `qa_long` BPB ($\Delta$) | **Mean BPB ($\Delta$BPB)** |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Baseline (Full QHN)** | `1.5490 (+0.0000)` | `1.1040 (+0.0000)` | `1.1670 (+0.0000)` | `1.5648 (+0.0000)` | **`1.3462 (+0.0000)`** |
-| **`1D` only (`H → R`, norm-matched)** | `2.4310 (+0.8820)` | `1.8580 (+0.7539)` | `2.2080 (+1.0410)` | `2.5220 (+0.9572)` | `2.2548 (+0.9085)` |
-| **`2D` only (`Mem = 0`, `alpha = 0`)** | `2.4432 (+0.8942)` | `1.6180 (+0.5139)` | `2.5461 (+1.3791)` | `2.2987 (+0.7340)` | `2.2265 (+0.8803)` |
-| **`0D` only (`Q-GLU u × z = 0`)** | `2.3612 (+0.8121)` | `1.6387 (+0.5347)` | `1.3219 (+0.1549)` | `2.4355 (+0.8708)` | `1.9393 (+0.5931)` |
-| **`z_hat` only (`Im = 0`, norm-matched)** | `1.6681 (+0.1191)` | `1.2873 (+0.1832)` | `1.2710 (+0.1040)` | `1.8036 (+0.2388)` | `1.5075 (+0.1613)` |
-| **Joint `1D + 2D`** | `2.5503 (+1.0012)` | `1.9157 (+0.8116)` | `3.5407 (+2.3737)` | `2.4152 (+0.8504)` | `2.6055 (+1.2592)` |
-| **Joint `1D + 0D`** | `4.7230 (+3.1740)` | `3.9621 (+2.8581)` | `3.8948 (+2.7278)` | `4.9096 (+3.3449)` | **`4.3724 (+3.0262)`** |
-| **Joint `2D + 0D`** | `2.8030 (+1.2540)` | `1.9751 (+0.8711)` | `2.7455 (+1.5785)` | `2.5495 (+0.9848)` | `2.5183 (+1.1721)` |
-| **Joint `1D + z_hat`** | `2.8496 (+1.3006)` | `2.3648 (+1.2607)` | `2.6275 (+1.4605)` | `2.9821 (+1.4173)` | `2.7060 (+1.3598)` |
-| **Joint `2D + z_hat`** | `2.2782 (+0.7292)` | `1.6569 (+0.5529)` | `2.5846 (+1.4176)` | `2.1667 (+0.6019)` | `2.1716 (+0.8254)` |
-| **Triple `1D + 2D + 0D`** | `3.3964 (+1.8474)` | `2.7734 (+1.6694)` | `5.1623 (+3.9953)` | `3.4139 (+1.8491)` | `3.6865 (+2.3403)` |
-| **Quad `1D + 2D + 0D + z_hat`** | `4.1382 (+2.5892)` | `3.4761 (+2.3720)` | `5.8366 (+4.6695)` | `4.1631 (+2.5983)` | **`4.4035 (+3.0573)`** |
+### 4.1 Complete `16`-Condition Factorial (`H → R` vs. `H → C PCA`, 4-Domain Mean BPB & $\Delta$BPB)
 
-### 4.2 Cross-Mechanism Interaction Matrix: $I(A, B) = \Delta(A + B) - [\Delta(A) + \Delta(B)]$
+| Mask (`z,0D,2D,1D`) | Condition | `H → R` Mean BPB ($\Delta$) | `H → C (PCA)` Mean BPB ($\Delta$) | Abelian $\mathbb{C}$ Phase (`R - C`) |
+| :--- | :--- | :---: | :---: | ---: |
+| `0000` | **Baseline (Full QHN)** | `1.3549 (+0.0000)` | `1.3549 (+0.0000)` | `0.0000` |
+| `0001` | `1D` | `2.3002 (+0.9453)` | `1.3864 (+0.0315)` | `+0.9138` |
+| `0010` | `2D` | `2.2892 (+0.9343)` | `2.2892 (+0.9343)` | `0.0000` |
+| `0011` | `1D + 2D` | `2.5639 (+1.2090)` | `2.3494 (+0.9945)` | `+0.2145` |
+| `0100` | `0D` | `1.9634 (+0.6085)` | `1.9634 (+0.6085)` | `0.0000` |
+| `0101` | `1D + 0D` | **`4.4528 (+3.0979)`** | `2.1848 (+0.8299)` | **`+2.2680`** |
+| `0110` | `2D + 0D` | `2.5707 (+1.2158)` | `2.5707 (+1.2158)` | `0.0000` |
+| `0111` | `1D + 2D + 0D` | `3.5258 (+2.1709)` | `2.6259 (+1.2710)` | `+0.8999` |
+| `1000` | `z_hat` | `1.4995 (+0.1446)` | `1.4995 (+0.1446)` | `0.0000` |
+| `1001` | `1D + z_hat` | `2.7053 (+1.3504)` | `1.6908 (+0.3359)` | `+1.0145` |
+| `1010` | `2D + z_hat` | `2.1863 (+0.8314)` | `2.1863 (+0.8314)` | `0.0000` |
+| `1011` | `1D + 2D + z_hat` | `3.0154 (+1.6605)` | `2.2719 (+0.9170)` | `+0.7434` |
+| `1100` | `0D + z_hat` | **`3.1690 (+1.8141)`** | **`3.1690 (+1.8141)`** | `0.0000` |
+| `1101` | `1D + 0D + z_hat` | `4.1586 (+2.8037)` | `3.1821 (+1.8272)` | `+0.9765` |
+| `1110` | `2D + 0D + z_hat` | `3.0490 (+1.6941)` | `3.0490 (+1.6941)` | `0.0000` |
+| `1111` | **ALL 4 (`1D+2D+0D+z_hat`)** | **`4.5409 (+3.1860)`** | **`3.1482 (+1.7933)`** | **`+1.3927`** |
 
-| Interaction | Additive Sum | Observed Joint | Interaction $I$ | Ratio | Per-Domain $I$ (`code` / `prose` / `science` / `qa_long`) | Interpretation |
-| :--- | ---: | ---: | ---: | ---: | :---: | :--- |
-| **`1D × 0D`** | `+1.5016` | **`+3.0262`** | **`+1.5245 BPB`** | **`2.02×`** | `+1.480 / +1.569 / +1.532 / +1.517` | **Strong mutual-backup quaternion pair** (`4/4` uniform synergy) |
-| **`1D × z_hat`** | `+1.0698` | **`+1.3598`** | **`+0.2900 BPB`** | **`1.27×`** | `+0.299 / +0.324 / +0.316 / +0.221` | **Complementary quaternion phase rotators** (`4/4` synergy) |
-| **`1D × 2D`** | `+1.7888` | `+1.2592` | **`-0.5296 BPB`** | **`0.70×`** | `-0.775 / -0.456 / -0.046 / -0.841` | **Serial pipeline on `code`/`prose`/`qa`; orthogonal on `science` (`0.98×`)** |
-| **`2D × 0D`** | `+1.4734` | `+1.1721` | **`-0.3013 BPB`** | **`0.80×`** | `-0.452 / -0.177 / +0.045 / -0.620` | **Serial pipeline on `code`/`prose`/`qa`; orthogonal on `science`** |
-| **`2D × z_hat`** | `+1.0416` | `+0.8254` | **`-0.2162 BPB`** | **`0.79×`** | `-0.284 / -0.144 / -0.065 / -0.371` | **Direct causal proof: `z_hat` rotates `2D` readouts into $\mathbb{H}$** (`Δ(2D+z) < Δ(2D)`) |
-| **Triple `1D+2D+0D`** | `+2.3819` | `+2.3403` | `-0.0416 BPB` | `0.98×` | — | Turning off `2D` under broken `1D+0D` removes misaligned memory interference (`-0.69 BPB` vs `1D+0D`) except on `science` (`+1.27 BPB`) |
-| **Quad `ALL 4`** | `+2.5432` | **`+3.0573`** | **`+0.5140 BPB`** | **`1.20×`** | — | Removing all 4 geometric operators collapses mean loss to `4.4035 BPB` (`science 5.8366 BPB`) |
+*(Full per-domain `code / prose / science / qa_long` entries for all `32` rows are in [`raw/t1_bench_fact16_opt157852.txt`](raw/t1_bench_fact16_opt157852.txt).)*
+
+### 4.2 `1D` Marginal Decomposition Across All `8` Backgrounds: Ordinary Abelian $\mathbb{C}$ Phase vs. Irreducible 3D Non-Commutativity
+
+| Background $S \subseteq \{\text{2D}, \text{0D}, \hat{z}\}$ | $\Delta_{\text{tot}}(\mathbb{H}\to\mathbb{R})$ | $\Delta_{3\text{D}}(\mathbb{H}\to\mathbb{C})$ | $\Delta_{\mathbb{C}}(\mathbb{C}\to\mathbb{R})$ | 3D Non-Comm. Share | Per-Domain $\Delta_{3\text{D}}$ (`code` / `prose` / `sci` / `qa`) |
+| :--- | ---: | ---: | ---: | ---: | :---: |
+| `none` (full model) | `+0.9453` | `+0.0315` | `+0.9138` | `3.3%` | `+0.001 / -0.004 / +0.029 / +0.099` |
+| **`2D` off** | `+0.2747` | **`+0.0602`** | `+0.2145` | **`21.9%`** | `+0.111 / +0.001 / +0.090 / +0.039` |
+| **`0D` off** | `+2.4894` | **`+0.2214`** (`7.0×`) | `+2.2680` | `8.9%` | **`+0.240 / +0.154 / +0.134 / +0.357`** |
+| `2D + 0D` off | `+0.9551` | `+0.0552` | `+0.8999` | `5.8%` | `+0.024 / -0.076 / +0.010 / +0.262` |
+| **`z_hat` off** | `+1.2058` | **`+0.1913`** (`6.1×`) | `+1.0145` | **`15.9%`** | **`+0.207 / +0.169 / +0.093 / +0.295`** |
+| `2D + z_hat` off | `+0.8291` | `+0.0857` | `+0.7434` | `10.3%` | `+0.082 / +0.056 / +0.095 / +0.110` |
+| `0D + z_hat` off | `+0.9896` | `+0.0131` | `+0.9765` | `1.3%` | `-0.006 / +0.016 / +0.039 / +0.003` |
+| `2D + 0D + z_hat` off | `+1.4919` | `+0.0992` | `+1.3927` | `6.7%` | `+0.060 / -0.059 / +0.237 / +0.159` |
+
+### 4.3 Complete Möbius Inclusion-Exclusion Interaction Contrasts (`6` Pairs, `4` Triples, `1` Quad) & Exact Shapley Attribution
+
+| Interaction Subset $S$ | Order | `H → R` $I(S)$ | `H → C (PCA)` $I(S)$ | Abelian $\mathbb{C}$ Share (`R - C`) | `H → C` Per-Domain $I(S)$ (`code` / `prose` / `sci` / `qa`) |
+| :--- | :---: | ---: | ---: | ---: | :---: |
+| **`1D × 2D`** | `2` | `-0.6706` | **`+0.0287`** | `-0.6993` | `+0.109 / +0.005 / +0.060 / -0.060` |
+| **`1D × 0D`** | `2` | **`+1.5441`** | **`+0.1899`** | `+1.3542` | **`+0.239 / +0.158 / +0.105 / +0.258`** |
+| **`1D × z_hat`** | `2` | **`+0.2605`** | **`+0.1598`** (`61.3%`!) | `+0.1007` | **`+0.206 / +0.173 / +0.064 / +0.196`** |
+| **`2D × 0D`** | `2` | `-0.3269` | `-0.3269` | `0.0000` | `-0.532 / -0.223 / +0.034 / -0.587` |
+| **`2D × z_hat`** | `2` | `-0.2475` | `-0.2475` | `0.0000` | `-0.315 / -0.159 / -0.130 / -0.385` |
+| **`0D × z_hat`** | `2` | **`+1.0610`** (`2.41×`) | **`+1.0610`** (`2.41×`) | `0.0000` | **`+1.075 / +1.168 / +0.828 / +1.174`** |
+| `1D × 2D × 0D` | `3` | `-0.8638` | `-0.1950` | `-0.6688` | `-0.325 / -0.235 / -0.185 / -0.035` |
+| `1D × 2D × z_hat` | `3` | `+0.2939` | `-0.1343` | `+0.4282` | `-0.235 / -0.119 / -0.058 / -0.125` |
+| **`1D × 0D × z_hat`** | `3` | **`-1.7603`** | **`-0.3681`** | `-1.3922` | `-0.452 / -0.311 / -0.159 / -0.550` |
+| `2D × 0D × z_hat` | `3` | `-0.4799` | `-0.4799` | `0.0000` | `-0.517 / -0.643 / -0.417 / -0.343` |
+| **`1D × 2D × 0D × z_hat`** | `4` | **`+1.7427`** | **`+0.3867`** | `+1.3560` | `+0.516 / +0.274 / +0.381 / +0.376` |
+
+**Exact Shapley Attribution over all `4! = 24` knockout orderings** (summing identically to $\Delta(\text{ALL 4})$):
+
+| Factor | `H → R` Shapley (Share) | `H → C (PCA)` Shapley (Share) | `H → R` (`code/prose/sci/qa`) | `H → C` (`code/prose/sci/qa`) |
+| :--- | ---: | ---: | :---: | :---: |
+| **`1D` (rot / noncomm)** | **`1.1713 BPB` (`36.8%`)** | **`0.0849 BPB` (`4.7%`)** | `0.88 / 0.91 / 1.87 / 1.02` | `0.07 / 0.01 / 0.11 / 0.15` |
+| **`2D` (Householder)** | `0.3975 BPB` (`12.5%`) | **`0.4884 BPB` (`27.2%`)** | `0.22 / -0.01 / 1.34 / 0.04` | `0.40 / 0.10 / 1.28 / 0.17` |
+| **`0D` (Q-GLU `u × z`)** | **`1.1486 BPB` (`36.1%`)** | **`0.8195 BPB` (`45.7%`)** | `1.22 / 1.09 / 1.04 / 1.24` | `1.01 / 0.76 / 0.49 / 1.02` |
+| **`z_hat` (Readout Im)** | `0.4685 BPB` (`14.7%`) | **`0.4005 BPB` (`22.3%`)** | `0.37 / 0.45 / 0.56 / 0.50` | `0.33 / 0.43 / 0.37 / 0.47` |
+| **TOTAL $\Delta(\text{ALL 4})$** | **`3.1860 BPB` (`100%`)** | **`1.7933 BPB` (`100%`)** | — | — |
+
+**Key scientific conclusions from the complete `16`-condition `H → R` vs. `H → C` factorial:**
+1. **Ordinary Abelian $\mathbb{C}$ phase vs. 3D non-commutativity in `1D`:** Across `1D`'s total `1.1713 BPB` Shapley value, **`~92.8%` (`1.0864 BPB`) comes from ordinary 2D Abelian $\mathbb{C}$ rotational phase** (`C → R`, including `88%` of `1D × 0D`'s `+1.5441 BPB` synergy and `100%` of `1D × 2D`'s `-0.6706 BPB` serial coupling).
+2. **Hidden 3D non-commutative redundancy in `1D` (`7.0×` / `6.1×` unmasking):** In isolation (`none`), pure 3D `1D` axis-switching (`H → C`) looks small (`+0.0315 BPB`, `3.3%`), **because `{0D, z_hat}` cushion it**: once `0D` is ablated, `1D`'s 3D non-commutative effect jumps **`7.0×` to `+0.2214 BPB`** (`4/4` domains positive); once `z_hat` is ablated, it jumps **`6.1×` to `+0.1913 BPB`** (`15.9%` of `1D`'s effect, accounting for **`61.3%`** of the entire `1D × z_hat` synergy!); and once `2D` is ablated, it doubles to **`+0.0602 BPB` (`21.9%`)** with `I(1D_{H→C}, 2D)` flipping **positive (`+0.0287 BPB`; `code +0.109`)**.
+3. **The 3-way quaternion-mixing triad `{1D, 0D, z_hat}`:** The newly-measured `0D × z_hat` pair reveals a massive **`+1.0610 BPB` (`2.41×`)** synergy across all `4` domains, paired with a strong negative 3-way contrast `I(1D, 0D, z_hat) = -1.7603` (`H→R`) / `-0.3681` (`H→C`), proving `{1D, 0D, z_hat}` act as a mutually cushioning quaternion-mixing triad while `2D` sits serially coupled (`2D × 0D = -0.3269`, `2D × z_hat = -0.2475` with `Δ(2D+z) < Δ(2D)`). Under `H → C`, the irreducibly non-commutative `0D Q-GLU` cross-product `u × z` is the largest single Shapley contributor (**`+0.8195 BPB`, `45.7%`**).
 
 ---
 
@@ -176,11 +218,12 @@ Verbatim `temp = 0.65` zero-tokenizer raw-byte samples archived in [`raw/t1_gen_
 
 ## 7. Verbatim Raw Archive Index (`docs/raw/`)
 
-- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`79` checkpoints, `opt_step = 500 .. 152,852`, `0.02 → 5.01 GB`)
+- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`80` checkpoints, `opt_step = 500 .. 157,852`, `0.02 → 5.17 GB`)
 - [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) — `0 → 4,096 B` zero-reset streaming, $O(1)$ state norms, & matched `1 KB / 2 KB / 3 KB` causal context gain
 - [`raw/t1_niah_opt147852.txt`](raw/t1_niah_opt147852.txt) — `0 → 1,023 B` NIAH (`4` needles × `6` distances + controls)
 - [`raw/t1_bench_memory_opt152852.txt`](raw/t1_bench_memory_opt152852.txt) — Code-in-Code NIAH, `2 KB` NIAH, Multi-Needle `K=4/K=8`, & Mutable Overwrite
 - [`raw/t1_bench_depth_ablation_opt152852.txt`](raw/t1_bench_depth_ablation_opt152852.txt) — `8`-block × `5`-mechanism × `4`-domain depth-resolved + matched global causal ablation map
-- [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) — `12`-condition cross-mechanism factorial global knockouts (`1D × 2D × 0D × z_hat`)
+- [`raw/t1_bench_fact16_opt157852.txt`](raw/t1_bench_fact16_opt157852.txt) — Complete `2^4 = 16`-condition factorial (`1D H→R` vs. `1D H→C PCA`), `8`-background phase decomposition, Möbius contrasts, & exact Shapley attribution (`opt_step = 157,852`)
+- [`raw/t1_bench_joint_ko_opt152852.txt`](raw/t1_bench_joint_ko_opt152852.txt) — `12`-condition cross-mechanism factorial global knockouts (`opt_step = 152,852`)
 - [`raw/t1_bench_cog40_opt152852.txt`](raw/t1_bench_cog40_opt152852.txt) — `40`-item cognitive, structural nesting, code & ICL battery (`init(0)` vs. `best(152,852)`)
 - [`raw/t1_gen_opt74905_vs_147852.txt`](raw/t1_gen_opt74905_vs_147852.txt) — Paired `temp = 0.65` raw-byte free generation samples (`74,905` vs. `147,852`)
