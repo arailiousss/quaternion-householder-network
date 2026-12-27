@@ -1,0 +1,217 @@
+=== PYTHIA-1B-DEDUPED EVAL (EleutherAI/pythia-1b-deduped@step2000, mode=all) ===
+
+=== [1] 4-DOMAIN 4096B HELD-OUT VAL BPB (offset=131072, exact QHN slice) ===
+  Domain  | Tokens | B/tok | BPB (w/BOS 4KB) | BPB (no-BOS) | [0..512) | [512..1K) | [1K..2K) | [2K..4K)
+  code    |   1206 |  3.40 |      0.8223     |     0.8188   |  1.3622  |   0.9936  |  0.9867  |  0.5607
+  prose   |   1197 |  3.42 |      1.2910     |     1.2883   |  1.5055  |   1.5372  |  1.0711  |  1.2855
+  science |    931 |  4.40 |      1.0624     |     1.0608   |  1.1874  |   1.1789  |  1.0057  |  1.0305
+  qa_long |    974 |  4.21 |      1.2101     |     1.2084   |  1.2442  |   1.2245  |  1.2849  |  1.1606
+  MEAN    |   ---  |  ---  |      1.0965     |     1.0941   |  1.3248  |   1.2336  |  1.0871  |  1.0093
+
+=== [2] EXACT 40-ITEM COG40 BATTERY ===
+  1-Syntax  | + 0.91/B | PASS | were vs was             | "are not in the s"
+  1-Syntax  | + 2.38/B | PASS | years vs year           | "years, and she h"
+  1-Syntax  | + 2.60/B | PASS | to vs from              | "to go for a walk"
+  1-Syntax  | + 0.92/B | PASS | get vs got              | "will have to div"
+  1-Syntax  | - 0.15/B | MISS | know vs knows           | ", nor any other "
+  2-Code    | + 3.21/B | PASS | i++) vs n--)            | "i++) {\n        i"
+  2-Code    | + 2.54/B | PASS | NULL; vs while          | "NULL;\n}\n\nstatic "
+  2-Code    | + 2.55/B | PASS | a + b vs x * y          | "a.replace(a, b)\n"
+  2-Code    | + 3.03/B | PASS | np vs pd                | "np.\n\ndef main():"
+  2-Code    | + 1.10/B | PASS | x * x; vs y + z;        | "x;\n}\n\nfunction s"
+  3-Nesting | + 3.19/B | PASS | ]}] vs }]]              | ", 20, 20, 20, 20"
+  3-Nesting | + 1.78/B | PASS | )]) vs ]))              | ") * (d + e) * (d"
+  3-Nesting | + 0.87/B | PASS |                         | "span></li><li><s"
+  3-Nesting | - 0.05/B | MISS | )]) vs ]))              | ")] == 0) && !che"
+  3-Nesting | + 2.09/B | PASS | ]); } } vs ]); ) }      | "], y[0], z[0]); "
+  4-Science | + 3.11/B | PASS | acid vs salt            | "acid.\n\nThe DNA s"
+  4-Science | - 0.42/B | MISS | Au vs Fe                | "the same as the "
+  4-Science | + 0.89/B | PASS | c^2 vs g^2              | " -1.\n\nThe Einste"
+  4-Science | + 0.60/B | PASS | H2O vs CO2              | ":\n\nwherein\n\nis t"
+  4-Science | - 1.43/B | MISS | 2x vs x^3               | "positive.\n\nThe s"
+  5-Facts   | + 0.43/B | PASS | Japan vs Brazil         | "the world.\n\nThe "
+  5-Facts   | + 0.55/B | PASS | France vs Germany       | "the world.\n\nThe "
+  5-Facts   | - 0.14/B | MISS | Quebec vs Texas         | "the U.S. and the"
+  5-Facts   | + 0.20/B | PASS | Sun vs Moon             | "Earth, and the E"
+  5-Facts   | + 0.50/B | PASS | Egypt vs Canada         | "the Mediterranea"
+  6-ICL     | + 0.03/B | PASS | Berlin vs Madrid        | "Paris.\n\nBob is a"
+  6-ICL     | + 0.11/B | PASS | 7492 vs 3185            | "7494. The secret"
+  6-ICL     | + 0.28/B | PASS | 42 vs 9                 | "mass.\n\nThe veloc"
+  6-ICL     | + 0.72/B | PASS | pilot vs baker          | "pilot.\n\nThe firs"
+  6-ICL     | + 0.34/B | PASS | cellar vs attic         | "cellar.\n\nThe red"
+  7-Induct  | + 0.65/B | PASS | 2 vs 3                  | "2, c -> 3, a -> "
+  7-Induct  | + 1.03/B | PASS | bark vs moo             | "bark; dog: bark;"
+  7-Induct  | + 0.26/B | PASS | red vs blue             | "red; X7Q -> red;"
+  7-Induct  | + 0.14/B | PASS | copper vs nickel        | "copper. Item #15"
+  7-Induct  | + 0.54/B | PASS | spring vs autumn        | "spring, then spr"
+  8-Common  | + 0.44/B | PASS | Thursday vs Sunday      | "Wednesday, Wedne"
+  8-Common  | + 0.15/B | PASS | April vs November       | "March, March, Ma"
+  8-Common  | + 0.67/B | PASS | four vs seven           | "three sides.\n\nTh"
+  8-Common  | + 0.77/B | PASS | water vs desert         | "water.\n\nThe fish"
+  8-Common  | + 0.75/B | PASS | five vs nine            | "four, four, four"
+  --- COG40 TIER SUMMARY ---
+  1-Syntax : 4/5 | mean margin = +1.33 bits/B
+  2-Code   : 5/5 | mean margin = +2.49 bits/B
+  3-Nesting: 4/5 | mean margin = +1.58 bits/B
+  4-Science: 3/5 | mean margin = +0.55 bits/B
+  5-Facts  : 4/5 | mean margin = +0.31 bits/B
+  6-ICL    : 5/5 | mean margin = +0.30 bits/B
+  7-Induct : 5/5 | mean margin = +0.52 bits/B
+  8-Common : 5/5 | mean margin = +0.56 bits/B
+  OVERALL  : 35/40 (87.5%)
+
+=== [3] PROSE NIAH (0..1023B, exact QHN needles & haystack) ===
+  PASSCODE |     0B | Rk#1    | YES | Lift + 21.30b | + 2.15/B | "7492.\n\nThe s"
+  PASSCODE |    58B | Rk#1    | YES | Lift + 21.06b | + 1.93/B | "7492.\n\nThe s"
+  PASSCODE |   120B | Rk#1    | YES | Lift + 21.17b | + 1.93/B | "7492. Coasta"
+  PASSCODE |   250B | Rk#1    | YES | Lift + 20.95b | + 1.74/B | "7492.\n\nThe s"
+  PASSCODE |   512B | Rk#1    | YES | Lift + 21.36b | + 1.93/B | "7492. Coasta"
+  PASSCODE |  1023B | Rk#1    | YES | Lift + 22.39b | + 2.16/B | "7492. Coasta"
+  CODE_TOK |     0B | Rk#1    | YES | Lift + 36.06b | + 4.24/B | "ZX94Q"\n//\n//"
+  CODE_TOK |    58B | Rk#1    | YES | Lift + 34.85b | + 4.02/B | "ZX94Q"\n\nCoas"
+  CODE_TOK |   120B | Rk#2    | no  | Lift + 34.01b | + 3.96/B | "M3S"\n\nThe Co"
+  CODE_TOK |   250B | Rk#3    | no  | Lift + 32.36b | + 3.64/B | "Mountainhead"
+  CODE_TOK |   512B | Rk#14   | no  | Lift + 31.73b | + 3.75/B | "M"\n\nA new st"
+  CODE_TOK |  1023B | Rk#58   | no  | Lift + 30.13b | + 3.60/B | "MORGON"\n\nA f"
+  CITY     |     0B | Rk#1    | YES | Lift + 12.41b | + 1.93/B | "Kyoto in Oct"
+  CITY     |    58B | Rk#1    | YES | Lift + 12.44b | + 1.89/B | "Kyoto in Oct"
+  CITY     |   120B | Rk#1    | YES | Lift + 12.54b | + 1.98/B | "Kyoto in Oct"
+  CITY     |   250B | Rk#1    | YES | Lift + 12.59b | + 2.11/B | "Kyoto in Oct"
+  CITY     |   512B | Rk#1    | YES | Lift + 12.68b | + 2.32/B | "Kyoto in Oct"
+  CITY     |  1023B | Rk#1    | YES | Lift + 12.67b | + 2.14/B | "Kyoto in Oct"
+  ARTIFACT |     0B | Rk#1    | YES | Lift + 13.57b | + 1.87/B | "sapphire com"
+  ARTIFACT |    58B | Rk#1    | YES | Lift + 13.73b | + 2.33/B | "sapphire com"
+  ARTIFACT |   120B | Rk#1    | YES | Lift + 13.76b | + 2.50/B | "sapphire com"
+  ARTIFACT |   250B | Rk#1    | YES | Lift + 13.76b | + 2.58/B | "sapphire com"
+  ARTIFACT |   512B | Rk#1    | YES | Lift + 13.77b | + 2.60/B | "sapphire com"
+  ARTIFACT |  1023B | Rk#1    | YES | Lift + 13.79b | + 2.76/B | "sapphire com"
+  --- NIAH SUMMARY BY DISTANCE ---
+  Dist ~   0B: Exact=4/4 | Forced=4/4 | MeanLift=+20.84b | MeanMargin=+2.55/B
+  Dist ~  58B: Exact=4/4 | Forced=4/4 | MeanLift=+20.52b | MeanMargin=+2.54/B
+  Dist ~ 120B: Exact=3/4 | Forced=4/4 | MeanLift=+20.37b | MeanMargin=+2.59/B
+  Dist ~ 250B: Exact=3/4 | Forced=4/4 | MeanLift=+19.92b | MeanMargin=+2.52/B
+  Dist ~ 512B: Exact=3/4 | Forced=4/4 | MeanLift=+19.89b | MeanMargin=+2.65/B
+  Dist ~1023B: Exact=3/4 | Forced=4/4 | MeanLift=+19.75b | MeanMargin=+2.66/B
+
+=== [4] EXTENDED MEMORY (2KB-NIAH, K4/K8, Overwrite) ===
+  B-2KB-NIAH  | PASSCODE@2KB | Rk#1    | YES | Lift + 23.29b | + 2.38/B | "7492. Coas"
+  B-2KB-NIAH  | CITY@2KB     | Rk#1    | YES | Lift + 12.72b | + 2.29/B | "Kyoto in O"
+  B-2KB-NIAH  | ARTIFACT@2KB | Rk#1    | YES | Lift + 13.74b | + 2.28/B | "sapphire c"
+  B-2KB-NIAH  | CODE_TOK@2KB | Rk#285  | no  | Lift + 22.27b | + 3.18/B | "0x0";\ncons"
+  C-MultiK4   | K4:alpha     | Rk#6    | no  | + 0.12/B vs sib | "7164.\n\nThe"
+  C-MultiK4   | K4:bravo     | Rk#1    | YES | + 0.77/B vs sib | "7163. The "
+  C-MultiK4   | K4:charlie   | Rk#5    | no  | + 0.01/B vs sib | "645. The c"
+  C-MultiK4   | K4:delta     | Rk#5    | no  | + 0.35/B vs sib | "7164.\n\nThe"
+  C-MultiK8   | K8:0/alpha   | Rk#6    | no  | + 0.62/B vs sib | "6.5. The c"
+  C-MultiK8   | K8:2/charlie | Rk#10   | no  | - 0.29/B vs sib | "5444. The "
+  C-MultiK8   | K8:5/foxtrot | Rk#2    | no  | + 0.31/B vs sib | "645. The c"
+  C-MultiK8   | K8:7/hotel   | Rk#9    | no  | + 0.58/B vs sib | "5444. The "
+  D-Overwrite | OW:PIN       | Rk#79   | no  | - 0.76/B v2-v1  | "now 1842.\n"
+  D-Overwrite | OW:CITY      | Rk#15   | no  | + 0.55/B v2-v1  | "a small, s"
+  D-Overwrite | OW:COLOR     | Rk#150  | no  | - 0.66/B v2-v1  | "with a whi"
+  D-Overwrite | OW:PORT      | Rk#7    | no  | + 0.84/B v2-v1  | "0.5-1.5 m/"
+
+=== [5A] 4 CANONICAL PROMPTS (temp=0.65, 240B) ===
+
+--- PROMPT 1 ---
+Montreal, Quebec is [[a town that has a population of 300 people. At the center is the town's center, and the town's main hub.
+
+Here's another town that has a population of 40 people: the town's main street, which can be accessed by highways or buses.
+
+The town']]
+
+--- PROMPT 2 ---
+In quantum mechanics, the [[quantum mechanical theory [@ein; @empirical_theory; @empirical_theory] describes a quantum mechanical approach to quantum mechanical quantum mechanics in the presence of an external potential. A great deal of effort is devoted to the mechan]]
+
+--- PROMPT 3 ---
+func binarySearch(nums []int, target int) int {
+[[	return nums.replace(0, '\\', '\\', '\\') + '\\'
+}
+
+// jqResultBasedSearch returns the result of a binary search with the
+// default search value.
+func jqResultBasedSearch(nums []int) int {
+	return nums.replace(0, '\\', '\\', '\\') + '\\'
+}]]
+
+--- PROMPT 4 ---
+Question: Why is the sky blue?
+Answer: [[Why is blue when the sky blue is blue?
+Answer: If the sky blue is blue, the sky blue is blue.
+Answer: Is there a way to measure the sky blue?
+Answer: Is there a way to calculate the sky blue?
+Answer: Yes,
+Answer: Is there a way to calculate]]
+
+=== [5B] 8 GREEDY STRUCTURAL TESTS (96B) ===
+
+--- TEST 1 ---
+const res = compute([foo(bar({ a: [1, (2 + x[0[[])]), foo({ a: [1, (2 + x[0])]), foo({ a: [1, (2 + x[0])]), foo({ a: [1, (2 + x[0])]), foo({ a: ]]
+
+--- TEST 2 ---
+apple -> a-p-p-l-e
+hello -> h-e-l-l-o
+world -> w-o-r-l-d
+quantum -> [[w-o-r-l-o
+world -> w-o-r-l-o
+world -> w-o-r-l-o
+world -> w-o-r-l-o
+world -> w-o-r-l-o
+world -> w]]
+
+--- TEST 3 ---
+<document><section id="intro"><header><title>Overview</title></header><body><p>Summary of results</p></body>[[
+</html>
+
+<body>
+<h1>Summary</h1>
+<p>Summary of results</p>
+<p>Summary of results</p>
+<p>Summary]]
+
+--- TEST 4 ---
+Config:
+  host = "db-east-04.internal"
+  port = 5432
+  user = "svc_analytics"
+  timeout = 30
+  retry = 5
+  tls = true
+
+Summary:
+  The database host is "[[host" and "host" are "host" and "host" are "host" and "host" are "host" and "host" are "host" an]]
+
+--- TEST 5 ---
+struct Vec3 { x: f32, y: f32, z: f32 };
+fn add(a: Vec3, b: Vec3) Vec3 { return .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
+fn sub(a: Vec3, b: Vec3) Vec3 { return .{ .x = [[a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
+fn sub(a: Vec3, b: Vec3) Vec3 { return .{ .x = a.]]
+
+--- TEST 6 ---
+Step 1: Alice holds the red key. Bob holds the blue key.
+Step 2: Alice gives the red key to Carol.
+Step 3: Bob gives the blue key to Alice.
+Now Alice holds the [[blue key.
+Step 4: Alice holds the red key.
+Step 5: Bob holds the blue key.
+Step 6: Bob holds the]]
+
+--- TEST 7 ---
+| 01 | alpha   | 100 |
+| 02 | beta    | 200 |
+| 03 | gamma   | 300 |
+| 04 | delta   | [[300 |
+| 05 | delta   | 300 |
+| 05 | delta   | 300 |
+| 05 | delta   | 300 |
+| 05 | delta   | 300 ]]
+
+--- TEST 8 ---
+const MAX_QUATERNION_SLOTS = 128;
+const CAUCHY_DECAY_EPS = 1e-6;
+fn initSlots() usize {
+    // allocate buffer of size MAX_QUATERNION_SLOTS
+    const n: usize = [[0;
+    const n_size: usize = n_size;
+    const n_size_t: usize = n_size;
+    const n_size_t: usi]]

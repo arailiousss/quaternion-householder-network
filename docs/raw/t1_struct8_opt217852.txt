@@ -1,0 +1,149 @@
+Loaded T1 best.safetensors (opt_step=217852)
+
+==================== TEST 1 (greedy) ====================
+const res = compute([foo(bar({ a: [1, (2 + x[0[[])]))]))]); x[0] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 2]]
+
+==================== TEST 2 (greedy) ====================
+apple -> a-p-p-l-e
+hello -> h-e-l-l-o
+world -> w-o-r-l-d
+quantum -> [[w-o-r-l
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+]]
+
+==================== TEST 3 (greedy) ====================
+<document><section id="intro"><header><title>Overview</title></header><body><p>Summary of results</p></body>[[
+
+
+Introduction
+The concept of a computer system is a computer system that is connected to a com]]
+
+==================== TEST 4 (greedy) ====================
+Config:
+  host = "db-east-04.internal"
+  port = 5432
+  user = "svc_analytics"
+  timeout = 30
+  retry = 5
+  tls = true
+
+Summary:
+  The database host is "[[db-east-04.internal". The database is a collection of data from the database and is available to]]
+
+==================== TEST 5 (greedy) ====================
+struct Vec3 { x: f32, y: f32, z: f32 };
+fn add(a: Vec3, b: Vec3) Vec3 { return .{ .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z }; }
+fn sub(a: Vec3, b: Vec3) Vec3 { return .{ .x = [[a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
+fn sub(a: Vec3, b: Vec3) Vec3 { return { .x = a.x +]]
+
+==================== TEST 6 (greedy) ====================
+Step 1: Alice holds the red key. Bob holds the blue key.
+Step 2: Alice gives the red key to Carol.
+Step 3: Bob gives the blue key to Alice.
+Now Alice holds the [[red key to Carol.
+Step 4: Bob gives the red key to Carol.
+Step 5: Bob gives the red key to Carol]]
+
+==================== TEST 7 (greedy) ====================
+| 01 | alpha   | 100 |
+| 02 | beta    | 200 |
+| 03 | gamma   | 300 |
+| 04 | delta   | [[100                                                                                             ]]
+
+==================== TEST 8 (greedy) ====================
+const MAX_QUATERNION_SLOTS = 128;
+const CAUCHY_DECAY_EPS = 1e-6;
+fn initSlots() usize {
+    // allocate buffer of size MAX_QUATERNION_SLOTS
+    const n: usize = [[1000;
+    const buffer = new Buffer();
+    buffer.size = n;
+    buffer.size = n;
+    buffer.size]]
