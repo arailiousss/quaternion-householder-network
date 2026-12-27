@@ -16,30 +16,28 @@ const expand = @import("expand.zig");
 
 const EMBEDDED_CORPUS: []const u8 = @embedFile("kernels.zig") ++ @embedFile("gpu.zig");
 
-pub fn cosineSim(a: []const f32, b: []const f32) f64 {
+fn vecStats(a: []const f32, b: []const f32) struct { dot: f64, na: f64, nb: f64 } {
     var dot: f64 = 0.0;
-    var n1: f64 = 0.0;
-    var n2: f64 = 0.0;
-    for (a, b) |av, bv| {
-        const fa: f64 = av;
-        const fb: f64 = bv;
-        dot += fa * fb;
-        n1 += fa * fa;
-        n2 += fb * fb;
-    }
-    return dot / (@sqrt(n1) * @sqrt(n2) + 1.0e-12);
-}
-
-pub fn normRatio(a: []const f32, b: []const f32) f64 {
     var na: f64 = 0.0;
     var nb: f64 = 0.0;
     for (a, b) |av, bv| {
         const fa: f64 = av;
         const fb: f64 = bv;
+        dot += fa * fb;
         na += fa * fa;
         nb += fb * fb;
     }
-    return @sqrt(na) / (@sqrt(nb) + 1.0e-12);
+    return .{ .dot = dot, .na = na, .nb = nb };
+}
+
+pub fn cosineSim(a: []const f32, b: []const f32) f64 {
+    const s = vecStats(a, b);
+    return s.dot / (@sqrt(s.na) * @sqrt(s.nb) + 1.0e-12);
+}
+
+pub fn normRatio(a: []const f32, b: []const f32) f64 {
+    const s = vecStats(a, b);
+    return @sqrt(s.na) / (@sqrt(s.nb) + 1.0e-12);
 }
 
 fn argmax256(row: []const f32) usize {
@@ -383,7 +381,6 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         const lay = ckpt.Layout.compute(256, 4, 64);
         const B: u32 = 32;
         const C: u32 = 32;
-        const T: usize = B * C;
         var host_m = try cpu.CpuModel.initRandom(gpa, lay.D, lay.L, lay.M, 2026);
         defer host_m.deinit(gpa);
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, C, false)));
@@ -391,45 +388,39 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
         var opt = try initDiagOpt(gpa, &eng, &mod, lay, B, C);
         defer opt.deinit();
-
         const d_bst = mod.allocBatchState(&eng, B);
         const d_ev = mod.allocBatchState(&eng, 1);
         const d_sc = eng.perm_arena.alloc(32 * 256 * @sizeOf(f32));
-        const seq = try gpa.alloc(i16, T);
-        defer gpa.free(seq);
-        const tgt = try gpa.alloc(i32, T);
-        defer gpa.free(tgt);
+        var seq: [B * C]i16 = undefined;
+        var tgt: [B * C]i32 = undefined;
         var prng = std.Random.DefaultPrng.init(0x55550001);
         const rng = prng.random();
         var lane_st: [32]u8 = @splat(0);
         var lane_pos_ep: [32]u8 = undefined;
         var lane_started: [32]bool = undefined;
         for (0..B) |bi| {
-            const init_p: u8 = @intCast(bi % 20);
-            lane_pos_ep[bi] = init_p;
-            lane_started[bi] = (init_p == 0);
+            lane_pos_ep[bi] = @intCast(bi % 20);
+            lane_started[bi] = (lane_pos_ep[bi] == 0);
         }
         const cfg = optim.MuonConfig{ .lr = 3.0e-3, .wd = 0.01 };
         for (0..1800) |_| {
-            for (0..B) |bi| {
-                for (0..C) |ci| {
-                    const p = lane_pos_ep[bi];
-                    if (p == 0) {
-                        lane_st[bi] = 0;
-                        lane_started[bi] = true;
-                        seq[bi * C + ci] = '\n';
-                        tgt[bi * C + ci] = 32;
-                        lane_pos_ep[bi] = 1;
-                    } else {
-                        const op: u8 = rng.intRangeLessThan(u8, 0, 2);
-                        lane_st[bi] = tab.mul[lane_st[bi]][op];
-                        seq[bi * C + ci] = @intCast('A' + op);
-                        tgt[bi * C + ci] = if (lane_started[bi]) @intCast(32 + lane_st[bi]) else -1;
-                        lane_pos_ep[bi] = if (p + 1 >= 20) 0 else p + 1;
-                    }
+            for (0..B) |bi| for (0..C) |ci| {
+                const p = lane_pos_ep[bi];
+                if (p == 0) {
+                    lane_st[bi] = 0;
+                    lane_started[bi] = true;
+                    seq[bi * C + ci] = '\n';
+                    tgt[bi * C + ci] = 32;
+                    lane_pos_ep[bi] = 1;
+                } else {
+                    const op: u8 = rng.intRangeLessThan(u8, 0, 2);
+                    lane_st[bi] = tab.mul[lane_st[bi]][op];
+                    seq[bi * C + ci] = @intCast('A' + op);
+                    tgt[bi * C + ci] = if (lane_started[bi]) @intCast(32 + lane_st[bi]) else -1;
+                    lane_pos_ep[bi] = if (p + 1 >= 20) 0 else p + 1;
                 }
-            }
-            _ = opt.stepBatch(&eng, &mod, seq, tgt, d_bst, B, C, cfg, false);
+            };
+            _ = opt.stepBatch(&eng, &mod, &seq, &tgt, d_bst, B, C, cfg, false);
         }
         eng.sync();
         const id_acc = try evalS5(gpa, &tab, &mod, &eng, d_ev, d_sc, 18, 48, 0x99990001);
@@ -445,7 +436,6 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         const lay = ckpt.Layout.compute(256, 4, 64);
         const B: u32 = 32;
         const C: u32 = 32;
-        const T: usize = B * C;
         var host_m = try cpu.CpuModel.initRandom(gpa, lay.D, lay.L, lay.M, 404);
         defer host_m.deinit(gpa);
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), @max(gpu.estimateWorkBytes(lay, B, C, true), gpu.estimateWorkBytes(lay, 1, 4096, false)));
@@ -453,14 +443,11 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
         var opt = try initDiagOpt(gpa, &eng, &mod, lay, B, C);
         defer opt.deinit();
-
         const d_bst = mod.allocBatchState(&eng, B);
         const d_ev = mod.allocBatchState(&eng, 1);
         const d_sc = eng.perm_arena.alloc(32 * 256 * @sizeOf(f32));
-        const seq = try gpa.alloc(i16, T);
-        defer gpa.free(seq);
-        const tgt = try gpa.alloc(i32, T);
-        defer gpa.free(tgt);
+        var seq: [B * C]i16 = undefined;
+        var tgt: [B * C]i32 = undefined;
         var prng = std.Random.DefaultPrng.init(0xA550C1A7);
         const rng = prng.random();
         var lane_ep: [32][36]u8 = undefined;
@@ -473,20 +460,17 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         }
         const cfg = optim.MuonConfig{ .lr = 3.0e-3, .wd = 0.01 };
         for (0..1600) |_| {
-            for (0..B) |bi| {
-                for (0..C) |ci| {
-                    const c = lane_cur[bi];
-                    if (c == 0) {
-                        fillMqarEp(rng, &lane_ep[bi], 28, null);
-                        started[bi] = true;
-                    }
-                    seq[bi * C + ci] = lane_ep[bi][c];
-                    const is_q = started[bi] and (c == 28 or c == 30 or c == 32 or c == 34);
-                    tgt[bi * C + ci] = if (is_q) @intCast(lane_ep[bi][c + 1]) else -1;
-                    lane_cur[bi] = (c + 1) % 36;
+            for (0..B) |bi| for (0..C) |ci| {
+                const c = lane_cur[bi];
+                if (c == 0) {
+                    fillMqarEp(rng, &lane_ep[bi], 28, null);
+                    started[bi] = true;
                 }
-            }
-            _ = opt.stepBatch(&eng, &mod, seq, tgt, d_bst, B, C, cfg, false);
+                seq[bi * C + ci] = lane_ep[bi][c];
+                tgt[bi * C + ci] = if (started[bi] and (c == 28 or c == 30 or c == 32 or c == 34)) @intCast(lane_ep[bi][c + 1]) else -1;
+                lane_cur[bi] = (c + 1) % 36;
+            };
+            _ = opt.stepBatch(&eng, &mod, &seq, &tgt, d_bst, B, C, cfg, false);
         }
         eng.sync();
 
@@ -578,10 +562,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
 
         const init_bpb = mod.evalBytesBpb(&eng, va);
         const d_bst = mod.allocBatchState(&eng, B);
-        const seq = try gpa.alloc(i16, T);
-        defer gpa.free(seq);
-        const tgt = try gpa.alloc(i32, T);
-        defer gpa.free(tgt);
+        var seq: [B * C]i16 = undefined;
+        var tgt: [B * C]i32 = undefined;
         var lane_pos: [16]usize = undefined;
         const stride = (tr.len - C - 1) / B;
         for (0..B) |bi| lane_pos[bi] = bi * stride;
@@ -599,7 +581,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
                 }
                 lane_pos[bi] += C;
             }
-            _ = opt.stepBatch(&eng, &mod, seq, tgt, d_bst, B, C, cfg, false);
+            _ = opt.stepBatch(&eng, &mod, &seq, &tgt, d_bst, B, C, cfg, false);
         }
         eng.sync();
         const val_bpb = mod.evalBytesBpb(&eng, va);

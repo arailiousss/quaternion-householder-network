@@ -29,6 +29,8 @@ pub const KernelSuite = struct {
     sparse_2d_advance_win: cu.CUfunction = null,
     sparse_2d_fwd_bf16: cu.CUfunction = null,
     sparse_2d_bwd_f32: cu.CUfunction = null,
+    qfir_fwd_bf16: cu.CUfunction = null,
+    qfir_bwd_f32: cu.CUfunction = null,
 
     quat_1d_fwd_fused: cu.CUfunction = null,
     quat_1d_bwd_fused: cu.CUfunction = null,
@@ -95,7 +97,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const td_f32 = t_u * lay.D * @sizeOf(f32);
 
     const npj: usize = if (for_training) (2 * lay.L) else 1;
-    var bytes: usize = npj * td_f32 + (2 * lay.L + 1) * (t_u * lay.D * @sizeOf(u16) + t_u * @sizeOf(f32)) + (lay.L + 1) * t_u * lay.D * @sizeOf(u16) + nff * td_f32 + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * @sizeOf(u16) + 12 * td_f32;
+    var bytes: usize = npj * td_f32 + (2 * lay.L + 1) * (t_u * lay.D * @sizeOf(u16) + t_u * @sizeOf(f32)) + (lay.L + 1) * t_u * lay.D * @sizeOf(u16) + nff * (td_f32 + t_u * lay.D * @sizeOf(u16) + 3 * b_u * lay.D * @sizeOf(f32)) + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * @sizeOf(u16) + 12 * td_f32;
     bytes += n1d * (t_u * 3 * lay.D * @sizeOf(f32) + td_f32 + b_u * lay.D * @sizeOf(f32));
     bytes += n2d * (3 * td_f32 + 6 * th_u * mh_u * @sizeOf(f32) + 4 * th_u * @sizeOf(f32) + nch_u * mh_u * @sizeOf(f32));
     bytes += n2d * (2 * nch_u * 1024 * @sizeOf(f32) + nch_u * mh_u * dh_u * @sizeOf(f32)) + 3 * td_f32;
@@ -331,6 +333,7 @@ pub const GpuModel = struct {
                     cu.checkCu(cu.cuMemsetD32Async(d_batch_state + off, 0, mhdh, eng.stream), "rst st2d");
                 }
             }
+            cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (self.lay.offFirState(l) * b_u + ln * 3 * self.lay.D) * @sizeOf(f32), 0, 3 * self.lay.D, eng.stream), "rst sfir");
         }
         cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (self.lay.offS2dWin() * b_u + ln * 6) * @sizeOf(f32), 0, 6, eng.stream), "rst swin");
         if (self.use_rtrl and B == self.rtrl_b_cap) {
@@ -464,6 +467,8 @@ pub const GpuModel = struct {
         const d_X4 = eng.work_arena.alloc(td4_f32);
         const d_proj_all = eng.work_arena.alloc(npj * td_f32);
         const d_Xn = eng.work_arena.alloc((2 * l_u + 1) * td_bf16);
+        const d_Xfir = eng.work_arena.alloc(nff * td_bf16);
+        const d_fir_prev = eng.work_arena.alloc(nff * 3 * bd_bytes);
         const d_rstd = eng.work_arena.alloc((2 * l_u + 1) * t_f32);
         const d_X_final = eng.work_arena.alloc(td_f32);
         const d_ff_gu = eng.work_arena.alloc(nff * 2 * td_bf16);
@@ -511,10 +516,16 @@ pub const GpuModel = struct {
             const k0 = 2 * l;
             const k1 = k0 + 1;
             const d_Xn_l = d_Xn + k0 * td_bf16;
+            const d_Xfir_l = d_Xfir + (if (do_backward) l else 0) * td_bf16;
+            const d_fir_st_l = d_batch_state + self.lay.offFirState(l) * b_u * @sizeOf(f32);
+            const d_fir_prev_l = d_fir_prev + (if (do_backward) l else 0) * 3 * bd_bytes;
             const d_Xn_m = d_Xn + k1 * td_bf16;
             const d_rstd_m = d_rstd + k1 * t_f32;
             const d_Yb_l = d_Y_bf16 + l * td_bf16;
             const d_st_l = d_batch_state + self.lay.offState(l) * b_u * @sizeOf(f32);
+
+            cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_fir_prev_l, d_fir_st_l, 3 * bd_bytes, eng.stream), "qfir_sv_hi");
+            cu.launch(eng.k.qfir_fwd_bf16, .{ (qd + 31) / 32, B, (C + 15) / 16 }, 32, eng.stream, .{ d_Xn_l, d_fir_prev_l, d_fir_st_l, self.ptrWF32(self.lay.offWFir(l)), d_Xfir_l, B, C, D }, "qfir_fwd");
 
             if (self.lay.is1d(l)) {
                 const idx1: usize = if (do_backward) self.lay.idx1d(l) else 0;
@@ -526,7 +537,7 @@ pub const GpuModel = struct {
                 if (do_backward) {
                     cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_hi_l, d_st_l, bd_bytes, eng.stream), "q1d_sv_hi");
                 }
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 3 * D, D, 1.0, d_Xn_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_UG_l, cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 3 * D, D, 1.0, d_Xfir_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_UG_l, cu.CUDA_R_32F);
                 cu.launch(eng.k.quat_1d_fwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_l, d_bg_l, d_st_l, d_H1_l, d_Yb_l, C, D, c1d_ntc }, "q1d_fwd");
             } else {
                 const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;
@@ -539,7 +550,7 @@ pub const GpuModel = struct {
                 const d_TiL_l = d_TiL + idx2 * nch_mat;
                 const d_QA_l = d_QA + idx2 * nch_mat;
 
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, P, D, 1.0, d_Xn_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_P_tmp, cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, P, D, 1.0, d_Xfir_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_P_tmp, cu.CUDA_R_32F);
                 cu.launch(eng.k.q2d_prep_fwd_wy, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_P_tmp, self.ptrWF32(self.lay.offBG(l)), d_DU_pair, d_Z_2d + idx2 * td_f32, d_A_l, d_Q_l, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_bt_l, d_d_2d + idx2 * tmh_f32, B, C, H, d_h, m_h, P }, "q2d_prep_fwd_wy");
                 cu.launch(eng.k.q2d_build_T_inv_L_and_QA, .{ NC_h, 1, 1 }, 256, eng.stream, .{ d_A_l, d_Q_l, d_bt_l, d_d_2d + idx2 * tmh_f32, d_TiL_l, d_QA_l, d_QAi_l, d_A_end_l, d_G_end_l, NC_h, m_h }, "q2d_build_T_inv_L");
                 cu.launch(eng.k.q2d_wy_fwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_DU_pair, d_QAi_l, d_A_end_l, d_G_end_l, d_TiL_l, d_QA_l, d_bt_l, d_st_l, if (do_backward) (d_Hh + idx2 * nch_md) else @as(cu.CUdeviceptr, 0), if (do_backward) (d_W_eff + idx2 * td_f32) else @as(cu.CUdeviceptr, 0), d_dB, n_ch, m_h, d_h }, "q2d_wy_fwd");
@@ -633,6 +644,8 @@ pub const GpuModel = struct {
             const k0 = 2 * l_rev;
             const k1 = k0 + 1;
             const d_Xn_l = d_Xn + k0 * td_bf16;
+            const d_Xfir_l = d_Xfir + l_rev * td_bf16;
+            const d_fir_prev_l = d_fir_prev + l_rev * 3 * bd_bytes;
             const d_Xn_m = d_Xn + k1 * td_bf16;
             const d_rstd_m = d_rstd + k1 * t_f32;
             const d_fgu_l = d_ff_gu + l_rev * 2 * td_bf16;
@@ -676,18 +689,18 @@ pub const GpuModel = struct {
                 const d_k_sl: cu.CUdeviceptr = if (do_rtrl) d_rtrl_K[rtrl_slot] else 0;
                 if (do_rtrl and rtrl_k_busy[rtrl_slot]) cu.checkCu(cu.cuStreamWaitEvent(eng.stream, eng.ev_rtrl_k_done[rtrl_slot], 0), "wait_k_sl");
                 cu.launch(eng.k.quat_1d_bwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_l, d_bg_l, d_H1_l, d_hi_l, d_dY, d_dP_bf16, self.ptrGradF32(self.lay.offBG(l_rev)), d_dh0_l, d_k_sl, d_p_sl, C, D, c1d_ntc }, "q1d_bwd");
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 3 * D, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 3 * D, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xfir_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
                 if (do_rtrl) {
                     const d_z1d_l = self.d_rtrl_z1d + idx1 * b_u * d_u * d_u * @sizeOf(u16);
                     const n_bz: u32 = if (D <= 256) @min(B, 8) else if (D <= 512) @min(B, 4) else @max(@as(u32, 1), @min(B / 8, 4));
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_go, eng.stream), "ev_1d_go");
                     cu.checkCu(cu.cuStreamWaitEvent(eng.rtrl_stream, eng.ev_rtrl_go, 0), "wait_1d_go");
-                    cu.launch(eng.k.rtrl_q1d_fused_update, .{ (D + 63) / 64, (D + 31) / 32, n_bz }, 128, eng.rtrl_stream, .{ d_dh0_l, d_p_sl, d_k_sl, d_Xn_l, d_z1d_l, self.ptrGradF32(self.lay.offWIn(l_rev)), B, C, D }, "rtrl_q1d_fused");
+                    cu.launch(eng.k.rtrl_q1d_fused_update, .{ (D + 63) / 64, (D + 31) / 32, n_bz }, 128, eng.rtrl_stream, .{ d_dh0_l, d_p_sl, d_k_sl, d_Xfir_l, d_z1d_l, self.ptrGradF32(self.lay.offWIn(l_rev)), B, C, D }, "rtrl_q1d_fused");
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_k_done[rtrl_slot], eng.rtrl_stream), "ev_k_done");
                     rtrl_k_busy[rtrl_slot] = true;
                     rtrl_slot ^= 1;
                 }
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 3 * D, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_dXn, cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 3 * D, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
             } else {
                 const idx2: usize = self.lay.idx2d(l_rev);
                 const d_A_l = d_A + idx2 * tmh_f32;
@@ -714,7 +727,7 @@ pub const GpuModel = struct {
                 cu.launch(eng.k.q2d_chunk_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dA, d_dQA_i, d_dB, d_W_l, d_A_l, d_Q_l, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_dd_2d, d_dP_bf16, d_dg_2d, B, C, H, d_h, m_h, P }, "q2d_chunk_prep_bwd");
                 const bg_cols_2d: u32 = H + H * m_h;
                 cu.launch(eng.k.reduce_rows_add_f32, .{ (bg_cols_2d + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dg_2d, self.ptrGradF32(self.lay.offBG(l_rev)), T, bg_cols_2d }, "q2d_red_bg");
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, P, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xn_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, P, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xfir_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
                 if (do_rtrl) {
                     const st_z2d: usize = mh_u * d_u;
                     const d_z2d_l = self.d_rtrl_z2d + idx2 * bh_u * st_z2d * @sizeOf(u16);
@@ -725,10 +738,11 @@ pub const GpuModel = struct {
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_2d_done, eng.rtrl_stream), "ev_2d_q");
                     has_2d_rtrl = true;
                     cu.gemmStridedBatchedRowMajor(eng.rtrl_blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_h, D, B * m_h, 1.0, d_rtrl_tmp1, cu.CUDA_R_16BF, b_u * mh_u * dh_u, d_z2d_l, cu.CUDA_R_16BF, b_u * mh_u * d_u, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F, dh_u * d_u, H);
-                    cu.launch(eng.k.rtrl_q2d_chunk_fused, .{ (D + 63) / 64, B_h, 1 }, 128, eng.rtrl_stream, .{ d_QAi_l, d_A_end_l, d_G_end_l, d_TiL_l, d_bt_l, d_Xn_l, d_z2d_l, B, n_ch, m_h, D }, "rtrl_q2d_fused");
+                    cu.launch(eng.k.rtrl_q2d_chunk_fused, .{ (D + 63) / 64, B_h, 1 }, 128, eng.rtrl_stream, .{ d_QAi_l, d_A_end_l, d_G_end_l, d_TiL_l, d_bt_l, d_Xfir_l, d_z2d_l, B, n_ch, m_h, D }, "rtrl_q2d_fused");
                 }
-                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_dXn, cu.CUDA_R_32F);
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
             }
+            cu.launch(eng.k.qfir_bwd_f32, .{ (qd + 31) / 32, B, (C + 15) / 16 }, 32, eng.stream, .{ d_proj, d_Xn_l, d_fir_prev_l, self.ptrWF32(self.lay.offWFir(l_rev)), d_dXn, self.ptrGradF32(self.lay.offWFir(l_rev)), B, C, D }, "qfir_bwd");
         }
 
         // 5. Fused pre(0) + Embedding backward

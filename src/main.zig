@@ -17,17 +17,6 @@ fn printUsage() void {
     , .{});
 }
 
-fn readFileAll(gpa: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
-    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-    const fsz: usize = @intCast((try file.stat(io)).size);
-    const buf = try gpa.alloc(u8, fsz);
-    errdefer gpa.free(buf);
-    var r = file.reader(io, &.{});
-    try r.interface.readSliceAll(buf);
-    return buf;
-}
-
 fn nextArg(it: anytype) ![]const u8 {
     return it.next() orelse error.MissingArgument;
 }
@@ -89,20 +78,15 @@ pub fn main(init: std.process.Init) !void {
         try m.saveCkpt(gpa, io, out_path, false);
         std.debug.print("init -> {s} ({d}xL{d}xM{d}, {d} params, seed={d})\n", .{ out_path, D, L, M, m.lay.n_total, seed });
     } else if (std.mem.eql(u8, cmd, "expand")) {
-        const p_la = try nextArg(&args_it);
-        const p_lb = try nextArg(&args_it);
-        const p_ha = try nextArg(&args_it);
-        const p_hb = try nextArg(&args_it);
+        var mods: [4]qhn.cpu.CpuModel = undefined;
+        var loaded: usize = 0;
+        defer for (mods[0..loaded]) |*m| m.deinit(gpa);
+        for (&mods) |*m| {
+            m.* = try qhn.cpu.CpuModel.loadCkpt(gpa, io, try nextArg(&args_it), true);
+            loaded += 1;
+        }
         const out_path = try nextArg(&args_it);
-        var la = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_la, true);
-        defer la.deinit(gpa);
-        var lb = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_lb, true);
-        defer lb.deinit(gpa);
-        var ha = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_ha, true);
-        defer ha.deinit(gpa);
-        var hb = try qhn.cpu.CpuModel.loadCkpt(gpa, io, p_hb, true);
-        defer hb.deinit(gpa);
-        var dst = try qhn.expand.expandBlockDiagVH(gpa, &la, &lb, &ha, &hb);
+        var dst = try qhn.expand.expandBlockDiagVH(gpa, &mods[0], &mods[1], &mods[2], &mods[3]);
         defer dst.deinit(gpa);
         try dst.saveCkpt(gpa, io, out_path, false);
         std.debug.print("expand 4:1 -> {s} ({d}xL{d}xM{d}, {d} params)\n", .{ out_path, dst.lay.D, dst.lay.L, dst.lay.M, dst.lay.n_total });
@@ -111,13 +95,11 @@ pub fn main(init: std.process.Init) !void {
         const data_path = try nextArg(&args_it);
         var force_cpu = !qhn.build_options.enable_cuda;
         while (args_it.next()) |flag| {
-            if (std.mem.eql(u8, flag, "--cpu")) {
-                force_cpu = true;
-            } else return error.UnknownFlag;
+            if (std.mem.eql(u8, flag, "--cpu")) force_cpu = true else return error.UnknownFlag;
         }
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
         defer m.deinit(gpa);
-        const data = try readFileAll(gpa, io, data_path);
+        const data = try std.Io.Dir.cwd().readFileAlloc(io, data_path, gpa, .unlimited);
         defer gpa.free(data);
         const bpb: f64 = if (force_cpu) blk: {
             var logits: [256]f32 = undefined;
@@ -159,10 +141,7 @@ pub fn main(init: std.process.Init) !void {
         try m.rollout(gpa, prompt, out, temp, seed);
         std.debug.print("{s}{s}\n", .{ prompt, out });
     } else if (std.mem.eql(u8, cmd, "train")) {
-        if (!qhn.build_options.enable_cuda) {
-            std.debug.print("train requires a CUDA build (omit -Dcuda=false).\n", .{});
-            return error.CudaDisabled;
-        }
+        if (!qhn.build_options.enable_cuda) return error.CudaDisabled;
         const ckpt_path = try nextArg(&args_it);
         const data_path = try nextArg(&args_it);
         var out_path: []const u8 = ckpt_path;
@@ -193,7 +172,7 @@ pub fn main(init: std.process.Init) !void {
             } else return error.UnknownFlag;
         }
         const KC: usize = @as(usize, K) * @as(usize, C);
-        const data = try readFileAll(gpa, io, data_path);
+        const data = try std.Io.Dir.cwd().readFileAlloc(io, data_path, gpa, .unlimited);
         defer gpa.free(data);
         if (data.len < KC + 1) return error.CorpusTooSmall;
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
@@ -254,10 +233,7 @@ pub fn main(init: std.process.Init) !void {
         try m.saveCkpt(gpa, io, out_path, false);
         std.debug.print("saved -> {s} (opt_step={d})\n", .{ out_path, m.opt_step });
     } else if (std.mem.eql(u8, cmd, "verify")) {
-        if (!qhn.build_options.enable_cuda) {
-            std.debug.print("verify requires a CUDA build (omit -Dcuda=false).\n", .{});
-            return error.CudaDisabled;
-        }
+        if (!qhn.build_options.enable_cuda) return error.CudaDisabled;
         try qhn.bench.runValiditySuite(gpa, io);
     } else {
         printUsage();

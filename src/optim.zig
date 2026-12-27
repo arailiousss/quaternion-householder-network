@@ -256,11 +256,15 @@ const GpuMuonOptimizer = struct {
         return self;
     }
 
-    pub fn deinit(self: *GpuMuonOptimizer) void {
+    fn destroyGraph(self: *GpuMuonOptimizer) void {
         if (self.graph_exec != null) {
             _ = cu.cuGraphExecDestroy(self.graph_exec);
             self.graph_exec = null;
         }
+    }
+
+    pub fn deinit(self: *GpuMuonOptimizer) void {
+        self.destroyGraph();
         if (self.pinned_telem_raw != null) {
             _ = cu.cuMemFreeHost(self.pinned_telem_raw);
             self.pinned_telem_raw = null;
@@ -279,10 +283,7 @@ const GpuMuonOptimizer = struct {
 
     pub fn setDepthLrDecay(self: *GpuMuonOptimizer, gpa: std.mem.Allocator, eng: *const gpu.GpuEngine, emb_mult: f32, layer_mults: []const f32) !void {
         std.debug.assert(layer_mults.len >= self.lay.L);
-        if (emb_mult != self.emb_lr_mult and self.graph_exec != null) {
-            _ = cu.cuGraphExecDestroy(self.graph_exec);
-            self.graph_exec = null;
-        }
+        if (emb_mult != self.emb_lr_mult) self.destroyGraph();
         self.emb_lr_mult = emb_mult;
         var ops = try collectOps(gpa, self.lay);
         defer ops.deinit(gpa);
@@ -481,13 +482,9 @@ const GpuMuonOptimizer = struct {
         model.opt_step += 1;
         const can_graph = (model.opt_step >= 2) and (C >= gpu.C_CHUNK) and ((C % gpu.C_CHUNK) == 0);
         if (can_graph) {
-            const cfg_match = (self.graph_cfg.lr == cfg.lr and self.graph_cfg.wd == cfg.wd and self.graph_cfg.beta1 == cfg.beta1 and self.graph_cfg.beta2 == cfg.beta2 and self.graph_cfg.eps == cfg.eps);
-            if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_K != K or self.graph_state != d_batch_state or !cfg_match) {
+            if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_K != K or self.graph_state != d_batch_state or !std.meta.eql(self.graph_cfg, cfg)) {
                 cu.checkCu(cu.cuCtxSetCurrent(eng.ctx), "graph_ctx");
-                if (self.graph_exec != null) {
-                    _ = cu.cuGraphExecDestroy(self.graph_exec);
-                    self.graph_exec = null;
-                }
+                self.destroyGraph();
                 cu.checkCu(cu.cuStreamBeginCapture_v2(eng.stream, cu.CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "graph_beg");
                 self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, K, cfg);
                 var g: cu.CUgraph = null;
