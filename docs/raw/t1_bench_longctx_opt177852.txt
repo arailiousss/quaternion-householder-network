@@ -1,0 +1,27 @@
+
+=== T1 932M LONG-CONTEXT UTILIZATION & O(1) BOUNDEDNESS (opt_step=177852, T=4096B x 4 domains, offset=131072) ===
+
+[1] Continuous Zero-Reset Streaming BPB & O(1) State Norms by Position (0 -> 4096 B, 128x C=32 tile):
+  Pos Bin (B)   |  code  |  prose | science| qa_long|  MEAN  | 1D||h||rms | 2D||H||rms | max|state| | non_fin
+  [   0..  32) | 3.6587 | 1.8440 | 1.7801 | 2.5921 | 2.4687 |    0.2026  |    0.0876  |    5.3348  | 0
+  [  32..  64) | 1.6724 | 0.4990 | 1.5431 | 1.6539 | 1.3421 |    0.2085  |    0.1002  |    4.2494  | 0
+  [  64.. 128) | 1.4311 | 1.3968 | 1.0152 | 1.2615 | 1.2761 |    0.2017  |    0.1175  |    3.6437  | 0
+  [ 128.. 256) | 1.0383 | 1.4647 | 0.8988 | 0.9562 | 1.0895 |    0.2043  |    0.1342  |    3.2590  | 0
+  [ 256.. 512) | 1.0628 | 1.2507 | 0.8449 | 1.2014 | 1.0899 |    0.2100  |    0.1470  |    6.5026  | 0
+  [ 512..1024) | 0.8887 | 0.8908 | 1.0197 | 1.2286 | 1.0069 |    0.2008  |    0.1690  |    4.8188  | 0
+  [1024..2048) | 0.8772 | 0.8791 | 0.8938 | 1.2419 | 0.9730 |    0.2080  |    0.1891  |    5.3701  | 0
+  [2048..4096) | 0.5425 | 0.7489 | 0.9100 | 1.0404 | 0.8104 |    0.1967  |    0.1989  |    4.6073  | 0
+  Max single-byte loss over 16,384 continuous bytes: 17.3901 BPB (zero clamps, zero reset)
+
+[2] Matched Causal Context Gain (Exact Same Bytes: Warm Continuous vs Cold State-Reset Control):
+  Window (Prior Ctx) |  code (W vs C, gain)   |  prose (W vs C, gain)  | science (W vs C, gain) | qa_long (W vs C, gain) | MEAN GAIN
+  1024..2048 (1KB)   | 0.8772/0.9872 (+0.1100) | 0.8791/0.9579 (+0.0788) | 0.8938/0.9630 (+0.0692) | 1.2419/1.3903 (+0.1484) | +0.1016 BPB
+  2048..3072 (2KB)   | 0.5891/0.8980 (+0.3088) | 0.7678/0.8402 (+0.0725) | 0.8683/1.0191 (+0.1508) | 1.0972/1.2388 (+0.1416) | +0.1684 BPB
+  3072..4096 (3KB)   | 0.4958/0.8077 (+0.3118) | 0.7299/0.9826 (+0.2526) | 0.9518/1.1218 (+0.1700) | 0.9835/1.2254 (+0.2420) | +0.2441 BPB
+
+[3] Causal Context Gain Decay Inside Each 1024B Block (Warm vs Cold Reset at rel=0, pooled over 3KB):
+  Offset After Reset |  code gain | prose gain | science gain | qa_long gain | MEAN GAIN (Cold - Warm)
+  +  0..+  64 B       |   +1.4724   |   +0.9324   |   +0.6445   |   +1.0404   | +1.0224 BPB
+  + 64..+ 256 B       |   +0.4386   |   +0.3652   |   +0.2692   |   +0.2067   | +0.3199 BPB
+  +256..+ 512 B       |   +0.1825   |   +0.0399   |   +0.0865   |   +0.1935   | +0.1256 BPB
+  +512..+1024 B       |   +0.0473   |   -0.0042   |   +0.0352   |   +0.0503   | +0.0322 BPB
