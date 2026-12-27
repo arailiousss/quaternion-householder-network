@@ -235,9 +235,9 @@ const GpuMuonOptimizer = struct {
         var self = GpuMuonOptimizer{
             .lay = lay,
             .d_m_f32 = eng.perm_arena.alloc(lay.n_dense * @sizeOf(f32)),
-            .d_r_state = eng.perm_arena.alloc(256 * @sizeOf(f32)),
-            .d_c_state = eng.perm_arena.alloc(lay.D * @sizeOf(f32)),
-            .d_inv_mean_c = eng.perm_arena.alloc(4 * @sizeOf(f32)),
+            .d_r_state = eng.perm_arena.alloc(512 * @sizeOf(f32)),
+            .d_c_state = eng.perm_arena.alloc(2 * lay.D * @sizeOf(f32)),
+            .d_inv_mean_c = eng.perm_arena.alloc(8 * @sizeOf(f32)),
             .d_vb_state = eng.perm_arena.alloc((lay.n_dense - lay.n_decay) * @sizeOf(f32)),
             .d_vs_state = eng.perm_arena.alloc(@max(@as(usize, 1), lay.nSparse2d() * lay.s_rows) * @sizeOf(f32)),
             .d_partial_sq = eng.perm_arena.alloc(256 * @sizeOf(f32)),
@@ -273,9 +273,9 @@ const GpuMuonOptimizer = struct {
 
     pub fn zeroState(self: *GpuMuonOptimizer, eng: *const gpu.GpuEngine) void {
         cu.checkCu(cu.cuMemsetD32Async(self.d_m_f32, 0, self.lay.n_dense, eng.stream), "z muon m");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_r_state, 0, 256, eng.stream), "z muon r");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, self.lay.D, eng.stream), "z muon c");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 4, eng.stream), "z muon im");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_r_state, 0, 512, eng.stream), "z muon r");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, 2 * self.lay.D, eng.stream), "z muon c");
+        cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 8, eng.stream), "z muon im");
         cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z muon vb");
         cu.checkCu(cu.cuMemsetD32Async(self.d_vs_state, 0, @max(@as(usize, 1), self.lay.nSparse2d() * self.lay.s_rows), eng.stream), "z muon vs");
         cu.checkCu(cu.cuMemsetD32Async(self.d_scale_norm, 0, 8, eng.stream), "z muon sn");
@@ -371,17 +371,23 @@ const GpuMuonOptimizer = struct {
         const L: u32 = @intCast(self.lay.L);
         const inv_D: f32 = 1.0 / @as(f32, @floatFromInt(D));
         const sigma0_sq: f32 = cfg.eps * cfg.eps;
-        const n_emb: u32 = 256 * D;
+        const n_emb: u32 = 512 * D;
         const n_dec: u32 = @intCast(self.lay.n_decay);
         const n_bias: u32 = @intCast(self.lay.n_dense - self.lay.n_decay);
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
-        // 1. Factored Resolvent Adam on E[256, D], b_g[L, D], b_hc[2L, 16] + Sparse Row-Wise Resolvent RMSProp on M_s
+        // 1. Factored Resolvent Adam on E[256, D], W_head[256, D], b_g, b_hc, W_fir, b_out + Sparse Resolvent RMSProp on M_s
         cu.checkCu(cu.cuMemsetD32Async(self.d_partial_sq, 0, 256, eng.stream), "z gsq");
-        cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_r_state, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
-        cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32, inv_toks, self.d_c_state, D, cfg.beta2 }, "radam_c");
-        cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state, self.d_inv_mean_c, D, inv_D, sigma0_sq }, "radam_cm");
+        for (0..2) |half| {
+            const g_off = half * 256 * self.lay.D * @sizeOf(f32);
+            const r_off = half * 256 * @sizeOf(f32);
+            const c_off = half * self.lay.D * @sizeOf(f32);
+            const im_off = half * 4 * @sizeOf(f32);
+            cu.launch(eng.k.resolvent_adam_row_stats, .{ 64, 1, 1 }, 128, eng.stream, .{ model.d_grad_f32 + g_off, inv_toks, self.d_r_state + r_off, @as(u32, 256), D, inv_D, cfg.beta2 }, "radam_r");
+            cu.launch(eng.k.resolvent_adam_col_stats, .{ (D + 31) / 32, 1, 1 }, 256, eng.stream, .{ model.d_grad_f32 + g_off, inv_toks, self.d_c_state + c_off, D, cfg.beta2 }, "radam_c");
+            cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state + c_off, self.d_inv_mean_c + im_off, D, inv_D, sigma0_sq }, "radam_cm");
+        }
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
         const n_srows: u32 = @intCast(self.lay.nSparse2d() * self.lay.s_rows);
         if (n_srows > 0) {

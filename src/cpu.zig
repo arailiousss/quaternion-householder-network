@@ -239,6 +239,7 @@ pub const CpuModel = struct {
         const denom_qd: f64 = @floatFromInt(@max(@as(usize, 1), qd - 1));
 
         fillNorm(rng, W[lay.offE() .. lay.offE() + 256 * D], std_u);
+        @memcpy(W[lay.offWHead()..][0 .. 256 * D], W[lay.offE()..][0 .. 256 * D]);
         for (0..L) |l| {
             const win = W[lay.offWIn(l) .. lay.offWIn(l) + lay.activeWInRows(l) * D];
             const bg = W[lay.offBG(l) .. lay.offBG(l) + D];
@@ -354,7 +355,8 @@ pub const CpuModel = struct {
         }
         for (0..D) |d| s.u[d] = 0.25 * (s.x[d] + s.x[D + d] + s.x[2 * D + d] + s.x[3 * D + d]);
         _ = quat.rmsNorm(s.u, s.x_n);
-        matVec(self.W, s.x_n, logits_out, 256, D);
+        matVec(self.W[self.lay.offWHead()..], s.x_n, logits_out, 256, D);
+        for (0..256) |v| logits_out[v] += self.W[self.lay.offBOut() + v];
     }
 
     pub fn evalBytesBpb(self: *const CpuModel, gpa: std.mem.Allocator, data: []const u8, logits_buf: *[256]f32) !f64 {
@@ -396,9 +398,7 @@ pub const CpuModel = struct {
         for (0..out_bytes.len) |t| {
             var chosen: u8 = 0;
             if (temp <= 1.0e-4) {
-                var best_v = logits[0];
-                for (1..256) |i| if (logits[i] > best_v) {
-                    best_v = logits[i];
+                for (1..256) |i| if (logits[i] > logits[chosen]) {
                     chosen = @intCast(i);
                 };
             } else {
@@ -409,12 +409,11 @@ pub const CpuModel = struct {
                     probs[i] = quat.bornCayley4(logits[i] * inv_t).w;
                     sum_s += probs[i];
                 }
-                const target_u = rng.float(f32) * sum_s;
-                var cdf: f32 = 0.0;
+                var rem = rng.float(f32) * sum_s;
                 chosen = 255;
                 for (0..256) |i| {
-                    cdf += probs[i];
-                    if (target_u <= cdf) {
+                    rem -= probs[i];
+                    if (rem <= 0.0) {
                         chosen = @intCast(i);
                         break;
                     }
@@ -600,7 +599,8 @@ pub const CpuModel = struct {
                     const y_idx: usize = @intCast(tgt[bt + mh]);
                     quat.hamiltonUnitMul(mh, xnL, y_g);
                     var logits: [256]f32 = undefined;
-                    for (0..256) |v| logits[v] = quat.dotSimd(self.W[v * D ..][0..D], y_g);
+                    const wh = self.W[self.lay.offWHead()..];
+                    for (0..256) |v| logits[v] = quat.dotSimd(wh[v * D ..][0..D], y_g) + self.W[self.lay.offBOut() + v];
                     var probs: [256]f32 = undefined;
                     var inv_hs: [256]f32 = undefined;
                     var sum_e: f32 = 0.0;
@@ -634,10 +634,14 @@ pub const CpuModel = struct {
 
                 @memset(d_xn, 0.0);
                 const xnL = xns[(t * (2 * L + 1) + 2 * L) * D ..][0..D];
+                const wh = self.W[self.lay.offWHead()..];
+                const gwh = grad_accum[self.lay.offWHead()..];
+                const gbo = grad_accum[self.lay.offBOut()..][0..256];
                 for (0..4) |mh| {
                     const dl = d_logits[(t * 4 + mh) * 256 ..][0..256];
+                    for (0..256) |v| gbo[v] += dl[v];
                     quat.hamiltonUnitMul(mh, xnL, y_g);
-                    linearBwd(self.W, grad_accum, dl, y_g, d_y, 256, D);
+                    linearBwd(wh, gwh, dl, y_g, d_y, 256, D);
                     quat.hamiltonUnitConjAdd(mh, d_y, d_xn);
                 }
                 @memset(d_proj, 0.0);

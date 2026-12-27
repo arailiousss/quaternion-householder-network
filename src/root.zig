@@ -188,10 +188,10 @@ test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state size
     const l2 = ckpt.Layout.compute(t2.D, t2.L, t2.M);
     const l3 = ckpt.Layout.compute(t3.D, t3.L, t3.M);
     const l4 = ckpt.Layout.compute(t4.D, t4.L, t4.M);
-    try std.testing.expectEqual(@as(usize, 931_987_456 + 64 * 16 + 32 * 4 * 2048 + 8 * (2 * 256 * 2048 + 32_768 * 512)), l1.n_total);
-    try std.testing.expectEqual(@as(usize, 7_451_443_200 + 128 * 16 + 64 * 4 * 4096 + 16 * (2 * 512 * 4096 + 65_536 * 1024)), l2.n_total);
-    try std.testing.expectEqual(@as(usize, 59_600_011_264 + 256 * 16 + 128 * 4 * 8192 + 32 * (2 * 1024 * 8192 + 131_072 * 2048)), l3.n_total);
-    try std.testing.expectEqual(@as(usize, 476_783_312_896 + 512 * 16 + 256 * 4 * 16384 + 64 * (2 * 2048 * 16384 + 262_144 * 4096)), l4.n_total);
+    try std.testing.expectEqual(@as(usize, 931_987_456 + 256 * 2048 + 256 + 64 * 16 + 32 * 4 * 2048 + 8 * (2 * 256 * 2048 + 32_768 * 512)), l1.n_total);
+    try std.testing.expectEqual(@as(usize, 7_451_443_200 + 256 * 4096 + 256 + 128 * 16 + 64 * 4 * 4096 + 16 * (2 * 512 * 4096 + 65_536 * 1024)), l2.n_total);
+    try std.testing.expectEqual(@as(usize, 59_600_011_264 + 256 * 8192 + 256 + 256 * 16 + 128 * 4 * 8192 + 32 * (2 * 1024 * 8192 + 131_072 * 2048)), l3.n_total);
+    try std.testing.expectEqual(@as(usize, 476_783_312_896 + 256 * 16384 + 256 + 512 * 16 + 256 * 4 * 16384 + 64 * (2 * 2048 * 16384 + 262_144 * 4096)), l4.n_total);
     try std.testing.expectEqual(@as(usize, 8_585_216 + 24 + 32 * 3 * 2048 * 4), l1.stateFloats() * 4);
     try std.testing.expectEqual(@as(usize, 34_340_864 + 24 + 64 * 3 * 4096 * 4), l2.stateFloats() * 4);
     try std.testing.expectEqual(@as(usize, 137_363_456 + 24 + 128 * 3 * 8192 * 4), l3.stateFloats() * 4);
@@ -310,6 +310,9 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     for (0..model.lay.L) |l| for (model.W[model.lay.offWFir(l)..][0 .. 4 * D], 0..) |*v, i| {
         v.* += @as(f32, @floatFromInt(@as(i32, @intCast((i + 3 * l) % 5)) - 2)) * 0.1;
     };
+    for (model.W[model.lay.offBOut()..][0..256], 0..) |*v, i| {
+        v.* = @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)) * 0.25;
+    }
     @memset(st, 0.0);
     @memset(grad, 0.0);
     _ = try model.backwardBatch(gpa, &seq, &tgt, st, B, C, &losses, grad);
@@ -322,6 +325,9 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const ms_row_probe = quat.hashByteSuffix(win_probe, quat.S2D_LENS[2], quat.S2D_SEEDS[2], @intCast(model.lay.s_rows - 1));
     const probe_indices = [_]usize{
         @as(usize, 'i') * D + 3,
+        model.lay.offWHead() + @as(usize, 's') * D + 4,
+        model.lay.offBOut() + @as(usize, 's'),
+        model.lay.offBOut() + @as(usize, ' '),
         model.lay.offWIn(0) + 5,
         model.lay.offWIn(0) + D * D + 2,
         model.lay.offWIn(0) + (D + 4) * D + 1,
@@ -611,7 +617,7 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     defer s1.deinit(gpa);
     var s2 = try expand.expandBlockDiagVH(gpa, &s1, &s1, &s1, &s1);
     defer s2.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 14_700_544 + 16 * 16 + 8 * 4 * 512 + 2 * (2 * 64 * 512 + 8_192 * 128)), s2.lay.n_total);
+    try std.testing.expectEqual(@as(usize, 14_700_544 + 256 * 512 + 256 + 16 * 16 + 8 * 4 * 512 + 2 * (2 * 64 * 512 + 8_192 * 128)), s2.lay.n_total);
     var logits: [256]f32 = undefined;
     const bpb = try s2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);

@@ -71,7 +71,7 @@ pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const b_u: usize = B;
     const state_bytes_1 = lay.stateFloats() * @sizeOf(f32);
     const param_bytes = lay.n_total * 2 * @sizeOf(f32) + lay.n_decay * @sizeOf(u16) + lay.nSparse2d() * lay.s_rows + 64;
-    const muon_bytes = lay.n_dense * @sizeOf(f32) + (256 + lay.D + (lay.n_dense - lay.n_decay) + lay.nSparse2d() * lay.s_rows + 64) * @sizeOf(f32) + b_u * 4096 * 12;
+    const muon_bytes = lay.n_dense * @sizeOf(f32) + (512 + 2 * lay.D + (lay.n_dense - lay.n_decay) + lay.nSparse2d() * lay.s_rows + 64) * @sizeOf(f32) + b_u * 4096 * 12;
     const n1d: usize = lay.n1d();
     const n2d: usize = lay.n2d();
     const h_u: usize = lay.nHeads();
@@ -247,10 +247,14 @@ pub const GpuModel = struct {
         cu.launch(eng.k.f32_to_bf16, .{ (pn + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.d_W_f32, self.d_W_bf16, pn }, "W f32_to_bf16");
     }
 
+    fn downloadF32(eng: *const GpuEngine, src: cu.CUdeviceptr, out: []f32, comptime label: []const u8) void {
+        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(out.ptr, src, out.len * @sizeOf(f32), eng.stream), label);
+        eng.sync();
+    }
+
     pub fn downloadWeights(self: *const GpuModel, eng: *const GpuEngine, out_W: []f32) void {
         std.debug.assert(out_W.len == self.lay.n_total);
-        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(out_W.ptr, self.d_W_f32, self.lay.n_total * @sizeOf(f32), eng.stream), "download W");
-        eng.sync();
+        downloadF32(eng, self.d_W_f32, out_W, "download W");
     }
 
     pub fn zeroGrad(self: *const GpuModel, eng: *const GpuEngine) void {
@@ -261,8 +265,7 @@ pub const GpuModel = struct {
 
     pub fn downloadGrad(self: *const GpuModel, eng: *const GpuEngine, out_grad: []f32) void {
         std.debug.assert(out_grad.len == self.lay.n_total);
-        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(out_grad.ptr, self.d_grad_f32, self.lay.n_total * @sizeOf(f32), eng.stream), "download grad");
-        eng.sync();
+        downloadF32(eng, self.d_grad_f32, out_grad, "download grad");
     }
 
     pub fn allocBatchState(self: *const GpuModel, eng: *GpuEngine, B: u32) cu.CUdeviceptr {
@@ -275,15 +278,17 @@ pub const GpuModel = struct {
         cu.checkCu(cu.cuMemsetD32Async(d_state, 0, self.lay.stateFloats() * @as(usize, B), eng.stream), "zero state");
     }
 
-    pub fn uploadBatchState(self: *const GpuModel, eng: *const GpuEngine, d_state: cu.CUdeviceptr, host_state: []const f32, B: u32) void {
-        std.debug.assert(host_state.len == self.lay.stateFloats() * @as(usize, B));
-        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_state, host_state.ptr, host_state.len * @sizeOf(f32), eng.stream), "upload state");
-    }
-
     pub fn downloadBatchState(self: *const GpuModel, eng: *const GpuEngine, d_state: cu.CUdeviceptr, out_state: []f32, B: u32) void {
         std.debug.assert(out_state.len == self.lay.stateFloats() * @as(usize, B));
-        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(out_state.ptr, d_state, out_state.len * @sizeOf(f32), eng.stream), "download state");
-        eng.sync();
+        downloadF32(eng, d_state, out_state, "download state");
+    }
+
+    fn rtrlBytes(self: *const GpuModel, B: u32) struct { z1: usize, z2: usize } {
+        const b_u: usize = B;
+        return .{
+            .z1 = self.lay.n1d() * b_u * self.lay.D * self.lay.D * @sizeOf(u16),
+            .z2 = self.lay.n2d() * self.lay.nHeads() * b_u * self.lay.mHead() * self.lay.D * @sizeOf(u16),
+        };
     }
 
     pub fn enableRtrl(self: *GpuModel, eng: *GpuEngine, B: u32) void {
@@ -291,13 +296,9 @@ pub const GpuModel = struct {
             std.debug.assert(self.rtrl_b_cap == B);
             return;
         }
-        const b_u: usize = B;
-        const n1d: usize = self.lay.n1d();
-        const n2d: usize = self.lay.n2d();
-        const h_u: usize = self.lay.nHeads();
-        const mh_u: usize = self.lay.mHead();
-        self.d_rtrl_z1d = eng.perm_arena.alloc(n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16));
-        self.d_rtrl_z2d = eng.perm_arena.alloc(n2d * h_u * b_u * mh_u * self.lay.D * @sizeOf(u16));
+        const sz = self.rtrlBytes(B);
+        self.d_rtrl_z1d = eng.perm_arena.alloc(sz.z1);
+        self.d_rtrl_z2d = eng.perm_arena.alloc(sz.z2);
         self.rtrl_b_cap = B;
         self.use_rtrl = true;
         self.zeroRtrlState(eng);
@@ -306,13 +307,9 @@ pub const GpuModel = struct {
 
     pub fn zeroRtrlState(self: *const GpuModel, eng: *const GpuEngine) void {
         if (!self.use_rtrl) return;
-        const b_u: usize = self.rtrl_b_cap;
-        const n1d: usize = self.lay.n1d();
-        const n2d: usize = self.lay.n2d();
-        const h_u: usize = self.lay.nHeads();
-        const mh_u: usize = self.lay.mHead();
-        cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d, 0, n1d * b_u * self.lay.D * self.lay.D * @sizeOf(u16), eng.stream), "z rtrl1d");
-        cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z2d, 0, n2d * h_u * b_u * mh_u * self.lay.D * @sizeOf(u16), eng.stream), "z rtrl2d");
+        const sz = self.rtrlBytes(self.rtrl_b_cap);
+        cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d, 0, sz.z1, eng.stream), "z rtrl1d");
+        cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z2d, 0, sz.z2, eng.stream), "z rtrl2d");
     }
 
     pub fn resetLane(self: *const GpuModel, eng: *const GpuEngine, d_batch_state: cu.CUdeviceptr, B: u32, lane: u32) void {
@@ -588,26 +585,26 @@ pub const GpuModel = struct {
         const d_E4 = if (do_backward) eng.work_arena.alloc(1024 * d_u * @sizeOf(u16)) else 0;
         const d_dE4 = if (do_backward) eng.work_arena.alloc(1024 * d_u * @sizeOf(f32)) else 0;
         if (do_backward) {
-            cu.launch(eng.k.hamilton_e_expand_bf16, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.ptrWBf16(self.lay.offE()), d_E4, D }, "ham_e_exp");
+            cu.launch(eng.k.hamilton_e_expand_bf16, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ self.ptrWBf16(self.lay.offWHead()), d_E4, D }, "ham_e_exp");
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 1024, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, d_E4, cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
         } else {
-            cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 256, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offE()), cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
+            cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 256, D, 1.0, d_Xn_L, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWHead()), cu.CUDA_R_16BF, 0.0, d_scores, cu.CUDA_R_32F);
+        }
+        const grad_beta: f32 = if (accum_grad) 1.0 else 0.0;
+        if (do_backward and !accum_grad) {
+            cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, 512 * d_u, eng.stream), "z dE");
+            cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z dBG");
+        }
+        cu.launch(eng.k.softmax_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, self.ptrWF32(self.lay.offBOut()), d_tgt, d_loss_out, d_dScores, if (do_backward) self.ptrGradF32(self.lay.offBOut()) else @as(cu.CUdeviceptr, 0), T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "softmax_ce");
+        if (!do_backward) {
             if (self.out_scores_capture != 0) {
                 cu.checkCu(cu.cuMemcpyDtoDAsync_v2(self.out_scores_capture, d_scores, t_u * 256 * @sizeOf(f32), eng.stream), "cap scores");
             }
-        }
-        cu.launch(eng.k.softmax_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, d_tgt, d_loss_out, d_dScores, T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "softmax_ce");
-        if (!do_backward) {
             cu.launch(eng.k.sparse_2d_advance_win, .{ (B + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_seq, d_s2d_win, B, C }, "s2d_adv_win");
             return;
         }
-        const grad_beta: f32 = if (accum_grad) 1.0 else 0.0;
-        if (!accum_grad) {
-            cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, 256 * d_u, eng.stream), "z dE");
-            cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z dBG");
-        }
         cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 1024, D, T, 1.0, d_dScores, cu.CUDA_R_16BF, d_Xn_L, cu.CUDA_R_16BF, 0.0, d_dE4, cu.CUDA_R_32F);
-        cu.launch(eng.k.hamilton_de_fold_f32, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dE4, self.ptrGradF32(self.lay.offE()), D }, "ham_de_fold");
+        cu.launch(eng.k.hamilton_de_fold_f32, .{ (256 * qd + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dE4, self.ptrGradF32(self.lay.offWHead()), D }, "ham_de_fold");
         cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 1024, 1.0, d_dScores, cu.CUDA_R_16BF, d_E4, cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
         eng.work_arena.resetTo(mtp_mark);
 

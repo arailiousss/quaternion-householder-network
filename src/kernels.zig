@@ -689,90 +689,81 @@ export fn reduce_rows_add_f32(partial_f32: [*]addrspace(.global) const f32, inou
     inout_dst_f32[col] += acc;
 }
 
-export fn softmax_ce_fwd_bwd(
-    scores_f32: [*]addrspace(.global) const f32,
-    tgt_i32: [*]addrspace(.global) const i32,
-    out_loss_nats_f32: [*]addrspace(.global) f32,
-    out_dScores_bf16: ?[*]addrspace(.global) u16,
-    T: u32,
-    C: u32,
-    n_heads: u32,
-    compute_grad: u32,
-    w1: f32,
-    w2: f32,
-    w3: f32,
-) callconv(.nvptx_kernel) void {
-    const tid = tidX();
-    const warp = tid >> 5;
-    const lane = tid & 31;
+var sm_bout_red: [4 * 256]f32 align(16) addrspace(.shared) = undefined;
+
+export fn softmax_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f32: [*]addrspace(.global) const f32, tgt_i32: [*]addrspace(.global) const i32, out_loss_nats_f32: [*]addrspace(.global) f32, out_dScores_bf16: ?[*]addrspace(.global) u16, out_gb_out_f32: ?[*]addrspace(.global) f32, T: u32, C: u32, n_heads: u32, compute_grad: u32, w1: f32, w2: f32, w3: f32) callconv(.nvptx_kernel) void {
+    const warp = tidX() >> 5;
+    const lane = tidX() & 31;
     const idx = ctaidX() * 4 + warp;
-    if (idx >= T * n_heads) return;
     const bt: u32 = if (n_heads == 4) (idx >> 2) else idx;
     const h: u32 = if (n_heads == 4) (idx & 3) else 0;
-    const row_base = (@as(usize, bt) * @as(usize, n_heads) + @as(usize, h)) * 256;
+    const base = (@as(usize, bt) * @as(usize, n_heads) + @as(usize, h)) * 256 + @as(usize, lane) * 8;
+    var g: [8]f32 = @splat(0.0);
 
-    const c_pos = bt % C;
-    var y: i32 = -1;
-    if (c_pos + h < C) {
-        var ok_span = true;
-        var s_i: u32 = 0;
-        while (s_i <= h) : (s_i += 1) {
-            const tv = tgt_i32[bt + s_i];
-            if (tv < 0 or tv >= 256) {
-                ok_span = false;
+    if (idx < T * n_heads) {
+        const s0 = qAdd(ldQuat(scores_f32, base), ldQuat(b_out_f32, @as(usize, lane) * 8));
+        const s1 = qAdd(ldQuat(scores_f32, base + 4), ldQuat(b_out_f32, @as(usize, lane) * 8 + 4));
+        if (compute_grad == 0) {
+            stQuat(scores_f32, base, s0);
+            stQuat(scores_f32, base + 4, s1);
+        }
+        var y: i32 = if ((bt % C) + h < C) tgt_i32[bt + h] else -1;
+        if (y >= 0) {
+            var s_i: u32 = 0;
+            while (s_i <= h) : (s_i += 1) if (tgt_i32[bt + s_i] < 0 or tgt_i32[bt + s_i] >= 256) {
+                y = -1;
                 break;
+            };
+        }
+        const w_h: f32 = if (h == 0) 1.0 else if (h == 1) w1 else if (h == 2) w2 else w3;
+        if (y < 0 or y >= 256 or w_h == 0.0) {
+            if (h == 0 and lane == 0) out_loss_nats_f32[bt] = 0.0;
+            if (compute_grad != 0) if (out_dScores_bf16) |ds| {
+                const zq = Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
+                stQuatBf16(ds, base, zq);
+                stQuatBf16(ds, base + 4, zq);
+            };
+        } else {
+            const sc8 = [8]f32{ s0.r, s0.x, s0.y, s0.z, s1.r, s1.x, s1.y, s1.z };
+            var e: [8]f32 = undefined;
+            var ih: [8]f32 = undefined;
+            var local_sum: f32 = 0.0;
+            inline for (0..8) |k| {
+                const z = 0.25 * sc8[k];
+                const hv = sqrtExactF32(fmaF32(z, z, 1.0));
+                const phi = if (z >= 0.0) (z + hv) else rcpExactF32(hv - z);
+                const p2 = phi * phi;
+                e[k] = p2 * p2;
+                ih[k] = rcpExactF32(hv);
+                local_sum += e[k];
             }
+            const row_sum = warpSumF32(local_sum);
+            const y_u32: u32 = @intCast(y);
+            if (h == 0 and (y_u32 >> 3) == lane) {
+                var ey: f32 = 0.0;
+                inline for (0..8) |k| if ((y_u32 & 7) == k) {
+                    ey = e[k];
+                };
+                out_loss_nats_f32[bt] = LN_2 * (log2ApproxF32(row_sum) - log2ApproxF32(ey));
+            }
+            if (compute_grad != 0) if (out_dScores_bf16) |ds| {
+                const inv_sum = rcpExactF32(row_sum);
+                inline for (0..8) |k| g[k] = w_h * ih[k] * fmaF32(e[k], inv_sum, if (lane * 8 + @as(u32, @intCast(k)) == y_u32) -1.0 else 0.0);
+                stQuatBf16(ds, base, .{ .r = g[0], .x = g[1], .y = g[2], .z = g[3] });
+                stQuatBf16(ds, base + 4, .{ .r = g[4], .x = g[5], .y = g[6], .z = g[7] });
+            };
         }
-        if (ok_span) y = tgt_i32[bt + h];
     }
-    const base = row_base + @as(usize, lane) * 8;
-    const w_h: f32 = if (h == 0) 1.0 else if (h == 1) w1 else if (h == 2) w2 else w3;
-    if (y < 0 or y >= 256 or w_h == 0.0) {
-        if (h == 0 and lane == 0) out_loss_nats_f32[bt] = 0.0;
-        if (compute_grad != 0) if (out_dScores_bf16) |ds| {
-            const zq = Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
-            stQuatBf16(ds, base, zq);
-            stQuatBf16(ds, base + 4, zq);
-        };
-        return;
-    }
-
-    const s0 = ldQuat(scores_f32, base);
-    const s1 = ldQuat(scores_f32, base + 4);
-    const sc8 = [8]f32{ s0.r, s0.x, s0.y, s0.z, s1.r, s1.x, s1.y, s1.z };
-    var e: [8]f32 = undefined;
-    var ih: [8]f32 = undefined;
-    var local_sum: f32 = 0.0;
-    inline for (0..8) |k| {
-        const z = 0.25 * sc8[k];
-        const hv = sqrtExactF32(fmaF32(z, z, 1.0));
-        const phi = if (z >= 0.0) (z + hv) else rcpExactF32(hv - z);
-        const p2 = phi * phi;
-        const ev = p2 * p2;
-        e[k] = ev;
-        ih[k] = rcpExactF32(hv);
-        local_sum += ev;
-    }
-    const row_sum = warpSumF32(local_sum);
-
-    const y_u32: u32 = @intCast(y);
-    if (h == 0 and (y_u32 >> 3) == lane) {
-        var ey: f32 = 0.0;
-        inline for (0..8) |k| if ((y_u32 & 7) == k) {
-            ey = e[k];
-        };
-        out_loss_nats_f32[bt] = LN_2 * (log2ApproxF32(row_sum) - log2ApproxF32(ey));
-    }
-    if (compute_grad != 0) if (out_dScores_bf16) |ds| {
-        const inv_sum = rcpExactF32(row_sum);
-        var g: [8]f32 = undefined;
-        inline for (0..8) |k| {
-            const v = lane * 8 + @as(u32, @intCast(k));
-            const ind: f32 = if (v == y_u32) 1.0 else 0.0;
-            g[k] = w_h * ih[k] * fmaF32(e[k], inv_sum, -ind);
+    if (compute_grad != 0) if (out_gb_out_f32) |gbo| {
+        const sm_ptr = smemPtrU32(&sm_bout_red);
+        inline for (0..8) |k| stSharedF32(sm_ptr, warp * 256 + lane * 8 + @as(u32, @intCast(k)), g[k]);
+        barSync();
+        if (warp == 0) {
+            var acc: [8]f32 = undefined;
+            inline for (0..8) |k| acc[k] = smSum4(sm_ptr, lane * 8 + @as(u32, @intCast(k)), 256);
+            redAddQuat(@intFromPtr(gbo + @as(usize, lane) * 8), .{ .r = acc[0], .x = acc[1], .y = acc[2], .z = acc[3] });
+            redAddQuat(@intFromPtr(gbo + @as(usize, lane) * 8 + 4), .{ .r = acc[4], .x = acc[5], .y = acc[6], .z = acc[7] });
         }
-        stQuatBf16(ds, base, .{ .r = g[0], .x = g[1], .y = g[2], .z = g[3] });
-        stQuatBf16(ds, base + 4, .{ .r = g[4], .x = g[5], .y = g[6], .z = g[7] });
     };
 }
 
@@ -3076,8 +3067,9 @@ export fn muon_radam_emb_bias(
     if (tid_g < n_emb) {
         const st = radamStep(grad_f32, m_f32, tid_g, s, beta1);
         g_sq = st.g_sq;
+        const half = tid_g / (256 * D);
         const row = tid_g / D;
-        const v = r_state[row] * (c_state[tid_g - row * D] * inv_mean_c[0]);
+        const v = r_state[row] * (c_state[half * D + (tid_g - row * D)] * inv_mean_c[half * 4]);
         const step = st.m_new * rsqrtExactF32(fmaF32(st.m_new, st.m_new, v + sigma0_sq));
         const lr_e_eff = lr_e * emb_mult;
         const w = fmaF32(-lr_e_eff, step, fmaF32(-lr_e_eff * wd, W_f32[tid_g], W_f32[tid_g]));
@@ -3092,13 +3084,14 @@ export fn muon_radam_emb_bias(
         vb_state[b] = v;
         const step = st.m_new * rsqrtExactF32(fmaF32(st.m_new, st.m_new, v + sigma0_sq));
         const n_bg = L * D;
-        const n_bhc = 2 * L * 16;
-        const is_fir = b >= n_bg + n_bhc;
-        const l_idx = if (b < n_bg) (b / D) else if (!is_fir) ((b - n_bg) >> 5) else ((b - n_bg - n_bhc) / (4 * D));
+        const off_fir = n_bg + 2 * L * 16;
+        const off_bout = off_fir + L * 4 * D;
+        const is_fir = b >= off_fir and b < off_bout;
+        const l_idx = if (b < n_bg) (b / D) else if (b < off_fir) ((b - n_bg) >> 5) else if (is_fir) ((b - off_fir) / (4 * D)) else (L - 1);
         const lr_eff = lr_b * layer_mults[l_idx];
         var w = W_f32[idx];
         if (is_fir) {
-            const loc = (b - n_bg - n_bhc) % (4 * D);
+            const loc = (b - off_fir) % (4 * D);
             const w_id: f32 = if (loc < D and (loc & 3) == 0) 1.0 else 0.0;
             w = fmaF32(-lr_eff * wd, w - w_id, w);
         }

@@ -48,7 +48,7 @@ pub const Layout = struct {
     n_total: usize,
 
     pub fn compute(D: usize, L: usize, M: usize) Layout {
-        const len_E = 256 * D;
+        const len_E = 512 * D;
         const H = headsForD(D);
         const m_h: usize = @max(@as(usize, 1), M / H);
         const wg_r: usize = ((H + 7) / 8) * 8;
@@ -63,7 +63,7 @@ pub const Layout = struct {
         const base_W_ffn = base_W_out + L * D * D;
         const base_W_s2d = base_W_ffn + L * 3 * D * D;
         const n_decay = base_W_s2d + n_s2d * 2 * d_s * D;
-        const n_dense = n_decay + L * D + 2 * L * 16 + L * 4 * D;
+        const n_dense = n_decay + L * D + 2 * L * 16 + L * 4 * D + 256;
         const n_total = n_dense + n_s2d * s_rows * 2 * d_s;
         return .{ .D = D, .L = L, .M = M, .P = P, .d_s = d_s, .s_rows = s_rows, .base_W_in = base_W_in, .base_W_out = base_W_out, .base_W_ffn = base_W_ffn, .base_W_s2d = base_W_s2d, .n_decay = n_decay, .n_dense = n_dense, .n_total = n_total };
     }
@@ -120,6 +120,9 @@ pub const Layout = struct {
     pub inline fn offE(_: Layout) usize {
         return 0;
     }
+    pub inline fn offWHead(self: Layout) usize {
+        return 256 * self.D;
+    }
     pub inline fn offWIn(self: Layout, l: usize) usize {
         return self.base_W_in + (self.idx1d(l) * 3 * self.D + self.idx2d(l) * self.P) * self.D;
     }
@@ -155,6 +158,9 @@ pub const Layout = struct {
     }
     pub inline fn offWFir(self: Layout, l: usize) usize {
         return self.n_decay + self.L * self.D + 2 * self.L * 16 + l * 4 * self.D;
+    }
+    pub inline fn offBOut(self: Layout) usize {
+        return self.n_dense - 256;
     }
     pub inline fn layerStateFloats(self: Layout, l: usize) usize {
         return if (self.is1d(l)) self.D else self.nHeads() * self.mHead() * self.dHead();
@@ -251,6 +257,8 @@ pub const LoadedCkpt = struct {
 
 fn visitTensors(lay: Layout, ctx: anytype) !void {
     try ctx.visit("embed", &.{ 256, lay.D }, lay.offE());
+    try ctx.visit("head.W_head", &.{ 256, lay.D }, lay.offWHead());
+    try ctx.visit("head.b_out", &.{256}, lay.offBOut());
     var nb: [64]u8 = undefined;
     for (0..lay.L) |l| {
         try ctx.visit(fmtName(&nb, "layers.{d}.W_in", l), &.{ lay.wInRows(l), lay.D }, lay.offWIn(l));

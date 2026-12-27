@@ -138,7 +138,10 @@ pub fn expandBlockDiag2x(
         for (0..ds) |c| {
             dst.W[v * db + c] = 0.5 * src_a.W[v * ds + c];
             dst.W[v * db + ds + c] = 0.5 * src_b.W[v * ds + c];
+            dst.W[dst.lay.offWHead() + v * db + c] = 0.5 * src_a.W[src_a.lay.offWHead() + v * ds + c];
+            dst.W[dst.lay.offWHead() + v * db + ds + c] = 0.5 * src_b.W[src_b.lay.offWHead() + v * ds + c];
         }
+        dst.W[dst.lay.offBOut() + v] = 0.5 * (src_a.W[src_a.lay.offBOut() + v] + src_b.W[src_b.lay.offBOut() + v]);
     }
     for (0..dst.lay.L) |l| {
         if (l < ls) {
