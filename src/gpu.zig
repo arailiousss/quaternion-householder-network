@@ -619,6 +619,7 @@ pub const GpuModel = struct {
         const d_dA = eng.work_arena.alloc(tmh_f32);
         const d_dQA_i = eng.work_arena.alloc(2 * tmh_f32);
         const d_dH_hist = if (n_ch > 1) eng.work_arena.alloc(nch_md) else 0;
+        if (n_ch > 1 and self.lay.n2d() > 0) cu.checkCu(cu.cuMemsetD32Async(d_dH_hist, 0, nch_u * st_mhdh, eng.stream), "z d_dH_hist");
         const d_dQAA = eng.work_arena.alloc(2 * nch_mat);
         const d_dg_2d = eng.work_arena.alloc(t_u * (@as(usize, H) + @as(usize, H) * mh_u) * @sizeOf(f32));
         const d_dd_2d = eng.work_arena.alloc(tmh_f32);

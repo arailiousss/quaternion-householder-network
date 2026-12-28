@@ -1,42 +1,63 @@
 === HARDWARE & GIT METADATA ===
-commit=24c1301 loc=7992
+base_commit=bbc8214 loc=7993
 name, driver_version, memory.total [MiB], power.limit [W], clocks.max.graphics [MHz], clocks.max.memory [MHz]
 NVIDIA GeForce RTX 5090, 620.85.02, 32607 MiB, 450.00 W, 3090 MHz, 14001 MHz
 
+=== PTXAS SM_120A REGISTER & SPILL AUDIT ===
+ptxas info    : Compiling entry function 'mhc_post_pre_fwd_bf16' for 'sm_120a'
+ptxas info    : Function properties for mhc_post_pre_fwd_bf16
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers, 32768 bytes smem
+ptxas info    : Compile time = 17.220 ms
+--
+ptxas info    : Compiling entry function 'mhc_pre_post_bwd' for 'sm_120a'
+ptxas info    : Function properties for mhc_pre_post_bwd
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 167 registers, used 1 barriers, 256 bytes smem
+ptxas info    : Compile time = 41.442 ms
+--
+ptxas info    : Compiling entry function 'qfir_bwd_f32' for 'sm_120a'
+ptxas info    : Function properties for qfir_bwd_f32
+    32 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 80 registers, used 0 barriers, 32 bytes cumulative stack size
+ptxas info    : Compile time = 8.724 ms
+
 === QHN v0.3.0 RTX 5090 ROOFLINE & KERNEL PROFILER ===
-  512xL16xM128 B=16 C=256  K=1  (step=4096  B) |   14.30 ms/st |  286.37 kB/s (24.74 GB/d) |   67.8 TF (32.4% MFU@209.5) | FB= 12.73ms ( 61.0TF) Muon= 1.64ms (117.8TF) | VRAM=  2108 MiB
-  1024xL16xM256 B=8  C=512  K=1  (step=4096  B) |   42.67 ms/st |   96.00 kB/s (8.29 GB/d) |  108.1 TF (51.6% MFU@209.5) | FB= 34.47ms ( 89.1TF) Muon= 8.44ms (182.6TF) | VRAM=  5022 MiB
-  2048xL32xM512 B=8  C=512  K=1  (step=4096  B) |  322.15 ms/st |   12.71 kB/s (1.10 GB/d) |  152.2 TF (72.7% MFU@209.5) | FB=199.82ms (122.1TF) Muon=123.98ms (198.8TF) | VRAM= 26960 MiB
-  2048xL32xM512 B=8  C=512  K=4  (step=16384 B) |  928.89 ms/st |   17.64 kB/s (1.52 GB/d) |  131.6 TF (62.8% MFU@209.5) | FB=200.41ms (121.7TF) Muon=124.99ms (197.2TF) | VRAM= 26960 MiB
-  2048xL32xM512 B=8  C=512  K=8  (step=32768 B) | 1740.16 ms/st |   18.83 kB/s (1.63 GB/d) |  126.3 TF (60.3% MFU@209.5) | FB=200.89ms (121.4TF) Muon=125.97ms (195.7TF) | VRAM= 26960 MiB
-  2048xL32xM512 B=4  C=512  K=16 (step=32768 B) | 1827.69 ms/st |   17.93 kB/s (1.55 GB/d) |  120.3 TF (57.4% MFU@209.5) | FB=105.44ms (115.7TF) Muon=126.17ms (195.4TF) | VRAM= 20333 MiB
-  2048xL32xM512 B=6  C=512  K=8  (step=24576 B) | 1346.95 ms/st |   18.25 kB/s (1.58 GB/d) |  127.0 TF (60.6% MFU@209.5) | FB=150.31ms (121.7TF) Muon=126.87ms (194.3TF) | VRAM= 23646 MiB
-  2048xL32xM512 B=10 C=512  K=8  (step=40960 B) | 2104.45 ms/st |   19.46 kB/s (1.68 GB/d) |  127.6 TF (60.9% MFU@209.5) | FB=246.23ms (123.8TF) Muon=127.15ms (193.9TF) | VRAM= 30274 MiB
-  2048xL32xM512 B=16 C=256  K=4  (step=16384 B) |  944.49 ms/st |   17.35 kB/s (1.50 GB/d) |  129.7 TF (61.9% MFU@209.5) | FB=203.54ms (120.2TF) Muon=127.24ms (193.7TF) | VRAM= 28717 MiB
-  2048xL32xM512 B=4  C=1024 K=4  (step=16384 B) |  958.65 ms/st |   17.09 kB/s (1.48 GB/d) |  127.4 TF (60.8% MFU@209.5) | FB=207.10ms (117.6TF) Muon=127.18ms (193.8TF) | VRAM= 26081 MiB
+  512xL16xM128 B=16 C=256  K=1  (step=4096  B) |   14.26 ms/st |  287.30 kB/s (24.82 GB/d) |   68.0 TF (32.4% MFU@209.5) | FB= 12.73ms ( 61.0TF) Muon= 1.63ms (118.5TF) | VRAM=  2108 MiB
+  1024xL16xM256 B=8  C=512  K=1  (step=4096  B) |   42.48 ms/st |   96.41 kB/s (8.33 GB/d) |  108.5 TF (51.8% MFU@209.5) | FB= 34.41ms ( 89.2TF) Muon= 8.37ms (184.1TF) | VRAM=  5022 MiB
+  2048xL32xM512 B=8  C=512  K=1  (step=4096  B) |  319.82 ms/st |   12.81 kB/s (1.11 GB/d) |  153.3 TF (73.2% MFU@209.5) | FB=198.99ms (122.5TF) Muon=122.28ms (201.6TF) | VRAM= 26960 MiB
+  2048xL32xM512 B=8  C=512  K=4  (step=16384 B) |  923.63 ms/st |   17.74 kB/s (1.53 GB/d) |  132.3 TF (63.1% MFU@209.5) | FB=199.55ms (122.2TF) Muon=123.46ms (199.7TF) | VRAM= 26960 MiB
+  2048xL32xM512 B=8  C=512  K=8  (step=32768 B) | 1732.35 ms/st |   18.92 kB/s (1.63 GB/d) |  126.8 TF (60.5% MFU@209.5) | FB=200.06ms (121.8TF) Muon=124.43ms (198.1TF) | VRAM= 26960 MiB
+  2048xL32xM512 B=4  C=512  K=16 (step=32768 B) | 1820.19 ms/st |   18.00 kB/s (1.56 GB/d) |  120.7 TF (57.6% MFU@209.5) | FB=105.01ms (116.1TF) Muon=124.47ms (198.0TF) | VRAM= 20333 MiB
+  2048xL32xM512 B=6  C=512  K=8  (step=24576 B) | 1339.28 ms/st |   18.35 kB/s (1.59 GB/d) |  127.6 TF (60.9% MFU@209.5) | FB=149.37ms (122.4TF) Muon=124.93ms (197.3TF) | VRAM= 23646 MiB
+  2048xL32xM512 B=10 C=512  K=8  (step=40960 B) | 2091.78 ms/st |   19.58 kB/s (1.69 GB/d) |  128.3 TF (61.2% MFU@209.5) | FB=244.79ms (124.5TF) Muon=125.50ms (196.4TF) | VRAM= 30274 MiB
+  2048xL32xM512 B=16 C=256  K=4  (step=16384 B) |  937.73 ms/st |   17.47 kB/s (1.51 GB/d) |  130.5 TF (62.3% MFU@209.5) | FB=202.42ms (120.8TF) Muon=125.44ms (196.5TF) | VRAM= 28717 MiB
+  2048xL32xM512 B=4  C=1024 K=4  (step=16384 B) |  951.80 ms/st |   17.21 kB/s (1.49 GB/d) |  128.2 TF (61.2% MFU@209.5) | FB=205.90ms (118.2TF) Muon=126.00ms (195.6TF) | VRAM= 26081 MiB
 
 === PER-COMPONENT MICROSECOND BREAKDOWN (T1 2048xL32xM512, B=8, C=512, T=4096) ===
   Component                          | Calls/Tile | us/Call | ms/Tile | Est. Share
-  1D W_in GEMMs (fwd+dW+dX)          |         24 |  1506.5 |  36.155 |
-  2D W_in GEMMs (fwd+dW+dX)          |          8 |  1377.9 |  11.023 |
-  W_out + W_gu + W_down GEMMs        |         32 |  2155.0 |  68.960 |
-  mhc_post_pre_fwd_bf16 (D=2048!)    |         64 |   217.4 |  13.915 |
-  mhc_pre_post_bwd (Xn_nxt+interlv)  |         64 |   445.7 |  28.527 |
-  qfir_fwd_bf16 + DtoD (32x16)       |         32 |    11.5 |   0.369 |
-  qfir_bwd_f32 (64x32)               |         32 |    37.1 |   1.187 |
-  qglu_fwd + qglu_bwd_bf16           |         32 |    48.7 |   1.560 |
-  Static Engram (fwd+bwd+GEMMs)      |          8 |   269.2 |   2.153 |
-  quat_1d_fwd + bwd_fused            |         24 |   314.3 |   7.543 |
-  rtrl_q1d_fused_update (overlapped) |         24 |   307.3 |   7.375 |
-  2D Compact WY (all fwd+bwd)        |          8 |  1573.0 |  12.584 |
-    `- q2d_prep_fwd_wy               |          8 |   130.2 |   1.042 |
-    `- q2d_build_T_inv_L_and_QA      |          8 |   159.2 |   1.274 |
-    `- q2d_wy_fwd_fused              |          8 |   242.9 |   1.943 |
-    `- q2d_wy_bwd_fused              |          8 |   239.6 |   1.917 |
-    `- 2D 3x batched bwd GEMMs       |          8 |   295.8 |   2.367 |
-    `- q2d_bwd_slot_decay            |          8 |   299.4 |   2.395 |
-    `- q2d_chunk_prep_bwd            |          8 |    88.1 |   0.705 |
-  rtrl_q2d_chunk_fused (overlapped)  |          8 |   185.7 |   1.486 |
-  Born-Cayley k=4 + Hamilton-4 Head  |          1 |   557.7 |   0.558 |
+  1D W_in GEMMs (fwd+dW+dX)          |         24 |  1500.3 |  36.006 |
+  2D W_in GEMMs (fwd+dW+dX)          |          8 |  1373.1 |  10.985 |
+  W_out + W_gu + W_down GEMMs        |         32 |  2151.6 |  68.851 |
+  mhc_post_pre_fwd_bf16 (D=2048!)    |         64 |   217.3 |  13.908 |
+  mhc_pre_post_bwd (Xn_nxt+interlv)  |         64 |   445.2 |  28.494 |
+  qfir_fwd_bf16 + DtoD (32x16)       |         32 |    11.5 |   0.368 |
+  qfir_bwd_f32 (64x32)               |         32 |    37.0 |   1.184 |
+  qglu_fwd + qglu_bwd_bf16           |         32 |    48.1 |   1.539 |
+  Static Engram (fwd+bwd+GEMMs)      |          8 |   267.4 |   2.139 |
+  quat_1d_fwd + bwd_fused            |         24 |   297.4 |   7.138 |
+  rtrl_q1d_fused_update (overlapped) |         24 |   305.2 |   7.326 |
+  2D Compact WY (all fwd+bwd)        |          8 |  1571.5 |  12.572 |
+    `- q2d_prep_fwd_wy               |          8 |   130.1 |   1.041 |
+    `- q2d_build_T_inv_L_and_QA      |          8 |   158.6 |   1.269 |
+    `- q2d_wy_fwd_fused              |          8 |   242.3 |   1.938 |
+    `- q2d_wy_bwd_fused              |          8 |   238.1 |   1.905 |
+    `- 2D 3x batched bwd GEMMs       |          8 |   296.6 |   2.373 |
+    `- q2d_bwd_slot_decay            |          8 |   300.1 |   2.401 |
+    `- q2d_chunk_prep_bwd            |          8 |    88.2 |   0.706 |
+    `- q2d_readout_fwd + bwd         |          8 |   159.7 |   1.278 |
+  rtrl_q2d_chunk_fused (overlapped)  |          8 |   185.7 |   1.485 |
+  Born-Cayley k=4 + Hamilton-4 Head  |          1 |   556.3 |   0.556 |
   -----------------------------------+------------+---------+---------+
-  Sum of serialized components (incl. overlapped RTRL): 193.395 ms/tile
+  Sum of serialized components (incl. overlapped RTRL): 192.554 ms/tile
+  Exact T1 FLOPs (P=5648): GEMM=5.6513 GF/tok | 2D_WY=0.0438 GF/tok (0.77%) | RTRL_1D=0.2013 GF/tok | RTRL_2D=0.0545 GF/tok | Rec_Tot=0.2996 GF/tok (5.30%) | Muon=24.6502 TF/step
