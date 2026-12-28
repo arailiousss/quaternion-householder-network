@@ -1,0 +1,43 @@
+=== SmerkyG/RWKV7-Goose-1.4B-Pile-HF EVAL (mode=neutral, O(1) state=12.4MiB, 332B Pile) ===
+
+=== [A1] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Matched 16 x 4,096 B Windows) — RWKV7-Goose-1.4B ===
+  science_2026  : 0.8517 BPB  (toks=3174, w0=0.9447 w1=0.9042 w2=0.8579 w3=0.7000)
+  wiki_2025     : 0.7801 BPB  (toks=3466, w0=0.7351 w1=0.7917 w2=0.8105 w3=0.7831)
+  prose_rfc9700 : 0.6310 BPB  (toks=3890, w0=0.6303 w1=0.6377 w2=0.6731 w3=0.5829)
+  code_schedext : 0.6422 BPB  (toks=5726, w0=0.6536 w1=0.5619 w2=0.6486 w3=0.7047)
+  MEAN (64 KiB) : 0.7262 BPB
+
+=== [A2] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Continuous 4 x 16,384 B Zero-Reset) — RWKV7-Goose-1.4B ===
+  science_2026  : 0.8050 BPB  ([0..4K)=0.9418  [4K..8K)=0.8471  [8K..16K)=0.7155)
+  wiki_2025     : 0.7388 BPB  ([0..4K)=0.7310  [4K..8K)=0.7315  [8K..16K)=0.7464)
+  prose_rfc9700 : 0.5828 BPB  ([0..4K)=0.6299  [4K..8K)=0.5988  [8K..16K)=0.5512)
+  code_schedext : 0.5541 BPB  ([0..4K)=0.6503  [4K..8K)=0.4492  [8K..16K)=0.5584)
+  MEAN (16KB)   : 0.6702 BPB  ([0..4K)=0.7382  [4K..8K)=0.6567  [8K..16K)=0.6429)
+  [proc2000 progress 500/2000]
+  [proc2000 progress 1000/2000]
+  [proc2000 progress 1500/2000]
+  [proc2000 progress 2000/2000]
+
+=== [B] 2,000-ITEM PROCEDURAL STRUCTURAL & MEMORY SUITE — RWKV7-Goose-1.4B ===
+  NESTING:dyck  :  209/250  =  83.60%  [95% CI 78.51%, 87.67%] | margin +1.039 +/- 0.150 bits/B
+  NESTING:json  :  231/250  =  92.40%  [95% CI 88.44%, 95.08%] | margin +1.802 +/- 0.193 bits/B
+  NESTING:xml   :  240/250  =  96.00%  [95% CI 92.79%, 97.81%] | margin +0.272 +/- 0.027 bits/B
+  NESTING:code  :  217/250  =  86.80%  [95% CI 82.04%, 90.44%] | margin +1.128 +/- 0.136 bits/B
+  NESTING ALL   :  897/1000 =  89.70%  [95% CI 87.66%, 91.43%] | margin +1.060 +/- 0.078 bits/B
+  OVERWRITE:pin :  124/125  =  99.20%  [95% CI 95.61%, 99.86%] | margin +0.510 +/- 0.040 bits/B
+  OVERWRITE:cty :  121/125  =  96.80%  [95% CI 92.06%, 98.75%] | margin +0.500 +/- 0.054 bits/B
+  OVERWRITE:clr :  121/125  =  96.80%  [95% CI 92.06%, 98.75%] | margin +0.307 +/- 0.033 bits/B
+  OVERWRITE:cod :  113/125  =  90.40%  [95% CI 83.97%, 94.42%] | margin +0.355 +/- 0.057 bits/B
+  OVERWRITE ALL :  479/500  =  95.80%  [95% CI 93.66%, 97.24%] | margin +0.418 +/- 0.025 bits/B
+  ICL:bind      :  188/250  =  75.20%  [95% CI 69.49%, 80.14%] | margin +0.276 +/- 0.045 bits/B
+  ICL:induct    :  184/250  =  73.60%  [95% CI 67.81%, 78.68%] | margin +0.313 +/- 0.060 bits/B
+  ICL ALL       :  372/500  =  74.40%  [95% CI 70.40%, 78.03%] | margin +0.294 +/- 0.038 bits/B
+  OVERALL 2000  : 1748/2000 =  87.40%  [95% CI 85.87%, 88.78%] | margin +0.708 +/- 0.043 bits/B
+  [lambada progress 1000] ppl=4.73 acc=67.10%
+  [lambada progress 2000] ppl=4.61 acc=67.60%
+  [lambada progress 3000] ppl=4.67 acc=67.27%
+  [lambada progress 4000] ppl=4.73 acc=67.48%
+  [lambada progress 5000] ppl=4.79 acc=67.12%
+
+=== [C] OFFICIAL LAMBADA-OPENAI (n=5153) — RWKV7-Goose-1.4B ===
+  ppl = 4.80 | acc = 3453/5153 = 67.01% [95% CI 65.71%, 68.28%] | target_bpb = 0.3388

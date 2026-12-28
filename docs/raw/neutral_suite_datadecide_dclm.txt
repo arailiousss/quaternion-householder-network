@@ -1,0 +1,32 @@
+=== DataDecide-DCLM-1B@step2500 EVAL (arch=olmo1, mode=neutral) ===
+
+=== [A1] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Matched 16 x 4,096 B Windows) — DataDecide-DCLM-1B@step2500 ===
+  science_2026  : 1.1428 BPB  (toks=3174, w0=1.2071 w1=1.1998 w2=1.1557 w3=1.0085)
+  wiki_2025     : 1.0060 BPB  (toks=3466, w0=0.9484 w1=1.0352 w2=1.0252 w3=1.0152)
+  prose_rfc9700 : 0.8829 BPB  (toks=3890, w0=0.8412 w1=0.9568 w2=0.9024 w3=0.8313)
+  code_schedext : 1.2159 BPB  (toks=5726, w0=1.2658 w1=1.0937 w2=1.1900 w3=1.3139)
+  MEAN (64 KiB) : 1.0619 BPB
+  [proc2000 progress 500/2000]
+  [proc2000 progress 1000/2000]
+  [proc2000 progress 1500/2000]
+  [proc2000 progress 2000/2000]
+
+=== [B] 2,000-ITEM PROCEDURAL STRUCTURAL & MEMORY SUITE — DataDecide-DCLM-1B@step2500 ===
+  NESTING:dyck  :  155/250  =  62.00%  [95% CI 55.84%, 67.79%] | margin +0.480 +/- 0.170 bits/B
+  NESTING:json  :  127/250  =  50.80%  [95% CI 44.64%, 56.94%] | margin +0.133 +/- 0.130 bits/B
+  NESTING:xml   :  155/250  =  62.00%  [95% CI 55.84%, 67.79%] | margin +0.117 +/- 0.030 bits/B
+  NESTING:code  :  151/250  =  60.40%  [95% CI 54.22%, 66.26%] | margin +0.238 +/- 0.105 bits/B
+  NESTING ALL   :  588/1000 =  58.80%  [95% CI 55.72%, 61.81%] | margin +0.242 +/- 0.061 bits/B
+  OVERWRITE:pin :   81/125  =  64.80%  [95% CI 56.10%, 72.62%] | margin +0.213 +/- 0.078 bits/B
+  OVERWRITE:cty :   87/125  =  69.60%  [95% CI 61.05%, 76.98%] | margin +0.238 +/- 0.081 bits/B
+  OVERWRITE:clr :   43/125  =  34.40%  [95% CI 26.65%, 43.08%] | margin -0.108 +/- 0.038 bits/B
+  OVERWRITE:cod :   26/125  =  20.80%  [95% CI 14.61%, 28.73%] | margin -0.364 +/- 0.085 bits/B
+  OVERWRITE ALL :  237/500  =  47.40%  [95% CI 43.06%, 51.78%] | margin -0.005 +/- 0.042 bits/B
+  ICL:bind      :  125/250  =  50.00%  [95% CI 43.85%, 56.15%] | margin +0.025 +/- 0.070 bits/B
+  ICL:induct    :  169/250  =  67.60%  [95% CI 61.57%, 73.10%] | margin +0.204 +/- 0.062 bits/B
+  ICL ALL       :  294/500  =  58.80%  [95% CI 54.43%, 63.03%] | margin +0.115 +/- 0.047 bits/B
+  OVERALL 2000  : 1119/2000 =  55.95%  [95% CI 53.76%, 58.11%] | margin +0.148 +/- 0.035 bits/B
+  [lambada progress 1000] ppl=28.45 acc=33.80%
+
+=== [C] OFFICIAL LAMBADA-OPENAI (n=1000) — DataDecide-DCLM-1B@step2500 ===
+  ppl = 28.45 | acc = 338/1000 = 33.80% [95% CI 30.94%, 36.79%] | target_bpb = 0.7201

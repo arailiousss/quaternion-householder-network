@@ -1,0 +1,32 @@
+=== Nekochu/nanochat-d24@pt EVAL (mode=neutral, ve_scale=3.00, qk_scale=1.15, bos=0) ===
+
+=== [A1] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Matched 16 x 4,096 B Windows) — NanoChat-d24@pt ===
+  science_2026  : 1.1437 BPB  (toks=3314, w0=1.1972 w1=1.1699 w2=1.1895 w3=1.0182)
+  wiki_2025     : 0.9677 BPB  (toks=3527, w0=0.9206 w1=0.9877 w2=0.9937 w3=0.9687)
+  prose_rfc9700 : 0.9630 BPB  (toks=4362, w0=0.8993 w1=1.0120 w2=1.0298 w3=0.9111)
+  code_schedext : 1.2408 BPB  (toks=6771, w0=1.2657 w1=1.1421 w2=1.2039 w3=1.3514)
+  MEAN (64 KiB) : 1.0788 BPB
+  [proc2000 progress 500/2000]
+  [proc2000 progress 1000/2000]
+  [proc2000 progress 1500/2000]
+  [proc2000 progress 2000/2000]
+
+=== [B] 2,000-ITEM PROCEDURAL STRUCTURAL & MEMORY SUITE — NanoChat-d24@pt ===
+  NESTING:dyck  :  188/250  =  75.20%  [95% CI 69.49%, 80.14%] | margin +0.520 +/- 0.096 bits/B
+  NESTING:json  :  240/250  =  96.00%  [95% CI 92.79%, 97.81%] | margin +0.816 +/- 0.077 bits/B
+  NESTING:xml   :  185/250  =  74.00%  [95% CI 68.23%, 79.04%] | margin +0.060 +/- 0.011 bits/B
+  NESTING:code  :  210/250  =  84.00%  [95% CI 78.95%, 88.02%] | margin +0.507 +/- 0.070 bits/B
+  NESTING ALL   :  823/1000 =  82.30%  [95% CI 79.81%, 84.54%] | margin +0.476 +/- 0.039 bits/B
+  OVERWRITE:pin :  114/125  =  91.20%  [95% CI 84.93%, 95.02%] | margin +0.199 +/- 0.026 bits/B
+  OVERWRITE:cty :  125/125  = 100.00%  [95% CI 97.02%, 100.00%] | margin +0.423 +/- 0.029 bits/B
+  OVERWRITE:clr :   94/125  =  75.20%  [95% CI 66.95%, 81.94%] | margin +0.099 +/- 0.022 bits/B
+  OVERWRITE:cod :   22/125  =  17.60%  [95% CI 11.92%, 25.21%] | margin -0.160 +/- 0.031 bits/B
+  OVERWRITE ALL :  355/500  =  71.00%  [95% CI 66.87%, 74.81%] | margin +0.140 +/- 0.023 bits/B
+  ICL:bind      :  154/250  =  61.60%  [95% CI 55.44%, 67.41%] | margin +0.065 +/- 0.030 bits/B
+  ICL:induct    :  192/250  =  76.80%  [95% CI 71.19%, 81.60%] | margin +0.187 +/- 0.034 bits/B
+  ICL ALL       :  346/500  =  69.20%  [95% CI 65.02%, 73.09%] | margin +0.126 +/- 0.023 bits/B
+  OVERALL 2000  : 1524/2000 =  76.20%  [95% CI 74.28%, 78.02%] | margin +0.304 +/- 0.023 bits/B
+  [lambada progress 1000] ppl=40.57 acc=42.00%
+
+=== [C] OFFICIAL LAMBADA-OPENAI (n=1000) — NanoChat-d24@pt ===
+  ppl = 40.57 | acc = 420/1000 = 42.00% [95% CI 38.98%, 45.08%] | target_bpb = 0.7964

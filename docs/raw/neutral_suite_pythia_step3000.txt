@@ -1,0 +1,36 @@
+=== PYTHIA-1B-DEDUPED EVAL (pythia-1b-deduped@step3000, mode=neutral) ===
+
+=== [A1] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Matched 16 x 4,096 B Windows) — pythia-1b-deduped@step3000 ===
+  science_2026  : 1.1061 BPB  (toks=3174, w0=1.2230 w1=1.1838 w2=1.0569 w3=0.9605)
+  wiki_2025     : 1.0832 BPB  (toks=3466, w0=1.0410 w1=1.0860 w2=1.1138 w3=1.0918)
+  prose_rfc9700 : 0.9059 BPB  (toks=3890, w0=0.8823 w1=0.9633 w2=0.9368 w3=0.8412)
+  code_schedext : 0.9699 BPB  (toks=5726, w0=0.9989 w1=0.8614 w2=0.9813 w3=1.0378)
+  MEAN (64 KiB) : 1.0162 BPB
+  [proc2000 progress 500/2000]
+  [proc2000 progress 1000/2000]
+  [proc2000 progress 1500/2000]
+  [proc2000 progress 2000/2000]
+
+=== [B] 2,000-ITEM PROCEDURAL STRUCTURAL & MEMORY SUITE — pythia-1b-deduped@step3000 ===
+  NESTING:dyck  :  182/250  =  72.80%  [95% CI 66.97%, 77.94%] | margin +0.810 +/- 0.178 bits/B
+  NESTING:json  :  192/250  =  76.80%  [95% CI 71.19%, 81.60%] | margin +0.527 +/- 0.108 bits/B
+  NESTING:xml   :  184/250  =  73.60%  [95% CI 67.81%, 78.68%] | margin +0.155 +/- 0.030 bits/B
+  NESTING:code  :  199/250  =  79.60%  [95% CI 74.17%, 84.13%] | margin +0.781 +/- 0.116 bits/B
+  NESTING ALL   :  757/1000 =  75.70%  [95% CI 72.95%, 78.26%] | margin +0.568 +/- 0.062 bits/B
+  OVERWRITE:pin :   76/125  =  60.80%  [95% CI 52.04%, 68.91%] | margin +0.129 +/- 0.087 bits/B
+  OVERWRITE:cty :  107/125  =  85.60%  [95% CI 78.38%, 90.69%] | margin +0.406 +/- 0.055 bits/B
+  OVERWRITE:clr :   27/125  =  21.60%  [95% CI 15.29%, 29.60%] | margin -0.417 +/- 0.078 bits/B
+  OVERWRITE:cod :   43/125  =  34.40%  [95% CI 26.65%, 43.08%] | margin -0.229 +/- 0.087 bits/B
+  OVERWRITE ALL :  253/500  =  50.60%  [95% CI 46.23%, 54.96%] | margin -0.028 +/- 0.048 bits/B
+  ICL:bind      :  146/250  =  58.40%  [95% CI 52.21%, 64.34%] | margin +0.073 +/- 0.046 bits/B
+  ICL:induct    :  189/250  =  75.60%  [95% CI 69.91%, 80.51%] | margin +0.366 +/- 0.072 bits/B
+  ICL ALL       :  335/500  =  67.00%  [95% CI 62.76%, 70.98%] | margin +0.219 +/- 0.045 bits/B
+  OVERALL 2000  : 1345/2000 =  67.25%  [95% CI 65.16%, 69.27%] | margin +0.332 +/- 0.037 bits/B
+  [lambada progress 1000] ppl=44.22 acc=32.40%
+  [lambada progress 2000] ppl=44.19 acc=31.95%
+  [lambada progress 3000] ppl=46.47 acc=31.37%
+  [lambada progress 4000] ppl=46.10 acc=31.88%
+  [lambada progress 5000] ppl=44.31 acc=31.90%
+
+=== [C] OFFICIAL LAMBADA-OPENAI (n=5153) — pythia-1b-deduped@step3000 ===
+  ppl = 44.00 | acc = 1647/5153 = 31.96% [95% CI 30.70%, 33.25%] | target_bpb = 0.8173

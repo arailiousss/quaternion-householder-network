@@ -1,0 +1,38 @@
+Loaded QHN T1 checkpoint (opt_step=222852, params=931987456)
+
+=== [A1] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Matched 16 x 4,096 B Windows) — QHN T1 (opt=222852) ===
+  science_2026  : 1.0662 BPB  (w0=1.1334 w1=1.1217 w2=1.0730 w3=0.9366)
+  wiki_2025     : 1.2282 BPB  (w0=1.1425 w1=1.2433 w2=1.2869 w3=1.2402)
+  prose_rfc9700 : 0.9984 BPB  (w0=0.9588 w1=1.0663 w2=1.0068 w3=0.9618)
+  code_schedext : 1.1180 BPB  (w0=1.1145 w1=1.0085 w2=1.0969 w3=1.2521)
+  MEAN (64 KiB) : 1.1027 BPB
+
+=== [A2] 64 KiB POST-CUTOFF NEUTRAL CORPUS (Continuous 4 x 16,384 B Zero-Reset Streaming) — QHN T1 (opt=222852) ===
+  science_2026  : 1.0439 BPB  ([0..4K)=1.1334  [4K..8K)=1.1007  [8K..16K)=0.9708)
+  wiki_2025     : 1.2009 BPB  ([0..4K)=1.1425  [4K..8K)=1.2097  [8K..16K)=1.2257)
+  prose_rfc9700 : 0.9518 BPB  ([0..4K)=0.9588  [4K..8K)=1.0230  [8K..16K)=0.9127)
+  code_schedext : 1.0556 BPB  ([0..4K)=1.1145  [4K..8K)=0.9203  [8K..16K)=1.0937)
+  MEAN (16KB)   : 1.0630 BPB  ([0..4K)=1.0873  [4K..8K)=1.0634  [8K..16K)=1.0507)
+Loaded QHN T1 checkpoint (opt_step=222852, params=931987456)
+
+=== [B] 2,000-ITEM PROCEDURAL STRUCTURAL & MEMORY SUITE — QHN T1 (opt=222852) ===
+  NESTING:dyck  :  208/250  =  83.20%  [95% CI 78.07%, 87.32%] | margin +0.984 +/- 0.132 bits/B
+  NESTING:json  :  233/250  =  93.20%  [95% CI 89.38%, 95.71%] | margin +1.193 +/- 0.142 bits/B
+  NESTING:xml   :  130/250  =  52.00%  [95% CI 45.82%, 58.12%] | margin +0.067 +/- 0.030 bits/B
+  NESTING:code  :  227/250  =  90.80%  [95% CI 86.57%, 93.79%] | margin +0.976 +/- 0.091 bits/B
+  NESTING ALL   :  798/1000 =  79.80%  [95% CI 77.20%, 82.17%] | margin +0.805 +/- 0.060 bits/B
+  OVERWRITE:pin :  117/125  =  93.60%  [95% CI 87.88%, 96.72%] | margin +0.647 +/- 0.071 bits/B
+  OVERWRITE:cty :   88/125  =  70.40%  [95% CI 61.89%, 77.70%] | margin +0.071 +/- 0.035 bits/B
+  OVERWRITE:clr :   52/125  =  41.60%  [95% CI 33.34%, 50.36%] | margin -0.024 +/- 0.080 bits/B
+  OVERWRITE:cod :   65/125  =  52.00%  [95% CI 43.31%, 60.57%] | margin +0.042 +/- 0.098 bits/B
+  OVERWRITE ALL :  322/500  =  64.40%  [95% CI 60.11%, 68.47%] | margin +0.184 +/- 0.044 bits/B
+  ICL:bind      :  142/250  =  56.80%  [95% CI 50.60%, 62.79%] | margin +0.027 +/- 0.037 bits/B
+  ICL:induct    :  125/250  =  50.00%  [95% CI 43.85%, 56.15%] | margin -0.009 +/- 0.052 bits/B
+  ICL ALL       :  267/500  =  53.40%  [95% CI 49.02%, 57.73%] | margin +0.009 +/- 0.032 bits/B
+  OVERALL 2000  : 1387/2000 =  69.35%  [95% CI 67.29%, 71.33%] | margin +0.451 +/- 0.037 bits/B
+Loaded QHN T1 checkpoint (opt_step=232852, params=931987456)
+  [lambada progress 1000/1000] ppl_full=115.17 acc_full=18.10% acc_word=18.70%
+
+=== [C] OFFICIAL LAMBADA-OPENAI (n=1000) — QHN T1 (opt=232852) ===
+  Exact P(" " + word | ctx) : ppl = 115.17 | acc = 181/1000 = 18.10% [95% CI 15.84%, 20.61%] | bpb = 1.0208
+  Given space P(word | ctx+" "): ppl = 97.11 | acc = 187/1000 = 18.70% [95% CI 16.40%, 21.23%]

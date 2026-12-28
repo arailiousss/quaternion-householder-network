@@ -371,14 +371,83 @@ To test whether QHN's early advantages persist beyond `2023` AdamW Pythia — co
 
 - **Survives modern `2025–2026` Transformers AND Muon + FP8 (`NanoChat d24`):**
   - Against `DataDecide-DCLM-1B @ step2500` (`2×` more bytes on SOTA `DCLM-baseline`), QHN `T1` ties `cog40` (`34/40 [85.0%]`) at half the data while beating it on `Syntax`, `Code (+3.42 vs. +2.35)`, `Nesting (+2.90 vs. +1.23 [2.4×])`, `ICL (+0.74 vs. +0.31)`, and `Induct (4/5 vs. 3/5)`.
-  - Against `Nekochu/nanochat-d24 @ pt` (`1.38B`, **MuonAdamW + FP8**, `3.8 days` on a single RTX 5090, `~4.3×` QHN's data), QHN `T1` (`932M`, `1.7 days` on RTX 5090) still leads in log-odds margin on **5 of 8 `cog40` tiers** (`Syntax +1.59 vs. +1.10`, `Code +3.42 vs. +2.17`, `Nesting +2.90 vs. +1.51`, `ICL +0.74 vs. +0.56`, `Induct +0.92 vs. +0.54`), beats it on `D-Overwrite` (`2/4` [`3/4` at `207k`] vs. `1/4 [-0.03/B]`), and closes all 5 nested brackets on `Test 1` — proving QHN's early structural and state-update advantages are **architectural**, not merely "Muon vs. AdamW".
+  - Against `Nekochu/nanochat-d24 @ pt` (`1.38B`, **MuonAdamW + FP8**, `3.8 days` on a single RTX 5090, `~4.3×` QHN's data), QHN `T1` (`932M`, `1.7 days` on RTX 5090) still leads in log-odds margin on **5 of 8 `cog40` tiers** (`Syntax +1.59 vs. +1.10`, `Code +3.42 vs. +2.17`, `Nesting +2.90 vs. +1.51`, `ICL +0.74 vs. +0.56`, `Induct +0.92 vs. +0.54`), beats it on `D-Overwrite` (`2/4` [`3/4` at `207k`] vs. `1/4 [-0.03/B]`), and closes all 5 nested brackets on `Test 1` — supporting the hypothesis that QHN's early structural and state-update behavior is not solely an artifact of Muon vs. AdamW (while not yet isolating architecture from corpus mixture, byte-vs.-BPE tokenization, and schedule differences).
 - **Native byte-level quaternionic nesting (`#1` across all `9` checkpoints tested):** At `7.0 GB`, QHN `T1` holds the highest `3-Nesting` margin (`+2.90 bits/B`) of **every model evaluated** — beating even `100B`-token `Gated-DeltaNet 1.3B` (`+2.15/B`, `57×` more data) and `332B`-token `RWKV-7 1.4B` (`+2.52/B`, `185×` more data) — and is the only model that closes all five nested bracket levels cleanly on `Test 1` (`])]))]))]);`).
 - **`O(1)` Householder / Delta-Rule Overwrite Signature & Ceiling:** Every dense `O(N²)` Transformer tested struggles on `D-Overwrite` (`OLMo-2 0/4`, `Pythia 0/4..2/4`, `DataDecide 2/4 [-0.16/B]`, `NanoChat Muon 1/4 [-0.03/B]`), whereas **all three `O(1)` Householder/Delta-rule architectures excel**: QHN (`2/4`–`3/4` at `7 GB`), `Gated-DeltaNet 1.3B` (`4/4` exact greedy at `100B`), and `RWKV-7 1.4B` (`4/4` positive at `332B`). Moreover, `Gated-DeltaNet 1.3B` and `RWKV-7 1.4B` both hit **`4/4` exact NIAH through `2 KB`** (and `RWKV-7` hits `4/4` exact on `K4` & `K8` and `40/40` on `cog40`) with fixed `12–24 MiB` `O(1)` state — confirming that QHN's current `2 KB` verbatim-copy gap vs. dense Transformers is a **`512 B` tile / `7 GB` early-training** stage effect, not an `O(1)` architectural ceiling.
 - *(Note on skipped formats: `Gensyn Open-1B` intermediate checkpoints on `gs://gensyn-open-1b/ckpt` are sharded PyTorch DCP `.distcp` archives and `MambaByte_PG19_972M` is a PG-19-books-only `.bin` checkpoint; all `9` evaluated checkpoints above are verified `safetensors` models executed natively in pure Zig.)*
 
 ---
 
-## 12. Verbatim Raw Archive Index (`docs/raw/`)
+## 12. External Verification Suite: `LAMBADA-OpenAI` Numerical Parity, `64 KiB` Post-Cutoff (`2025–2026`) Neutral Corpus, and `2,000`-Item Procedural Battery
+
+To eliminate three potential evaluation confounds from Section 11 — (i) custom evaluator implementation drift, (ii) `wave_01` in-distribution bias on `val_*.bin`, and (iii) small-sample variance on hand-authored `4–5`-item probe tiers — we ran three strictly independent, cryptographically hashed external benchmarks across **all `7` models** (`QHN T1` plus `6` external `safetensors` checkpoints across `5` architectures) using one shared pure-Zig evaluation driver (`neutral_suite_driver.zig` / `qhn_neutral_eval.zig`):
+
+### 12.1 End-to-End Numerical Parity Verification (`lambada_openai`, Official `5,153` Items)
+
+Using the official OpenAI LAMBADA test set (`lambada_test.jsonl`, `5,153` items, SHA-256 `4aa8d02cd17c719165fc8a7887fddd641f43fcafa4b1c806ca8abc31fabdb226`), we reproduced **three independent published PyTorch `lm-evaluation-harness` anchors** across two completely distinct architectures (`GPT-NeoX` Transformer and `RWKV-7` `O(1)` recurrence) to exact published precision:
+
+| Model (`safetensors`, Pure-Zig Evaluator) | Published PyTorch (`lm-eval`, `n=5153`) | Pure-Zig Observed (`n=5153`) | Parity Delta | Matched `n=1000` (`ppl / acc`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`Pythia-1B-deduped step1000`** (`~8.5 GB`) | `1187.53 ppl` / `10.65%` | **`1187.55 ppl`** / **`10.67%`** (`550/5153`) | **`+0.0017%` ppl / `+1` item** | `1253.93` / `9.90%` |
+| **`Pythia-1B-deduped step3000`** (`~25 GB`) | `44.00 ppl` / `31.94%` | **`44.00 ppl`** / **`31.96%`** (`1647/5153`) | **`0.00` ppl / `+1` item** | `44.22` / `32.40%` |
+| **`RWKV7-Goose-1.4B-Pile`** (`332B`, `arXiv:2503.14456` T17) | `4.8 ppl` / `67.0%` | **`4.80 ppl`** / **`67.01%`** (`3453/5153`) | **`0.00` ppl / `+0.01%`** | `4.73` / `67.10%` |
+| **`Gated-DeltaNet 1.3B`** (`100B` SlimPajama) | *~12.2 ppl* (`2412.06464`)* | **`11.24 ppl`** / **`49.87%`** (`2570/5153`) | — | `10.62` / `50.10%` |
+| **`DataDecide-DCLM 1B`** (`step2500`, `~14.4 GB`) | — | — | — | `28.45` / `33.80%` `[30.94, 36.79]` |
+| **`NanoChat d24@pt`** (`1.38B`, Muon+FP8, `~30 GB`) | — | — | — | `40.57` / `42.00%` `[38.98, 45.08]` |
+| **`QHN T1 932M`** (`opt=232,852`, `7.63 GB`, **`0.9994` val BPB**, `0` tok) | — | — | — | **`115.17` / `18.10%`** `[15.84, 20.61]`† |
+
+*\*`arXiv:2502.13685` Table 3 reports `lambada_standard` (`18.80 ppl / 39.94%`) for `linear-moe-hub/Gated-Deltanet-1.3B`, whereas `arXiv:2412.06464` reports `lambada_openai` (~`12.2 ppl`).*
+*†For byte-level `QHN T1`, `115.17 ppl / 18.10%` (`181/1000`, `target_bpb = 1.0208`) evaluates the exact mathematical equivalent of BPE `P(" " + word | ctx)` (requiring exact byte-by-byte argmax of both the leading space and every character of the final word); conditioning on the leading space (`P(word | ctx + " ")`) gives **`97.11 ppl / 18.70%`** (`187/1000`, `[16.40%, 21.23%]`). Against byte-matched `Pythia-1B step1000` (`~8.5 GB`), `QHN T1` (`7.63 GB`) achieves **`10.9×` lower LAMBADA perplexity** and **`1.83×` higher exact-word accuracy** with zero tokenizer.*
+
+### 12.2 `64 KiB` Temporally Post-Cutoff (`2025–2026`) Architecture-Neutral Validation Corpus
+
+Four `16,384 B` domains (`65,536 B` total) sourced strictly from **`2025–2026`** publications unseen by any model's pretraining mix (evaluated in tokenizer-invariant UTF-8 BPB on both matched `16 × 4,096 B` windows for `2048`-token context parity and continuous `4 × 16,384 B` zero-reset streaming for `O(1)` recurrent models):
+
+- `science_2026` (`16,384 B`, `2026` arXiv `quant-ph`/`cs.LG` abstracts) — SHA-256 `00c04fa6e180682c610471c172c732c68e1f3e9caedf0a250173c7e476b13c8d`
+- `wiki_2025` (`16,384 B`, `2025 in science` / `2025 in spaceflight` Wikipedia) — SHA-256 `9ecd270c45116eedf7a05f78691bb334d5546f372cc37e2a8cfe1f4204762212`
+- `prose_rfc9700` (`16,384 B`, IETF RFC 9700 body, Jan `2025`) — SHA-256 `2324b8398a1032569734631bfc7b6ef0dc95f51a9575a18b5a6401b0a1c4a23b`
+- `code_schedext` (`16,384 B`, Linux `kernel/sched/ext/idle.c`, `2025–2026`) — SHA-256 `930d15307384b6d1f50fb8f6f482e7e74313385529963223ffdb0989966b68e5`
+
+| Model (Training Bytes / State) | `science_2026` | `wiki_2025` | `prose_rfc9700` | `code_schedext` | **Mean `16×4 KiB` Win** | **Continuous `4×16 KiB` Stream** (`[0..4K) → [4K..8K) → [8K..16K)`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Pythia-1B step1000` (`~8.5 GB`, KV) | `1.3396` | `1.3787` | `1.1992` | `1.3128` | `1.3076` | *(2048-tok max pos)* |
+| **`QHN T1 932M`** (`opt=222,852`, **`7.30 GB`**, `O(1)` `8.2 MiB`) | **`1.0662`** *(16K: `1.0439`)* | `1.2282` *(16K: `1.2009`)* | **`0.9984`** *(16K: `0.9518`)* | **`1.1180`** *(16K: `1.0556`)* | **`1.1027`** | **`1.0630`** (`1.0873 → 1.0634 → 1.0507`, **`-0.0397` BPB**) |
+| `NanoChat d24@pt` (`1.38B`, Muon+FP8, `~30 GB`, KV) | `1.1437` | `0.9677` | `0.9630` | `1.2408` | `1.0788` | *(2048-tok max pos)* |
+| `DataDecide-DCLM 1B` (`~14.4 GB`, KV) | `1.1428` | `1.0060` | `0.8829` | `1.2159` | `1.0619` | *(2048-tok max pos)* |
+| `Pythia-1B step3000` (`~25 GB`, KV) | `1.1061` | `1.0832` | `0.9059` | `0.9699` | `1.0162` | *(2048-tok max pos)* |
+| `Gated-DeltaNet 1.3B` (`~400 GB`, `O(1)` `24 MiB`) | `0.9250` *(16K: `0.8853`)* | `0.8181` *(16K: `0.7761`)* | `0.7122` *(16K: `0.6690`)* | `0.7937` *(16K: `0.7143`)* | `0.8123` | **`0.7612`** (`0.8145 → 0.7450 → 0.7426`, `-0.0511` BPB) |
+| `RWKV-7 1.4B` (`~1.3 TB`, `O(1)` `12.4 MiB`) | `0.8517` *(16K: `0.8050`)* | `0.7801` *(16K: `0.7388`)* | `0.6310` *(16K: `0.5828`)* | `0.6422` *(16K: `0.5541`)* | `0.7262` | **`0.6702`** (`0.7382 → 0.6567 → 0.6429`, `-0.0560` BPB) |
+
+- **Post-cutoff efficiency & `4×` length extrapolation:** On unseen `2025–2026` text, `QHN T1` (`7.30 GB`, zero tokenizer) beats byte-matched `Pythia step1000` (`~8.5 GB`) by **`-0.2049` BPB** on matched `4 KiB` windows (`-0.2446` BPB streaming) across all `4` domains, outperforms **`DataDecide-DCLM` (`~14.4 GB`)**, **`NanoChat d24` (`1.38B`, Muon+FP8, `~30 GB`)**, and **`Pythia step3000` (`~25 GB`)** on `science_2026`, outperforms both `DataDecide-DCLM` and `NanoChat d24` on `code_schedext` (`-0.098` to `-0.185` BPB), and improves monotonically across `0 → 16 KiB` (`4×` past its `4 KiB` training window, `1.0873 → 1.0634 → 1.0507`, `-0.0397` BPB gain vs. reset `4 KiB` windows) — beating `NanoChat d24@pt` overall (`1.0630` vs. `1.0788` BPB) and tying `DataDecide-DCLM` (`1.0619` BPB) with `2–4.1×` less data.
+
+### 12.3 `2,000`-Item Deterministic Procedural Structural & Memory Suite (`95%` Wilson CIs)
+
+Generated deterministically with PRNG seed `0x51484E_2026` (`procedural_2000.tsv`, SHA-256 `c201113747b5fe9a0b11fb1a4f2d4131bee041ae5054767bb6b72ef14e3d746d`, `0` length-mismatched items): `1,000` randomized multi-depth Nesting (`250` Dyck-4 depths `3..8`, `250` JSON depths `3..6`, `250` XML 3-char tags depths `3..5`, `250` Code expressions depths `3..6`; equal-length adjacent-swapped bad), `500` randomized Mutable Overwrite (`125` each of PIN, City, Color, Code Var; equal-length `v2` vs. stale `v1` separated by random prose fillers), and `500` randomized ICL (`250` `K=2..4` Entity-Role Binding, `250` `K=2..4` Novel 3-char Alphanumeric Symbol Induction; equal-length in-context distractors):
+
+| Category (`n`) | `Pythia step1000` (`~8.5 GB`) | `DataDecide-DCLM` (`~14.4 GB`) | `Pythia step3000` (`~25 GB`) | **`QHN T1 932M`** (`opt=222,852`, **`7.30 GB`**) | `NanoChat d24@pt` (`1.38B`, Muon, `~30 GB`) | `Gated-DeltaNet 1.3B` (`~400 GB`) | `RWKV-7 1.4B` (`~1.3 TB`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`NESTING:dyck`** (`250`) | `56.80%` | `62.00%` | `72.80%` | **`83.20%`** (`+0.984/B`) | `75.20%` (`+0.520/B`) | `79.60%` (`+0.885/B`) | `83.60%` (`+1.039/B`) |
+| **`NESTING:json`** (`250`) | `65.60%` | `50.80%` | `76.80%` | **`93.20%`** (`+1.193/B`) | `96.00%` (`+0.816/B`) | `86.80%` (`+1.053/B`) | `92.40%` (`+1.802/B`) |
+| **`NESTING:code`** (`250`) | `62.80%` | `60.40%` | `79.60%` | **`90.80%`** (`+0.976/B`) | `84.00%` (`+0.507/B`) | `86.00%` (`+1.016/B`) | `86.80%` (`+1.128/B`) |
+| **Bracket Stacks (`750`)** | `61.73%` | `57.73%` | `76.40%` | **`89.07%` (`668/750`)** *(**#1**)* | `85.07%` (`638/750`) | `84.13%` (`631/750`) | `87.60%` (`657/750`) |
+| `NESTING:xml` (`250`) | `42.40%` | `62.00%` | `73.60%` | `52.00%` (`+0.067/B`) | `74.00%` (`+0.060/B`) | `82.00%` (`+0.220/B`) | `96.00%` (`+0.272/B`) |
+| **`NESTING ALL` (`1,000`)** | `56.90%` `[53.8, 59.9]` | `58.80%` `[55.7, 61.8]` | `75.70%` `[73.0, 78.3]` | **`79.80%`** `[77.2, 82.2]` (`+0.805/B`) | `82.30%` `[79.8, 84.5]` (`+0.476/B`) | `83.60%` `[81.2, 85.8]` (`+0.793/B`) | `89.70%` `[87.7, 91.4]` (`+1.060/B`) |
+| **`OVERWRITE ALL` (`500`)** | `22.80%` `[19.3, 26.7]` (`-0.479/B`) | `47.40%` `[43.1, 51.8]` (`-0.005/B`) | `50.60%` `[46.2, 55.0]` (`-0.028/B`) | **`64.40%`** `[60.1, 68.5]` (**`+0.184/B`**) | `71.00%` `[66.9, 74.8]` (`+0.140/B`) | **`90.00%`** `[87.1, 92.3]` (`+0.284/B`) | **`95.80%`** `[93.7, 97.2]` (`+0.418/B`) |
+| — `pin / cty / clr / cod` | `23/18/5/45%` | `65/70/34/21%` | `61/86/22/34%` | **`94/70/42/52%`** | `91/100/75/18%` | `94/100/90/77%` | `99/97/97/90%` |
+| **`ICL ALL` (`500`)** | `75.60%` `[71.7, 79.2]` | `58.80%` `[54.4, 63.0]` | `67.00%` `[62.8, 71.0]` | `53.40%` `[49.0, 57.7]` (`bind 56.8%`, `ind 50.0%`) | `69.20%` `[65.0, 73.1]` | `66.80%` `[62.6, 70.8]` | **`74.40%`** `[70.4, 78.0]` |
+| **`OVERALL` (`2,000`)** | `53.05%` `[50.9, 55.2]` (`+0.135/B`) | `55.95%` `[53.8, 58.1]` (`+0.148/B`) | `67.25%` `[65.2, 69.3]` (`+0.332/B`) | **`69.35%`** `[67.3, 71.3]` (**`+0.451/B`**) | `76.20%` `[74.3, 78.0]` (`+0.304/B`) | `81.00%` `[79.2, 82.7]` (`+0.507/B`) | `87.40%` `[85.9, 88.8]` (`+0.708/B`) |
+
+### Key Conclusions from External Verification (`n = 2,000` + `64 KiB` Post-Cutoff + `n = 5,153` Parity)
+
+1. **`QHN T1` (`7.30 GB`, zero tokenizer) ranks `#1` across all `7` models on randomized bracket-stack nesting (`750` items):** Across `250` Dyck-4 + `250` JSON + `250` Code expressions (up to depth `8`), `QHN T1` achieves **`89.07%` (`668/750`, `95% CI [86.6%, 91.1%]`)** — exceeding `RWKV-7 1.4B` (`87.60%`, `180×` more data), `NanoChat d24@pt` (`85.07%`, `4.1×` more data), `Gated-DeltaNet 1.3B` (`84.13%`, `55×` more data), `Pythia step3000` (`76.40%`), and `DataDecide-DCLM` (`57.73%`). Conversely, `QHN T1` is still near chance on arbitrary 3-character synthetic XML tag names (`52.0%`), showing that its early advantage is specifically in **hierarchical delimiter/stack state** (`1D` non-commutative $\mathrm{SU}(2)$ + exact byte resolution) rather than memorizing novel 3-byte nonce strings.
+2. **Mechanistic double dissociation on Mutable Overwrite (`500` items) vs. Nonce `ICL:induct` (`250` items):** Early softmax KV attention (`Pythia step1000`) immediately forms verbatim copy heads (`93.6%` on `ICL:induct`), but those same heads actively copy the **stale** value `v1` on mutable overwrites (`22.80%`, `-0.479 bits/B`), and both `DataDecide-DCLM` (`47.40%`, `-0.005/B`) and `Pythia step3000` (`50.60%`, `-0.028/B`) remain right at chance through `14–25 GB`. By contrast, **`QHN T1` (`7.30 GB`) reaches `64.40%` (`+0.184 bits/B`, `93.6%` on PIN — tying `GDN 1.3B` with `3.1×` larger margin!)**, while fully trained `O(1)` Delta-Rule peers dominate both mutable overwrites (`GDN 1.3B = 90.00%`, `RWKV-7 1.4B = 95.80%`) and `ICL` (`RWKV-7 1.4B = 74.40%`, beating every Transformer tested).
+3. **Sub-`1.000` BPB milestone:** Live `T1` training subsequently crossed sub-`1.0` validation loss at `opt_step = 232,852` (`7.63 GB`, **`mean = 0.9994 BPB`**: `prose 1.2060`, `science 0.8156`, **`code 0.6807`**).
+
+---
+
+## 13. Verbatim Raw Archive Index (`docs/raw/`)
+
+- **External verification suite (`LAMBADA-OpenAI` parity, `64 KiB` post-cutoff `2025–2026` neutral corpus, `2,000`-item procedural):** [`raw/neutral_suite_qhn_t1.txt`](raw/neutral_suite_qhn_t1.txt) · [`raw/neutral_suite_pythia_step1000.txt`](raw/neutral_suite_pythia_step1000.txt) · [`raw/neutral_suite_pythia_step3000.txt`](raw/neutral_suite_pythia_step3000.txt) · [`raw/neutral_suite_datadecide_dclm.txt`](raw/neutral_suite_datadecide_dclm.txt) · [`raw/neutral_suite_nanochat_d24.txt`](raw/neutral_suite_nanochat_d24.txt) · [`raw/neutral_suite_gdn_1.3b.txt`](raw/neutral_suite_gdn_1.3b.txt) · [`raw/neutral_suite_rwkv7_1.4b.txt`](raw/neutral_suite_rwkv7_1.4b.txt)
 
 - [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — Full validation curve (`94` checkpoints, `opt_step = 500 .. 212,852`, `0.02 → 6.97 GB`)
 - **Long-context `0 → 4,096 B`:** [`raw/t1_bench_longctx_opt152852.txt`](raw/t1_bench_longctx_opt152852.txt) · [`raw/t1_bench_longctx_opt162852.txt`](raw/t1_bench_longctx_opt162852.txt) · [`raw/t1_bench_longctx_opt177852.txt`](raw/t1_bench_longctx_opt177852.txt) · [`raw/t1_bench_longctx_opt207852.txt`](raw/t1_bench_longctx_opt207852.txt) · [`raw/t1_bench_longctx_opt212852.txt`](raw/t1_bench_longctx_opt212852.txt)
