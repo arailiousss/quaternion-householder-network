@@ -1,10 +1,10 @@
 //! 4-Gate GPU Architectural Validity Suite (`qhn verify`, `src/bench.zig`).
 //!
 //! Self-contained — embeds `src/kernels.zig` + `src/gpu.zig` as its raw UTF-8 corpus (0 external files).
-//!   Gate 1/4: Direct multi-chunk C=32 Compact WY parity + Exact Zero-Noise 1D & 2D Quaternion RTRL parity.
+//!   Gate 1/4: C=32 Compact WY parity + Exact Zero-Noise Layer-Local 1D & 2D Quaternion RTRL parity.
 //!   Gate 2/4: Hurwitz Non-Abelian S_5 permutation tracking across C=32 RTRL tiles & 3x OOD (Thm 3).
-//!   Gate 3/4: Cross-tile C=32 RTRL MQAR (lag 44..58 > C=32) & 64 KiB 0-reset O(1) stability (Thms 1,2,4).
-//!   Gate 4/4: Resolvent Muon PE-3+1 + phi^(-age_l) raw-byte streaming & 4:1 dyadic expansion (256xL4xM64 -> 512xL8xM128, Thms 5,7).
+//!   Gate 3/4: Cross-tile C=32 RTRL MQAR (val->query lag 44..56B > C=32) & 64 KiB 0-reset O(1) boundedness (Thms 1,2,4).
+//!   Gate 4/4: Resolvent Muon PE-3+1 raw-byte streaming & residual-/logit-aligned 4:1 dyadic expansion (256xL4xM64 -> 512xL8xM128).
 
 const std = @import("std");
 const ckpt = @import("ckpt.zig");
@@ -258,19 +258,8 @@ const S5Table = struct {
     }
 };
 
-fn evalS5(
-    gpa: std.mem.Allocator,
-    tab: *const S5Table,
-    mod: *gpu.GpuModel,
-    eng: *gpu.GpuEngine,
-    d_st: cu.CUdeviceptr,
-    d_scores: cu.CUdeviceptr,
-    k_mults: usize,
-    n_eps: usize,
-    seed: u64,
-) !f64 {
-    const ep_len = 1 + k_mults;
-    const n_tiles = (ep_len + 31) / 32;
+fn evalS5(gpa: std.mem.Allocator, tab: *const S5Table, cell: *DiagCell, k_mults: usize, n_eps: usize, seed: u64) !struct { all: f64, ood_only: f64 } {
+    const n_tiles = (1 + k_mults + 31) / 32;
     const seq = try gpa.alloc(i16, n_tiles * 32);
     defer gpa.free(seq);
     const tgt = try gpa.alloc(i32, n_tiles * 32);
@@ -278,41 +267,45 @@ fn evalS5(
     var losses: [32]f32 = undefined;
     var h_scores: [32 * 256]f32 = undefined;
 
-    const prev_cap = mod.out_scores_capture;
-    mod.out_scores_capture = d_scores;
-    defer mod.out_scores_capture = prev_cap;
+    const prev_cap = cell.mod.out_scores_capture;
+    cell.mod.out_scores_capture = cell.d_sc;
+    defer cell.mod.out_scores_capture = prev_cap;
 
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
-    var correct: usize = 0;
-    var total: usize = 0;
+    var ok_all: usize = 0;
+    var ok_ood: usize = 0;
     for (0..n_eps) |_| {
         @memset(seq, '\n');
         @memset(tgt, 32);
         var st: u8 = 0;
-        seq[0] = '\n';
-        tgt[0] = 32;
         for (0..k_mults) |mi| {
             const op: u8 = rng.intRangeLessThan(u8, 0, 2);
             st = tab.mul[st][op];
             seq[1 + mi] = @intCast('A' + op);
             tgt[1 + mi] = @intCast(32 + st);
         }
-        mod.zeroBatchState(eng, d_st, 1);
+        cell.mod.zeroBatchState(&cell.eng, cell.d_ev, 1);
         for (0..n_tiles) |ti| {
             const off = ti * 32;
-            mod.forwardBackwardBatch(eng, seq[off .. off + 32], tgt[off .. off + 32], d_st, 1, 32, false, &losses);
-            cu.checkCu(cu.cuMemcpyDtoHAsync_v2(&h_scores, d_scores, 32 * 256 * @sizeOf(f32), eng.stream), "dl s5 sc");
-            eng.sync();
+            cell.mod.forwardBackwardBatch(&cell.eng, seq[off .. off + 32], tgt[off .. off + 32], cell.d_ev, 1, 32, false, &losses);
+            cu.checkCu(cu.cuMemcpyDtoHAsync_v2(&h_scores, cell.d_sc, 32 * 256 * @sizeOf(f32), cell.eng.stream), "dl s5 sc");
+            cell.eng.sync();
             for (0..32) |li| {
                 const p = off + li;
                 if (p == 0 or p > k_mults) continue;
-                if (argmax256(h_scores[li * 256 ..][0..256]) == @as(usize, @intCast(tgt[p]))) correct += 1;
-                total += 1;
+                if (argmax256(h_scores[li * 256 ..][0..256]) == @as(usize, @intCast(tgt[p]))) {
+                    ok_all += 1;
+                    if (p > 19) ok_ood += 1;
+                }
             }
         }
     }
-    return @as(f64, @floatFromInt(correct)) / @as(f64, @floatFromInt(total));
+    const ood_steps = if (k_mults > 19) n_eps * (k_mults - 19) else 1;
+    return .{
+        .all = @as(f64, @floatFromInt(ok_all)) / @as(f64, @floatFromInt(n_eps * k_mults)),
+        .ood_only = @as(f64, @floatFromInt(ok_ood)) / @as(f64, @floatFromInt(ood_steps)),
+    };
 }
 
 const DiagCell = struct {
@@ -489,10 +482,10 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
             _ = cell.opt.stepBatch(&cell.eng, &cell.mod, &seq, &tgt, cell.d_bst, B, C, cfg, false);
         }
         cell.eng.sync();
-        const id_acc = try evalS5(gpa, &tab, &cell.mod, &cell.eng, cell.d_ev, cell.d_sc, 18, 48, 0x99990001);
-        const ood_acc = try evalS5(gpa, &tab, &cell.mod, &cell.eng, cell.d_ev, cell.d_sc, 54, 32, 0x99990002);
-        std.debug.print("  [S5]   Diag (256xL4xM64): ID={d:5.1}% | 3x-OOD={d:5.1}% (chance=0.83%, Abelian=31.1%/11.2%)\n", .{ id_acc * 100.0, ood_acc * 100.0 });
-        if (id_acc < 0.78 or ood_acc < 0.25) return error.Gate2S5Failed;
+        const id = try evalS5(gpa, &tab, &cell, 18, 48, 0x99990001);
+        const ood = try evalS5(gpa, &tab, &cell, 54, 32, 0x99990002);
+        std.debug.print("  [S5]   Diag (256xL4xM64): ID={d:5.1}% | 3x(1..54)={d:5.1}% | pure-OOD(20..54)={d:5.1}% (chance=0.83%)\n", .{ id.all * 100.0, ood.all * 100.0, ood.ood_only * 100.0 });
+        if (id.all < 0.78 or ood.ood_only < 0.10) return error.Gate2S5Failed;
         std.debug.print("  [GATE 2 PASS]\n", .{});
     }
 
@@ -589,9 +582,9 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
             st_sq += @as(f64, sv) * @as(f64, sv);
         }
         const st_rms = @sqrt(st_sq / @as(f64, @floatFromInt(h_st.len)));
-        std.debug.print("  [MQAR] Cross-tile recall (lag 44..58B > C=32): {d:5.1}% (chance=10.0%)\n", .{mq_acc * 100.0});
-        std.debug.print("  [O(1)] 0-reset T=65536B | state_bytes={d}B | ||H||_rms={d:.4} | max_loss={d:.3}\n", .{ cell.lay.stateFloats() * 4, st_rms, max_loss });
-        if (mq_acc < 0.65) return error.Gate3MqarFailed;
+        std.debug.print("  [MQAR] Cross-tile recall (val->query lag 44..56B > C=32): {d:5.1}% (chance=10.0%)\n", .{mq_acc * 100.0});
+        std.debug.print("  [O(1)] 0-reset T=65536B | state_bytes={d}B | state_rms={d:.4} | max_loss_nats={d:.3}\n", .{ cell.lay.stateFloats() * 4, st_rms, max_loss });
+        if (mq_acc < 0.65 or st_rms >= 10.0 or max_loss >= 50.0) return error.Gate3MqarFailed;
         std.debug.print("  [GATE 3 PASS]\n", .{});
     }
 
@@ -647,11 +640,11 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var eng2 = gpu.GpuEngine.init(gpu.estimatePermBytes(t2.lay, 1, 1), gpu.estimateWorkBytes(t2.lay, 1, C, false));
         defer eng2.deinit();
         const mod2 = gpu.GpuModel.initFromCpu(&eng2, &t2);
-        const t2_bpb = mod2.evalBytesBpb(&eng2, va[0..@min(va.len, 2048)]);
+        const t2_bpb = mod2.evalBytesBpb(&eng2, va);
 
         std.debug.print("  [MUON] Diag val_BPB: {d:.4} -> {d:.4} (delta={d:.4}) | W_out stable_rank/D={d:.3}\n", .{ init_bpb, val_bpb, val_bpb - init_bpb, sr });
-        std.debug.print("  [4:1]  512xL8xM128 ({d} params) Step-0 BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
-        if (val_bpb >= init_bpb - 1.5 or sr <= 0.15 or !std.math.isFinite(t2_bpb)) return error.Gate4MuonExpandFailed;
+        std.debug.print("  [4:1]  512xL8xM128 ({d} params) Step-0 val_BPB={d:.4}\n", .{ t2.lay.n_total, t2_bpb });
+        if (val_bpb >= init_bpb - 1.5 or sr <= 0.15 or !std.math.isFinite(t2_bpb) or t2_bpb >= init_bpb - 1.0) return error.Gate4MuonExpandFailed;
         std.debug.print("  [GATE 4 PASS]\n", .{});
     }
 

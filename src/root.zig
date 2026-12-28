@@ -3,7 +3,7 @@
 //!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).
 //!   Part 4: `Resolvent Muon PE-3+1` + Spectral-uP + `phi^(-age_l)` + Sparse Resolvent RMSProp (`optim`).
-//!   Part 5: Lossless `4:1` block-diagonal dyadic expansion (`expand`).
+//!   Part 5: Residual- and logit-aligned `4:1` block-diagonal dyadic expansion (`expand`).
 //!   Part 6: 4-gate validity suite (`bench`) + minimal CLI (`main.zig`).
 
 const std = @import("std");
@@ -332,21 +332,21 @@ fn checkGpuVsCpuParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: 
 }
 
 test "Part 2B: GPU C=32 Compact WY forward+backward parity vs CPU analytical BPTT" {
-    if (!build_options.enable_cuda) return;
+    if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     try checkGpuVsCpuParity(gpa, 256, 4, 32, 4, 32, 3, 777);
     try checkGpuVsCpuParity(gpa, 512, 8, 64, 2, 32, 2, 888);
 }
 
 test "Part 2C: GPU direct multi-chunk Compact WY (C=64, C=256) & large-M parity" {
-    if (!build_options.enable_cuda) return;
+    if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     try checkGpuVsCpuParity(gpa, 64, 4, 32, 2, 256, 1, 901);
     try checkGpuVsCpuParity(gpa, 256, 4, 128, 2, 64, 1, 902);
 }
 
-test "Part 2D: T1 GPU vs CPU evalBytesBpb parity" {
-    if (!build_options.enable_cuda) return;
+test "Part 2D: 256xL4xM32 GPU vs CPU evalBytesBpb parity" {
+    if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var t1 = try cpu.CpuModel.initRandom(gpa, 256, 4, 32, 2026);
     defer t1.deinit(gpa);
@@ -457,7 +457,7 @@ test "Part 2E: nonidentity FIR and nonzero output bias across multiple streaming
 }
 
 test "Part 3: Exact Zero-Noise 1D and 2D Quaternion RTRL cross-tile parity vs C=64 BPTT" {
-    if (!build_options.enable_cuda) return;
+    if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     const r1 = try bench.checkRtrlExactLayer(gpa, 64, 3, 16, 2, 4, 311);
     const r2 = try bench.checkRtrlExactLayer(gpa, 64, 4, 16, 3, 4, 312);
@@ -500,7 +500,7 @@ test "Part 4A: depth-geometric LR decay phi^(-age_l) and stableRank invariants" 
 }
 
 test "Part 4B: Resolvent Muon PE-3+1 + Exact RTRL zero-clamp training and CUDA Graph replay" {
-    if (!build_options.enable_cuda) return;
+    if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     const lay = ckpt.Layout.compute(64, 4, 16);
     const B: u32 = 8;

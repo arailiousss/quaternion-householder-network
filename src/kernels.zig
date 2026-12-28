@@ -695,7 +695,7 @@ export fn born_cayley_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f3
     };
 }
 
-/// Expands `E_bf16[256, D]` into 4 orthonormal Hamilton frames `[1, -i, -j, -k] * E` (`[1024, D]`, 0 extra params).
+/// Expands `W_head_bf16[256, D]` into 4 orthonormal Hamilton frames `[1, -i, -j, -k] * W_head` (`[1024, D]`, 0 extra params).
 export fn hamilton_e_expand_bf16(E_bf16: [*]addrspace(.global) const u16, out_E4_bf16: [*]addrspace(.global) u16, D: u32) callconv(.nvptx_kernel) void {
     const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();
@@ -712,7 +712,7 @@ export fn hamilton_e_expand_bf16(E_bf16: [*]addrspace(.global) const u16, out_E4
     stQuatBf16(out_E4_bf16, 3 * s256 + off, .{ .r = q.z, .x = q.y, .y = -q.x, .z = -q.r });
 }
 
-/// Exact adjoint of `hamilton_e_expand_bf16`: folds `dE4_f32[1024, D]` into `inout_dE_f32[256, D]`.
+/// Exact adjoint of `hamilton_e_expand_bf16`: folds `dW_head4_f32[1024, D]` into `inout_dW_head_f32[256, D]`.
 export fn hamilton_de_fold_f32(dE4_f32: [*]addrspace(.global) const f32, inout_dE_f32: [*]addrspace(.global) f32, D: u32) callconv(.nvptx_kernel) void {
     const qd: u32 = D >> 2;
     const idx = ctaidX() * 256 + tidX();

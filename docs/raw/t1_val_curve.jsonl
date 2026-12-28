@@ -92,3 +92,8 @@
 {"event":"val","opt_step":202852,"bytes":6647054336,"mean_val_bpb":1.015066,"best_val_bpb":1.015066,"domains":{"prose":1.228400,"science":0.824144,"code":0.694794,"qa_long":1.312924}}
 {"event":"val","opt_step":207852,"bytes":6810894336,"mean_val_bpb":1.013535,"best_val_bpb":1.013535,"domains":{"prose":1.226759,"science":0.820133,"code":0.691336,"qa_long":1.315912}}
 {"event":"val","opt_step":212852,"bytes":6974734336,"mean_val_bpb":1.009889,"best_val_bpb":1.009889,"domains":{"prose":1.221170,"science":0.815235,"code":0.690840,"qa_long":1.312310}}
+{"event":"val","opt_step":217852,"bytes":7138574336,"mean_val_bpb":1.006206,"best_val_bpb":1.006206,"domains":{"prose":1.212175,"science":0.816103,"code":0.689674,"qa_long":1.306872}}
+{"event":"val","opt_step":222852,"bytes":7302414336,"mean_val_bpb":1.001496,"best_val_bpb":1.001496,"domains":{"prose":1.208360,"science":0.815047,"code":0.683962,"qa_long":1.298616}}
+{"event":"val","opt_step":227852,"bytes":7466254336,"mean_val_bpb":1.001306,"best_val_bpb":1.001306,"domains":{"prose":1.208439,"science":0.812565,"code":0.685786,"qa_long":1.298435}}
+{"event":"val","opt_step":232852,"bytes":7630094336,"mean_val_bpb":0.999365,"best_val_bpb":0.999365,"domains":{"prose":1.205996,"science":0.815575,"code":0.680703,"qa_long":1.295185}}
+{"event":"val","opt_step":237852,"bytes":7793934336,"mean_val_bpb":1.002131,"best_val_bpb":0.999365,"domains":{"prose":1.208429,"science":0.814778,"code":0.679671,"qa_long":1.305647}}

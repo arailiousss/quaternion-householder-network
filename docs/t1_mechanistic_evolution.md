@@ -1,20 +1,20 @@
 # QHN `T1` (`932M`, `v0.2.0`) Mechanistic & Weight-Space Evolution (`0` → `6.97 GB`)
 
-Detailed read-only CPU mechanistic record of the live continual-pretraining `T1` run (`D = 2048`, `L = 32` [`24 × 1D` Cayley + `8 × 2D` Real Householder], `M = 512`, `FF = 2048`, `931,987,456` / `932.0M` parameters, `Resolvent Muon PE-3+1`, `wd = 0.05`, zero LR annealing, $\varphi^{-\text{age}_l}$ depth decay) across nine checkpoints:
+Detailed read-only CPU mechanistic record of the continual-pretraining `T1` run (`v0.2.0` core recurrence: `D = 2048`, `L = 32` [`24 × 1D` Cayley + `8 × 2D` Real Householder], `M = 512`, `FF = 2048`, `931,987,456` / `932.0M` parameters [`932.7M` in `t1_weight_diff` summaries due to including padded `W_in` rows], `Resolvent Muon PE-3+1`, `wd = 0.05`, zero LR annealing, $\varphi^{-\text{age}_l}$ depth decay) across nine checkpoints (`opt_step = 0 → 212,852`; later validation checkpoints through `opt_step = 237,852`, incl. `0.9994` BPB at `232,852`, are archived in [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl)):
 
 | Milestone | `opt_step` | Raw Bytes Seen | 4-Domain Val BPB | `code` | `science` | `prose` | `qa_long` | Raw Probe Files |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | **`init`** | `0` | `0.00 GB` | `~8.68` | `8.9701`* | `8.6365`* | `8.7572`* | `8.3593`* | [`t1_probe_opt68905.txt`](raw/t1_probe_opt68905.txt) |
 | **Baseline A** | `68,905` | `2.26 GB` (`2,257,879,040 B`) | `1.1267` | `0.8259` | `0.9213` | `1.3390` | `1.4205` | [`t1_probe_opt68905.txt`](raw/t1_probe_opt68905.txt), [`t1_probe_mid_opt68905.txt`](raw/t1_probe_mid_opt68905.txt), [`t1_dump32_opt68905.txt`](raw/t1_dump32_opt68905.txt) |
 | **Baseline B** | `92,852` | `3.04 GB` (`3,042,574,336 B`) | `1.0924` | `0.7866` | `0.8929` | `1.3017` | `1.3883` | [`t1_probe2d_opt92852.txt`](raw/t1_probe2d_opt92852.txt) |
-| **`best` (4.68 GB)** | `142,852` | `4.68 GB` (`4,680,974,336 B`) | `1.0454` | `0.7310` | `0.8509` | `1.2597` | `1.3397` | [`t1_probe_opt142852.txt`](raw/t1_probe_opt142852.txt), [`t1_dump32_opt142852.txt`](raw/t1_dump32_opt142852.txt), [`t1_probe2d_opt142852.txt`](raw/t1_probe2d_opt142852.txt) |
-| **`best` (4.84 GB)** | `147,852` | `4.84 GB` (`4,844,814,336 B`) | `1.0362` | `0.7219` | `0.8476` | `1.2455` | `1.3297` | [`t1_probe_mid_opt147852.txt`](raw/t1_probe_mid_opt147852.txt), [`t1_weight_diff_0_142852_146852.txt`](raw/t1_weight_diff_0_142852_146852.txt) |
+| **`best` (4.68 GB)** | `142,852` | `4.68 GB` (`4,680,974,336 B`) | `1.0454` | `0.7310` | `0.8509` | `1.2597` | `1.3397` | [`t1_probe_opt142852.txt`](raw/t1_probe_opt142852.txt), [`t1_dump32_opt142852.txt`](raw/t1_dump32_opt142852.txt), [`t1_probe2d_opt142852.txt`](raw/t1_probe2d_opt142852.txt), [`t1_weight_diff_0_142852_146852.txt`](raw/t1_weight_diff_0_142852_146852.txt) |
+| **`best` (4.84 GB)** | `147,852` | `4.84 GB` (`4,844,814,336 B`) | `1.0362` | `0.7219` | `0.8476` | `1.2455` | `1.3297` | [`t1_probe_mid_opt147852.txt`](raw/t1_probe_mid_opt147852.txt) |
 | **`latest` (5.34 GB)** | `162,852` | `5.34 GB` (`5,336,334,336 B`) | `1.0365` | `0.7101` | `0.8512` | `1.2373` | `1.3474` | [`t1_dump32_opt162852.txt`](raw/t1_dump32_opt162852.txt), [`t1_probe2d_opt162852.txt`](raw/t1_probe2d_opt162852.txt), [`t1_weight_diff_0_157852_162852.txt`](raw/t1_weight_diff_0_157852_162852.txt) |
 | **`best` (5.83 GB)** | `177,852` | `5.83 GB` (`5,827,854,336 B`) | `1.0212` | `0.7068` | `0.8321` | `1.2329` | `1.3132` | [`t1_probe_opt177852.txt`](raw/t1_probe_opt177852.txt), [`t1_probe_mid_opt177852.txt`](raw/t1_probe_mid_opt177852.txt), [`t1_dump32_opt177852.txt`](raw/t1_dump32_opt177852.txt), [`t1_probe2d_opt177852.txt`](raw/t1_probe2d_opt177852.txt), [`t1_weight_diff_0_177852_179852.txt`](raw/t1_weight_diff_0_177852_179852.txt) |
 | **`best` (6.81 GB)** | `207,852` | `6.81 GB` (`6,810,894,336 B`) | `1.0135` | `0.6913` | `0.8201` | `1.2268` | `1.3159` | [`t1_probe_opt207852.txt`](raw/t1_probe_opt207852.txt), [`t1_probe_mid_opt207852.txt`](raw/t1_probe_mid_opt207852.txt), [`t1_dump32_opt207852.txt`](raw/t1_dump32_opt207852.txt), [`t1_probe2d_opt207852.txt`](raw/t1_probe2d_opt207852.txt), [`t1_weight_diff_0_207852_209852.txt`](raw/t1_weight_diff_0_207852_209852.txt) |
 | **`best` (6.97 GB)** | **`212,852`** | **`6.97 GB`** (`6,974,734,336 B`) | **`1.0099`** | **`0.6908`** | **`0.8152`** | **`1.2212`** | `1.3123` | [`t1_probe_opt212852.txt`](raw/t1_probe_opt212852.txt), [`t1_probe_mid_opt212852.txt`](raw/t1_probe_mid_opt212852.txt), [`t1_dump32_opt212852.txt`](raw/t1_dump32_opt212852.txt), [`t1_probe2d_opt212852.txt`](raw/t1_probe2d_opt212852.txt), [`t1_weight_diff_0_212852_213852.txt`](raw/t1_weight_diff_0_212852_213852.txt) |
 
-*\*`init` (`opt_step = 0`) BPB evaluated on `128 B × 4` domains; full validation trajectory (`94` checkpoints, `0.02 → 6.97 GB`) archived verbatim in [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl).*
+*\*`init` (`opt_step = 0`) BPB evaluated on `128 B × 4` domains; full validation trajectory (`99` checkpoints, `0.02 → 7.79 GB`, crossing sub-`1.0` at `opt_step = 232,852`: `0.9994 BPB`) archived verbatim in [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl).*
 
 ---
 
@@ -25,13 +25,13 @@ Detailed read-only CPU mechanistic record of the live continual-pretraining `T1`
    - Zeroing the imaginary part of the readout gate ($\operatorname{Im}(\hat{z}) = 0$, norm-matched) surged **`2.22×`** on mid-file 4-domain probes (`+0.0750 → +0.1665 BPB`, **`4.04×`** on `science`) and **`3.08×`** on start-of-file probes (`+0.0777 → +0.2392 BPB`).
 2. **Emergence of a 3-Zone Hurwitz Hierarchy (`R` → `C / H-2D` → `H-3D`):**
    - Across all `12,288` `1D` channels (`68,905 → 142,852`), pure Real ($\theta < 10^\circ$) dropped `17.9% → 11.2%`, **Abelian Complex $\mathbb{C}$ (`PR < 1.35`) surged `4.2×` (`1.0% → 4.2%`)**, concentrated sharply in `L04–L10` (`L08: 3.7% → 13.3%`, `L09: 3.3% → 12.9%`, `L05: 3.1% → 11.7%`), and `H-2D` grew `11.8% → 17.3%`.
-   - Meanwhile, upper layers (`L16–L30`) became intensely non-Abelian: `1D` rotor weight ratios `||W_w|| / ||W_g||` rose `+40–48%` at every depth, live Lie commutators `||[\mu_t, \mu_{t+1}]||` jumped **`+32–35%`** across all 4 domains (peaking at `0.3464` at `L30`), and `1D: H → C` specialized onto `qa_long` (`+0.0848 → +0.1105 BPB`, `+30.3%`).
+   - Meanwhile, upper layers (`L16–L30`) became intensely non-Abelian: `1D` rotor weight ratios `||W_w|| / ||W_g||` rose `+38–50%` across all `16` sampled `1D` depths (`68,905 → 142,852`), live Lie commutators `||[\mu_t, \mu_{t+1}]||` jumped **`+32–34%`** across all 4 domains (`+35.9%` peak at `L30`, reaching `0.3464`), and `1D: H → C` specialized onto `qa_long` (`+0.0848 → +0.1105 BPB`, `+30.3%`).
 3. **`2D` Householder Memory Sharpened Keys, Queries & Timescales (`92,852 → 142,852`):**
-   - Write (`Ca_eRank`) and query (`Cq_eRank`) effective ranks tightened `30–40%` at every `2D` layer while write-query subspace cosine `CaCq_cos` dropped even closer to zero (`0.023–0.078 → 0.012–0.050`; $\sin^2\phi = 0.988–0.996$).
-   - Bottom `2D` buffers (`L03–L15`) tightened to fast `11–33 B` mean half-lives while top `2D` associative banks (`L19–L31`) preserved `62–74 / 128` effective rank, `304–729 B` median half-lives, and a `0.956` median singular value (`PR = 109.2 / 128`) on `L31`'s `M64` transport operator.
-4. **Constant-Radius, Constant-Rank Geodesic Refinement Under Zero-Annealing Muon (`best 142,852 → latest 146,852`):**
+   - Write (`Ca_eRank`) and query (`Cq_eRank`) effective ranks tightened `31–39%` across `L03–L27` (and `15–21%` on already-sharp `L31`), while write-query subspace cosine `CaCq_cos` dropped even closer to zero (`0.023–0.078 → 0.012–0.050`; $\sin^2\phi = 0.988–0.996$).
+   - On the matched median-slot metric (`HL(med B)`), bottom `2D` buffers (`L03–L15`) tightened to fast `15–35 B` half-lives (`11–33 B` mean-alpha half-lives) while top `2D` associative banks (`L19–L31`) preserved `62–74 / 128` effective rank, `304–729 B` median half-lives, and a `0.956` median singular value (`PR = 109.2 / 128`) on `L31`'s `M64` transport operator.
+4. **Short-Window Quasi-Constant Rank/Radius Geodesic Refinement Under Zero-Annealing Muon (`best 142,852 → latest 146,852`):**
    - `EMBED [256×2048]` crystallized (`vel(L-B) = 0.93%`, `sr/256: 0.569 → 0.011 → 0.011`).
-   - Dense weights obey exact 4-tier $\varphi^{-\text{age}_l}$ depth stratification (`L16–31` `W_out` `cos(W, W0) = 0.09–0.13`, `vel(L-B) = 21.8–28.2%` in `4,000` steps) while **every single layer's `W_out` stable rank `sr/D` remained invariant within `±0.002`** and **all `24/24` `1D` layers monotonically increased `W_w / W_g`**.
+   - Dense weights obey exact 4-tier $\varphi^{-\text{age}_l}$ depth stratification (`L16–31` `W_out` `cos(W, W0) = 0.091–0.137`; `B4–B7` block `vel(L-B) = 21.8–28.2%`, `16.8–28.5%` per layer in `4,000` steps) while every layer's `W_out` stable rank `sr/D` stayed within **`±0.003`** (`±0.002` on `31/32` layers; `+0.003` at `L07`) and **all `24/24` `1D` layers monotonically increased `W_w / W_g`** (over longer `142k → 212k` horizons, global weight `rms` gradually contracted `-16.0%` from `0.00823 → 0.00691` as lower-layer `W_out` ranks sharpened).
 
 ---
 
@@ -327,27 +327,27 @@ From [`raw/t1_weight_diff_0_142852_146852.txt`](raw/t1_weight_diff_0_142852_1468
 
 ## 7. Phase 6: `5.83 GB` All-Domain Record Update (`opt_step = 177,852` & `+2,000`-Step Velocity to `179,852`)
 
-Repeating the full mechanistic battery on **`best.safetensors` (`opt_step = 177,852`, `5.83 GB`, `1.0212 BPB`)** confirms that every structural trend identified between `68,905` and `147,852` continues monotonically without plateau or rank collapse:
+Repeating the full mechanistic battery on **`best.safetensors` (`opt_step = 177,852`, `5.83 GB`, `1.0212 BPB`)** confirms that the primary phase trends (`1D H → R` growth, `Readout Im(z_hat)` surge, `0D Q-GLU` migration, Real → Complex shift, and `W_w/W_g` growth) continue monotonically without rank collapse, while `1D H → C` and `2D beta <= 1.0` rebound above their `147k` levels:
 
 ### 7.1 Mid-File 4-Domain Causal Knockouts (`68,905 → 147,852 → 177,852`, `offset = 65536`, `T = 512 B`)
 
 | Intervention | `68,905` (`2.26 GB`) | `147,852` (`4.84 GB`) | **`177,852` (`5.83 GB`)** | `177,852` Per-Domain (`code / prose / sci / qa`) |
 | :--- | ---: | ---: | ---: | :---: |
-| **Baseline (Full $\mathbb{H}$)** | `1.4488` | `1.3379` | **`1.3001`** | `1.4785 / 1.1043 / 1.1344 / 1.4834` |
+| **Baseline (Full $\mathbb{H}$)** | `1.3928` | `1.3379` | **`1.3001`** | `1.4785 / 1.1043 / 1.1344 / 1.4834` |
 | **`1D: H → R` (norm-matched)** | `+0.5817` | `+1.0553` | **`+1.1127`** | `+1.2215 / +0.9260 / +0.9983 / +1.3049` |
-| **`1D: H → C` (PCA, norm-matched)** | `+0.0589` | `+0.0432` | **`+0.0657`** | **`+0.0752 / +0.0232 / +0.0554 / +0.1092`** (`4/4` > 0) |
-| **`1D: H → C` (PCA raw orthogonal)** | — | `+0.0226` | **`+0.0596`** (`2.64×`) | **`+0.0686 / +0.0112 / +0.0420 / +0.1164`** (`4/4` > 0) |
-| **`1D: H → C` (fixed `i`-axis)** | — | `+0.0533` | **`+0.0769`** | **`+0.0576 / +0.0647 / +0.0341 / +0.1511`** (`4/4` > 0) |
+| **`1D: H → C` (PCA, norm-matched)** | `+0.0593` | `+0.0432` | **`+0.0657`** | **`+0.0752 / +0.0232 / +0.0554 / +0.1092`** (`4/4` > 0) |
+| **`1D: H → C` (PCA raw orthogonal)** | `+0.0530` | `+0.0226` | **`+0.0596`** (`2.64×` vs `147k`) | **`+0.0686 / +0.0112 / +0.0420 / +0.1164`** (`4/4` > 0) |
+| **`1D: H → C` (fixed `i`-axis)** | `+0.0688` | `+0.0533` | **`+0.0769`** | **`+0.0576 / +0.0647 / +0.0341 / +0.1511`** (`4/4` > 0) |
 | **Readout $\hat{z}$: $\operatorname{Im} = 0$** | `+0.0750` | `+0.1665` | **`+0.1996`** (`2.66×` vs `68k`) | `+0.1659 / +0.1898 / +0.1260 / +0.3169` |
 | **`0D Q-GLU`: kill `u × z = 0`** | `+1.0521` | `+0.6608` | **`+0.5722`** (`-45.6%` vs `68k`) | `+0.7892 / +0.4600 / +0.1579 / +0.8818` |
-| **`2D` Householder: `beta <= 1.0`** | `+0.0268` | `+0.0211` | **`+0.0309`** (`4/4` > 0) | `+0.0226 / +0.0107 / +0.0414 / +0.0489` |
+| **`2D` Householder: `beta <= 1.0`** | `+0.0266` | `+0.0211` | **`+0.0309`** (`4/4` > 0) | `+0.0226 / +0.0107 / +0.0414 / +0.0489` |
 
 ### 7.2 Algebraic Hierarchy, `2D` Memory & Weight Geodesic (`142,852 → 162,852 → 177,852`)
 
 - **3-Zone Hurwitz Hierarchy (`12,288` `1D` channels):** `Real (θ < 10°)` dropped below `10%` (`17.9% → 11.2% → 10.4% →` **`9.9%`**), **Abelian Complex $\mathbb{C}$ (`PR < 1.35`)** grew to **`5.9%`** (`5.9×` vs `68k`; `L08 = 18.2%`, `L06 = 17.6%`, `L05 = 17.4%`, `L04 = 15.2%`), `H-2D = 17.9%`, `H-3D = 66.3%` (`L24 = 98.0%`, `L25 = 97.9%`, `L26 = 97.1%`).
 - **Live Commutators & Readout Coupling:** `L30` Lie commutator reached **`0.3738`** (mean prose commutator `0.2358`, peaking `0.3380` on sentence boundaries `"y principles[.] We"` and `0.3374` on `"(Arnemuiden)[\n]"`), while `L31` readout $\operatorname{Im}(\hat{z})^2$ reached **`37.65%`** (`L27 = 28.19%`, `L21 = 25.87%`).
 - **`2D` Householder Memory (`t1_probe2d_opt177852.txt`):** `L31` reached `H_eRank = 75.0 / 128`, `Ca_eRank = 4.3` (ultra-sharp write keys), and `M64 = 0.992 / 0.962 / PR = 109.5`; `L03` write-query cosine tightened to `CaCq_cos = 0.008` (`sin²φ = 0.9969`); upper `2D` banks (`L19–L31`) maintained `336–798 B` median half-lives with `b > 1.0` peaking at `26.1%` (`L19`) and `corr(b, u) = 0.476` (`L23`).
-- **Weight Geodesic (`177,852 → 179,852`, `+2,000` steps):** Global `rms = 0.00749 → 0.00745` (`||W-W0||/||W0|| = 0.692`, `||L-B||/||B|| = 0.0770`), `EMBED` further crystallized (`vel = 0.60%`, `sr/256 = 0.010 → 0.010`), **every single layer's `W_out` stable rank `sr/D` remained invariant within `±0.001`**, static Hamilton $4 \times 4$ projections stayed exact `GL(4)` (`L_a = 25.00%`, `R_b = 25.00%`), and **all `24/24` `1D` layers continued monotonically increasing `||W_w|| / ||W_g||`** (`L16: 0.482 → 0.709 → 0.792 → 0.796`).
+- **Weight Geodesic (`177,852 → 179,852`, `+2,000` steps):** Global `rms = 0.00749 → 0.00745` (`||W-W0||/||W0|| = 0.692`, `||L-B||/||B|| = 0.0770`), `EMBED` further crystallized (`vel = 0.60%`, `sr/256 = 0.010 → 0.010`), **every single layer's `W_out` stable rank `sr/D` remained invariant within `±0.001`**, static Hamilton $4 \times 4$ projections stayed exact `GL(4)` (`L_a = 25.00%`, `R_b = 25.00%`), and `24/24` `1D` layers remained non-decreasing in `||W_w|| / ||W_g||` (`23/24` strictly rising at `3 d.p.` over `+2,000` steps, `L00` flat at `0.074`; `24/24` strictly increased across `142k → 177k`; `L16: 0.482 → 0.709 → 0.792 → 0.796`).
 
 ---
 
@@ -359,23 +359,23 @@ Repeating the full mechanistic battery on **`best.safetensors` (`opt_step = 207,
 
 | Intervention | `68,905` | `147,852` | `177,852` | **`207,852` (`6.81 GB`)** | `207,852` Per-Domain (`code / prose / sci / qa`) |
 | :--- | ---: | ---: | ---: | ---: | :---: |
-| **Baseline (Full $\mathbb{H}$)** | `1.4488` | `1.3379` | `1.3001` | `1.3328` | `1.5551 / 1.1394 / 1.0912 / 1.5456` |
+| **Baseline (Full $\mathbb{H}$)** | `1.3928` | `1.3379` | `1.3001` | `1.3328` | `1.5551 / 1.1394 / 1.0912 / 1.5456` |
 | **`1D: H → R` (norm-matched)** | `+0.5817` | `+1.0553` | `+1.1127` | **`+0.9218`** (`2.09×` `0D`) | `+0.9992 / +0.7943 / +0.9213 / +0.9724` |
-| **`1D: H → C` (PCA, norm-matched)** | `+0.0589` | `+0.0432` | `+0.0657` | **`+0.0412`** (`4/4` > 0) | `+0.0322 / +0.0181 / +0.0177 / +0.0968` |
-| **`1D: H → C` (PCA raw orthogonal)** | — | `+0.0226` | `+0.0596` | **`+0.0382`** (`4/4` > 0) | `+0.0249 / +0.0036 / +0.0232 / +0.1010` |
-| **`1D: H → C` (fixed `i`-axis)** | — | `+0.0533` | `+0.0769` | **`+0.0627`** (`4/4` > 0) | `+0.0509 / +0.0721 / +0.0227 / +0.1050` |
+| **`1D: H → C` (PCA, norm-matched)** | `+0.0593` | `+0.0432` | `+0.0657` | **`+0.0412`** (`4/4` > 0) | `+0.0322 / +0.0181 / +0.0177 / +0.0968` |
+| **`1D: H → C` (PCA raw orthogonal)** | `+0.0530` | `+0.0226` | `+0.0596` | **`+0.0382`** (`4/4` > 0) | `+0.0249 / +0.0036 / +0.0232 / +0.1010` |
+| **`1D: H → C` (fixed `i`-axis)** | `+0.0688` | `+0.0533` | `+0.0769` | **`+0.0627`** (`4/4` > 0) | `+0.0509 / +0.0721 / +0.0227 / +0.1050` |
 | **Readout $\hat{z}$: $\operatorname{Im} = 0$** | `+0.0750` | `+0.1665` | `+0.1996` | **`+0.1970`** (`2.63×` vs `68k`) | `+0.1393 / +0.1908 / +0.1511 / +0.3068` |
 | **`0D Q-GLU`: kill `u × z = 0`** | `+1.0521` | `+0.6608` | `+0.5722` | **`+0.4409`** (`-58.1%` vs `68k`) | `+0.5942 / +0.4092 / +0.1347 / +0.6257` |
-| **`2D` Householder: `beta <= 1.0`** | `+0.0268` | `+0.0211` | `+0.0309` | **`+0.0285`** (`4/4` > 0) | `+0.0206 / +0.0047 / +0.0453 / +0.0434` |
+| **`2D` Householder: `beta <= 1.0`** | `+0.0266` | `+0.0211` | `+0.0309` | **`+0.0285`** (`4/4` > 0) | `+0.0206 / +0.0047 / +0.0453 / +0.0434` |
 
 *(Start-of-file Phase 3 knockouts in [`raw/t1_probe_opt207852.txt`](raw/t1_probe_opt207852.txt): `code` baseline dropped to `0.1418 BPB`, `1D: H → R = +1.5989 BPB` [`code +2.0994`], `Readout Im(z_hat) = 0` surged to **`+0.2980 BPB`** [`3.84×` vs `68k`], `1D: H → C = +0.0619 BPB` [`code +0.1072`], `0D Q-GLU = +0.9395 BPB`, `2D beta <= 1.0 = +0.0215 BPB`.)*
 
 ### 8.2 Algebraic Hierarchy, `B0` Local-Byte Rotation, `2D` Memory & Weight Geodesic (`177,852 → 207,852 → 209,852`)
 
-- **3-Zone Hurwitz Hierarchy (`12,288` `1D` channels, `90.9%` non-Real):** `Real (θ < 10°)` fell monotonically to **`9.1%`** (`17.9% → 11.2% → 10.4% → 9.9% → 9.1%`), **Abelian Complex $\mathbb{C}$ (`PR < 1.35`)** surged to **`7.2%`** (`7.2×` vs `68k`; `L08 = 19.9%`, `L05 = 19.3%`, `L04 = 18.2%`, `L06 = 17.4%`, `L02 = 13.5%`), `H-2D = 18.6%`, `H-3D = 65.1%` (`L24 = 97.1%`, `L25 = 96.5%`, `L28 = 94.9%`). Even `B0` (`age = 3`, `0.236×` LR) is steadily shedding its Real init: `L00` dropped `99.2% → 79.5%`, **`L01` crossed below `50%` Real (`45.1%`, `H-3D = 21.1%`)**, and `L02` fell `92.4% → 52.1%` (`C = 13.5%`), while `B0` became the #1 single-block contributor for both `1D (H → R)` (`+0.0538 BPB`) and `0D Q-GLU` (`+0.1005 BPB`, `70%` of single-block sum) as it assembles order-sensitive local byte shift registers and n-grams from raw bytes.
-- **Live Commutators & Readout Coupling:** `L30` Lie commutator reached a new all-time high **`0.3942`** (`0.2549 → 0.3464 → 0.3738 → 0.3942`), while readout $\operatorname{Im}(\hat{z})^2$ climbed across all upper layers (`L31 = 38.76%`, `L24 = 28.18%`, `L16 = 24.14%`).
+- **3-Zone Hurwitz Hierarchy (`12,288` `1D` channels, `90.9%` non-Real):** `Real (θ < 10°)` fell monotonically to **`9.1%`** (`17.9% → 11.2% → 10.4% → 9.9% → 9.1%`), **Abelian Complex $\mathbb{C}$ (`PR < 1.35`)** surged to **`7.2%`** (`7.2×` vs `68k`; `L08 = 19.9%`, `L05 = 19.3%`, `L04 = 18.2%`, `L06 = 17.4%`, `L02 = 13.5%`), `H-2D = 18.6%`, `H-3D = 65.1%` (`L24 = 97.1%`, `L25 = 96.5%`, `L28 = 94.9%`). Even `B0` (`age = 3`, `0.236×` LR) is steadily shedding its Real init: `L00` dropped `99.2% → 79.5%`, **`L01` crossed below `50%` Real (`45.1%`, `H-3D = 21.1%`)**, and `L02` fell `92.4% → 52.1%` (`C = 13.5%`), while in [`raw/t1_bench_depth_ablation_opt207852.txt`](raw/t1_bench_depth_ablation_opt207852.txt) `B0` became the #1 single-block contributor for both `1D (H → R)` (`+0.0538 BPB`) and `0D Q-GLU` (`+0.1005 BPB`, `70%` of algebraic single-block sum) as it assembles order-sensitive local byte shift registers and n-grams from raw bytes.
+- **Live Commutators & Readout Coupling:** `L30` Lie commutator reached a new all-time high **`0.3942`** (`0.2549 → 0.3464 → 0.3738 → 0.3942`), while readout $\operatorname{Im}(\hat{z})^2$ climbed across all upper `1D` layers (`L16–L30`) plus `L19` and `L31` (`L31 = 38.76%`, `L24 = 28.18%`, `L16 = 24.14%`; `L23 (2D)` edged down `25.19% → 24.88%`).
 - **`2D` Householder Memory (`t1_probe2d_opt207852.txt`):** `L31` reached `H_eRank = 75.4 / 128`, `Ca_eRank = 4.1`, **`HL(med) = 825.3 B`**, and **`M64 = 0.990 / 0.959 / PR = 109.7`** (new PR high); `L03` write-query cosine tightened to `CaCq_cos = 0.007` (`sin²φ = 0.9972`); `L19` reached `b > 1.0 = 28.5%` and `HL(med) = 386.5 B`, `L27` reached `b > 1.5 = 10.9%` and `H3 = 83.1 / 128`.
-- **Weight Geodesic (`207,852 → 209,852`, `+2,000` steps):** Global `rms = 0.00698 → 0.00695` (`||W-W0||/||W0|| = 0.736`, `cos(W,W0) = 0.7245`, `||L-B||/||B|| = 0.0827`), `EMBED` crystallized further (`vel = 0.55%`, `sr/256 = 0.010 → 0.010`), **every layer's `W_out` stable rank `sr/D` remained invariant within `±0.001`**, static Hamilton $4 \times 4$ projections stayed exact `GL(4)` (`L_a = 24.993–25.008%`, `R_b = 24.990–25.005%`), and **all `24/24` `1D` layers continued monotonically rising in `||W_w|| / ||W_g||`** (`L16: 0.482 → 0.709 → 0.792 → 0.853 → 0.857`, `L08: 0.307 → 0.461 → 0.576 → 0.579`).
+- **Weight Geodesic (`207,852 → 209,852`, `+2,000` steps):** Global `rms = 0.00698 → 0.00695` (`||W-W0||/||W0|| = 0.736`, `cos(W,W0) = 0.7245`, `||L-B||/||B|| = 0.0827`), `EMBED` crystallized further (`vel = 0.55%`, `sr/256 = 0.010 → 0.010`), every layer's `W_out` stable rank `sr/D` remained within **`±0.002`** (`±0.001` on `31/32` layers; `-0.002` at `L11`), static Hamilton $4 \times 4$ projections stayed exact `GL(4)` (`L_a = 24.993–25.008%`, `R_b = 24.990–25.005%`), and `24/24` `1D` layers remained non-decreasing in `||W_w|| / ||W_g||` (`23/24` strictly rising at `3 d.p.` over `+2,000` steps, `L00` flat at `0.080`; `24/24` strictly increased across `177k → 207k`; `L16: 0.482 → 0.709 → 0.792 → 0.853 → 0.857`, `L08: 0.307 → 0.461 → 0.525 → 0.576 → 0.579`).
 
 ---
 
@@ -389,7 +389,7 @@ Repeating the full mechanistic battery on **`best.safetensors` (`opt_step = 207,
 
 ## 10. Verbatim Raw Probe Archive (`docs/raw/`)
 
-- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — All `94` validation checkpoints (`opt_step = 500 .. 212,852`, `0.02 GB .. 6.97 GB`)
+- [`raw/t1_val_curve.jsonl`](raw/t1_val_curve.jsonl) — All `99` validation checkpoints (`opt_step = 500 .. 237,852`, `0.02 GB .. 7.79 GB`, crossing sub-`1.0` at `opt_step = 232,852`: `0.9994 BPB`)
 - [`raw/t1_probe_opt68905.txt`](raw/t1_probe_opt68905.txt) — Phase 1–3 static/streaming/knockout probe (`opt_step = 68,905` vs `init = 0`)
 - [`raw/t1_probe_mid_opt68905.txt`](raw/t1_probe_mid_opt68905.txt) — 4-domain mid-file causal knockouts (`offset = 65536`, `opt_step = 68,905`)
 - [`raw/t1_dump32_opt68905.txt`](raw/t1_dump32_opt68905.txt) — All-32-layer streaming dump & `145`-byte prose commutator trace (`opt_step = 68,905`)
@@ -401,5 +401,5 @@ Repeating the full mechanistic battery on **`best.safetensors` (`opt_step = 207,
 - [`raw/t1_probe_mid_opt147852.txt`](raw/t1_probe_mid_opt147852.txt) — 4-domain mid-file causal knockouts (`offset = 65536`, `opt_step = 147,852`)
 - [`raw/t1_dump32_opt162852.txt`](raw/t1_dump32_opt162852.txt) · [`raw/t1_probe2d_opt162852.txt`](raw/t1_probe2d_opt162852.txt) · [`raw/t1_weight_diff_0_157852_162852.txt`](raw/t1_weight_diff_0_157852_162852.txt) — `5.34 GB` (`opt_step = 162,852`) mechanistic update
 - [`raw/t1_probe_opt177852.txt`](raw/t1_probe_opt177852.txt) · [`raw/t1_probe_mid_opt177852.txt`](raw/t1_probe_mid_opt177852.txt) · [`raw/t1_dump32_opt177852.txt`](raw/t1_dump32_opt177852.txt) · [`raw/t1_probe2d_opt177852.txt`](raw/t1_probe2d_opt177852.txt) · [`raw/t1_weight_diff_0_177852_179852.txt`](raw/t1_weight_diff_0_177852_179852.txt) — `5.83 GB` (`opt_step = 177,852`) full mechanistic & weight-diff archive
-- [`raw/t1_probe_opt207852.txt`](raw/t1_probe_opt207852.txt) · [`raw/t1_probe_mid_opt207852.txt`](raw/t1_probe_mid_opt207852.txt) · [`raw/t1_dump32_opt207852.txt`](raw/t1_dump32_opt207852.txt) · [`raw/t1_probe2d_opt207852.txt`](raw/t1_probe2d_opt207852.txt) · [`raw/t1_weight_diff_0_207852_209852.txt`](raw/t1_weight_diff_0_207852_209852.txt) — `6.81 GB` (`opt_step = 207,852`) full mechanistic & weight-diff archive
+- [`raw/t1_probe_opt207852.txt`](raw/t1_probe_opt207852.txt) · [`raw/t1_probe_mid_opt207852.txt`](raw/t1_probe_mid_opt207852.txt) · [`raw/t1_dump32_opt207852.txt`](raw/t1_dump32_opt207852.txt) · [`raw/t1_probe2d_opt207852.txt`](raw/t1_probe2d_opt207852.txt) · [`raw/t1_weight_diff_0_207852_209852.txt`](raw/t1_weight_diff_0_207852_209852.txt) · [`raw/t1_bench_depth_ablation_opt207852.txt`](raw/t1_bench_depth_ablation_opt207852.txt) — `6.81 GB` (`opt_step = 207,852`) full mechanistic, depth-ablation & weight-diff archive
 - [`raw/t1_probe_opt212852.txt`](raw/t1_probe_opt212852.txt) · [`raw/t1_probe_mid_opt212852.txt`](raw/t1_probe_mid_opt212852.txt) · [`raw/t1_dump32_opt212852.txt`](raw/t1_dump32_opt212852.txt) · [`raw/t1_probe2d_opt212852.txt`](raw/t1_probe2d_opt212852.txt) · [`raw/t1_weight_diff_0_212852_213852.txt`](raw/t1_weight_diff_0_212852_213852.txt) — `6.97 GB` (`opt_step = 212,852`) full mechanistic & weight-diff archive
