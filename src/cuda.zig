@@ -119,14 +119,7 @@ pub inline fn checkCu(rc: c_int, comptime label: []const u8) void {
     if (rc != 0) std.debug.panic("CUDA/cuBLAS error in {s}: rc={d}", .{ label, rc });
 }
 
-pub inline fn launch(
-    func: CUfunction,
-    grid: [3]u32,
-    block: u32,
-    stream: CUstream,
-    args_tuple: anytype,
-    comptime label: []const u8,
-) void {
+pub inline fn launch(func: CUfunction, grid: [3]u32, block: u32, stream: CUstream, args_tuple: anytype, comptime label: []const u8) void {
     const types = @typeInfo(@TypeOf(args_tuple)).@"struct".field_types;
     var slots: [types.len]u64 = undefined;
     var ptrs: [types.len]*anyopaque = undefined;
@@ -160,44 +153,30 @@ pub inline fn gemmRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int,
     if (rc != 0) std.debug.panic("cublasGemmEx failed: rc={d} (M={d}, N={d}, K={d})", .{ rc, m, n, k });
 }
 
-inline fn gemmStridedBatchedCore(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha_ptr: *const anyopaque, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta_ptr: *const anyopaque, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32, compute_type: c_int, comptime label: []const u8) void {
+inline fn gemmStridedBatchedCore(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32, compute_type: c_int, comptime label: []const u8) void {
+    var al = alpha;
+    var be = beta;
     const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
     const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    const rc = cublasGemmStridedBatchedEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), alpha_ptr, d_B, typeB, ldb, @intCast(strideB), d_A, typeA, lda, @intCast(strideA), beta_ptr, d_C, typeC, @intCast(n), @intCast(strideC), @intCast(batch_count), compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP);
-    checkCu(rc, label);
+    checkCu(cublasGemmStridedBatchedEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), &al, d_B, typeB, ldb, @intCast(strideB), d_A, typeA, lda, @intCast(strideA), &be, d_C, typeC, @intCast(n), @intCast(strideC), @intCast(batch_count), compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP), label);
 }
 
 pub inline fn gemmStridedBatchedRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32) void {
-    var al = alpha;
-    var be = beta;
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, typeA, strideA, d_B, typeB, strideB, @ptrCast(&be), d_C, typeC, strideC, batch_count, CUBLAS_COMPUTE_32F, "cublasGemmStridedBatchedEx");
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, alpha, d_A, typeA, strideA, d_B, typeB, strideB, beta, d_C, typeC, strideC, batch_count, CUBLAS_COMPUTE_32F, "cublasGemmStridedBatchedEx");
 }
 
 pub inline fn gemmStridedBatchedRowMajorBF16Fast(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
-    var al = alpha;
-    var be = beta;
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, @ptrCast(&al), d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, @ptrCast(&be), d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_16BF, "cublasGemmStridedBatchedEx(FAST_16BF)");
+    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, alpha, d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, beta, d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_16BF, "cublasGemmStridedBatchedEx(FAST_16BF)");
 }
 
 pub fn pinRegionInL2Sram(dev: CUdevice, stream: CUstream, d_base: CUdeviceptr, num_bytes: usize) usize {
     var max_persist_i32: c_int = 0;
-    if (cuDeviceGetAttribute(&max_persist_i32, CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE, dev) != 0 or max_persist_i32 <= 0) {
-        return 0;
-    }
+    if (cuDeviceGetAttribute(&max_persist_i32, CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE, dev) != 0 or max_persist_i32 <= 0) return 0;
     const pin_bytes = @min(num_bytes, @as(usize, @intCast(max_persist_i32)));
     if (pin_bytes == 0) return 0;
     _ = cuCtxSetLimit(CU_LIMIT_PERSISTING_L2_CACHE_SIZE, pin_bytes);
-    var attr = CUstreamAttrValue{
-        .accessPolicyWindow = .{
-            .base_ptr = @ptrFromInt(d_base),
-            .num_bytes = pin_bytes,
-            .hitRatio = 1.0,
-            .hitProp = CU_ACCESS_PROPERTY_PERSISTING,
-            .missProp = CU_ACCESS_PROPERTY_STREAMING,
-        },
-    };
-    if (cuStreamSetAttribute(stream, CU_STREAM_ATTRIBUTE_ACCESS_POLICY_WINDOW, &attr) != 0) return 0;
-    return pin_bytes;
+    var attr = CUstreamAttrValue{ .accessPolicyWindow = .{ .base_ptr = @ptrFromInt(d_base), .num_bytes = pin_bytes, .hitRatio = 1.0, .hitProp = CU_ACCESS_PROPERTY_PERSISTING, .missProp = CU_ACCESS_PROPERTY_STREAMING } };
+    return if (cuStreamSetAttribute(stream, CU_STREAM_ATTRIBUTE_ACCESS_POLICY_WINDOW, &attr) != 0) 0 else pin_bytes;
 }
 
 pub const VramArena = struct {
@@ -206,32 +185,26 @@ pub const VramArena = struct {
     offset: usize = 0,
 
     pub fn init(cap_bytes: usize) VramArena {
-        const aligned_cap = (cap_bytes + 255) & ~@as(usize, 255);
         var ptr: CUdeviceptr = 0;
+        const aligned_cap = (cap_bytes + 255) & ~@as(usize, 255);
         checkCu(cuMemAlloc_v2(&ptr, aligned_cap), "VramArena.init");
         return .{ .base = ptr, .capacity = aligned_cap, .offset = 0 };
     }
-
     pub fn deinit(self: *VramArena) void {
         if (self.base != 0) {
             _ = cuMemFree_v2(self.base);
             self.base = 0;
         }
     }
-
     pub inline fn mark(self: *const VramArena) usize {
         return self.offset;
     }
-
     pub inline fn resetTo(self: *VramArena, m: usize) void {
         self.offset = m;
     }
-
     pub inline fn alloc(self: *VramArena, bytes: usize) CUdeviceptr {
         const aligned = (bytes + 255) & ~@as(usize, 255);
-        if (self.offset + aligned > self.capacity) {
-            std.debug.panic("VramArena OOM: requested {d} B, used {d}/{d} B", .{ aligned, self.offset, self.capacity });
-        }
+        if (self.offset + aligned > self.capacity) std.debug.panic("VramArena OOM: requested {d} B, used {d}/{d} B", .{ aligned, self.offset, self.capacity });
         const out = self.base + self.offset;
         self.offset += aligned;
         return out;

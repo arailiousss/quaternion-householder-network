@@ -413,17 +413,7 @@ pub const CpuModel = struct {
 
     /// Exact analytical FP32 batch BPTT reference matching tight GPU per-layer state layout (`1D: [B, D]`, `2D: [H, B, m_h, d_h]`)
     /// and unnormalized per-valid-token Born-Cayley `k=4` (`born_cayley_ce_fwd_bwd`) scaling (`tgt < 0` masked to 0).
-    pub fn backwardBatch(
-        self: *const CpuModel,
-        gpa: std.mem.Allocator,
-        seq: []const i16,
-        tgt: []const i32,
-        h_batch: []f32,
-        B: usize,
-        C: usize,
-        loss_nats_out: []f32,
-        grad_accum: []f32,
-    ) !f64 {
+    pub fn backwardBatch(self: *const CpuModel, gpa: std.mem.Allocator, seq: []const i16, tgt: []const i32, h_batch: []f32, B: usize, C: usize, loss_nats_out: []f32, grad_accum: []f32) !f64 {
         const D = self.lay.D;
         const L = self.lay.L;
         const H = self.lay.nHeads();
@@ -687,11 +677,9 @@ pub const CpuModel = struct {
                             const gmr = grad_accum[self.lay.offMS(si) + @as(usize, quat.hashByteSuffix(s_wins[t], quat.S2D_LENS[bk], quat.S2D_SEEDS[bk], s_mask)) * 2 * d_s ..][0 .. 2 * d_s];
                             for (0..2 * d_s) |j| gmr[j] += 0.5 * d_skv[j];
                         }
-                        const W_sq = self.W[self.lay.offWSq(si)..];
-                        const gW_sq = grad_accum[self.lay.offWSq(si)..];
                         for (0..d_s) |r| for (0..D) |c| {
-                            gW_sq[r * D + c] = @mulAdd(f32, d_sq[r], xn_mid[c], gW_sq[r * D + c]);
-                            d_xn[c] = @mulAdd(f32, d_sq[r], W_sq[r * D + c], d_xn[c]);
+                            grad_accum[self.lay.offWSq(si) + r * D + c] = @mulAdd(f32, d_sq[r], xn_mid[c], grad_accum[self.lay.offWSq(si) + r * D + c]);
+                            d_xn[c] = @mulAdd(f32, d_sq[r], self.W[self.lay.offWSq(si) + r * D + c], d_xn[c]);
                         };
                     }
                     hcPreBwd(self.W[self.lay.offBHc(k1)..][0..14], grad_accum[self.lay.offBHc(k1)..][0..14], x_mid, rstds[t * (2 * L + 1) + k1], d_xn, d_x4_nxt, D);
@@ -731,18 +719,16 @@ pub const CpuModel = struct {
                             const dmu = quat.Quat{ .r = bm.da.r + r_v * bgm.da.r, .x = bm.da.x + r_v * bgm.da.x, .y = bm.da.y + r_v * bgm.da.y, .z = bm.da.z + r_v * bgm.da.z };
                             const dp_ex = bgm.da.r * (2.0 * p_v * inv) + bgm.da.x * gate.mu.x + bgm.da.y * gate.mu.y + bgm.da.z * gate.mu.z;
                             const d_den = -(2.0 * (p_v * dmu.r - wx * dmu.x - wy * dmu.y - wz * dmu.z)) * inv * inv;
-                            const dg = 2.0 * g * (2.0 * inv * dmu.r + 2.0 * p_v * d_den + dp_ex);
-                            const dwx = -2.0 * inv * dmu.x + 2.0 * wx * d_den;
-                            const dwy = -2.0 * inv * dmu.y + 2.0 * wy * d_den;
-                            const dwz = -2.0 * inv * dmu.z + 2.0 * wz * d_den;
-                            d_ug[D + k] = dg;
-                            d_ug[D + qd + k] = dwx;
-                            d_ug[D + 2 * qd + k] = dwy;
-                            d_ug[D + 3 * qd + k] = dwz;
-                            gbg[k] += dg;
-                            gbg[qd + k] += dwx;
-                            gbg[2 * qd + k] += dwy;
-                            gbg[3 * qd + k] += dwz;
+                            const dg4 = [4]f32{
+                                2.0 * g * (2.0 * inv * dmu.r + 2.0 * p_v * d_den + dp_ex),
+                                -2.0 * inv * dmu.x + 2.0 * wx * d_den,
+                                -2.0 * inv * dmu.y + 2.0 * wy * d_den,
+                                -2.0 * inv * dmu.z + 2.0 * wz * d_den,
+                            };
+                            for (0..4) |p| {
+                                d_ug[D + p * qd + k] = dg4[p];
+                                gbg[p * qd + k] += dg4[p];
+                            }
                         }
                         linearBwd(W_in, gW_in, d_ug, x_fir_all[(t * L + l) * D ..][0..D], proj_tmp, 3 * D, D);
                     } else {

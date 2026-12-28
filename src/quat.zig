@@ -24,31 +24,24 @@ pub const Quat = struct {
     pub inline fn conj(self: Quat) Quat {
         return .{ .r = self.r, .x = -self.x, .y = -self.y, .z = -self.z };
     }
-
     pub inline fn dot(a: Quat, b: Quat) f32 {
         return a.r * b.r + a.x * b.x + a.y * b.y + a.z * b.z;
     }
-
     pub inline fn scale(q: Quat, s: f32) Quat {
         return .{ .r = q.r * s, .x = q.x * s, .y = q.y * s, .z = q.z * s };
     }
-
     pub inline fn normSq(self: Quat) f32 {
         return dot(self, self);
     }
-
     pub inline fn norm(self: Quat) f32 {
         return @sqrt(self.normSq());
     }
-
     pub inline fn add(a: Quat, b: Quat) Quat {
         return .{ .r = a.r + b.r, .x = a.x + b.x, .y = a.y + b.y, .z = a.z + b.z };
     }
-
     pub inline fn sub(a: Quat, b: Quat) Quat {
         return .{ .r = a.r - b.r, .x = a.x - b.x, .y = a.y - b.y, .z = a.z - b.z };
     }
-
     pub inline fn mul(a: Quat, b: Quat) Quat {
         return .{
             .r = @mulAdd(f32, a.r, b.r, @mulAdd(f32, -a.x, b.x, @mulAdd(f32, -a.y, b.y, -(a.z * b.z)))),
@@ -57,13 +50,9 @@ pub const Quat = struct {
             .z = @mulAdd(f32, a.r, b.z, @mulAdd(f32, a.x, b.y, @mulAdd(f32, -a.y, b.x, a.z * b.r))),
         };
     }
-
     /// Adjoint of `c = mul(a, b)`: `da = mul(dc, conj(b))`, `db = mul(conj(a), dc)`.
     pub inline fn mulBwd(a: Quat, b: Quat, dc: Quat) struct { da: Quat, db: Quat } {
-        return .{
-            .da = mul(dc, b.conj()),
-            .db = mul(a.conj(), dc),
-        };
+        return .{ .da = mul(dc, b.conj()), .db = mul(a.conj(), dc) };
     }
 
     /// Identity-centered contractive right-hand quaternion readout gate: `y_out = y * z_hat` (`|z_hat| < 1`, `1/sqrt(2)` at `z = 0`).
@@ -135,17 +124,7 @@ pub inline fn globalDecay(d: f32) f32 {
 }
 
 /// Per-head `2D` Real Slot-Gated Householder recurrence: `H = (I - beta a a^T) Diag(alpha) H + beta a u^T`, `y = q^T H`.
-pub fn step2d(
-    H: []f32,
-    u: []const f32,
-    a: []const f32,
-    q: []const f32,
-    beta: f32,
-    alpha: []const f32,
-    kv: []f32,
-    dlt: []f32,
-    y: []f32,
-) void {
+pub fn step2d(H: []f32, u: []const f32, a: []const f32, q: []const f32, beta: f32, alpha: []const f32, kv: []f32, dlt: []f32, y: []f32) void {
     const M = a.len;
     const D = u.len;
     @memset(kv, 0.0);

@@ -173,7 +173,6 @@ const GpuMuonOptimizer = struct {
     d_c_state: cu.CUdeviceptr,
     d_inv_mean_c: cu.CUdeviceptr,
     d_vb_state: cu.CUdeviceptr,
-    d_vs_state: cu.CUdeviceptr,
     d_partial_sq: cu.CUdeviceptr,
     d_scale_norm: cu.CUdeviceptr,
     groups: [MAX_GROUPS]MatGroup = @splat(.{}),
@@ -184,10 +183,13 @@ const GpuMuonOptimizer = struct {
     d_step_seq: cu.CUdeviceptr = 0,
     d_step_tgt: cu.CUdeviceptr = 0,
     d_step_loss: cu.CUdeviceptr = 0,
+    d_step_s2d_kv: cu.CUdeviceptr = 0,
+    d_step_s2d_dkv: cu.CUdeviceptr = 0,
     step_tok_cap: usize = 0,
     pinned_telem_raw: ?*anyopaque = null,
 
-    graph_exec: cu.CUgraphExec = null,
+    graph_fb: cu.CUgraphExec = null,
+    graph_muon: cu.CUgraphExec = null,
     graph_B: u32 = 0,
     graph_C: u32 = 0,
     graph_K: u32 = 0,
@@ -232,6 +234,7 @@ const GpuMuonOptimizer = struct {
             cu.checkCu(cu.cuMemcpyHtoDAsync_v2(groups[g].d_offs, tmp_offs.ptr, cnt * @sizeOf(u64), eng.stream), "up grp_offs");
         }
 
+        const s2d_kv_bytes = cap_toks * lay.nSparse2d() * 2 * lay.d_s * @sizeOf(u16);
         var self = GpuMuonOptimizer{
             .lay = lay,
             .d_m_f32 = eng.perm_arena.alloc(lay.n_dense * @sizeOf(f32)),
@@ -239,7 +242,6 @@ const GpuMuonOptimizer = struct {
             .d_c_state = eng.perm_arena.alloc(2 * lay.D * @sizeOf(f32)),
             .d_inv_mean_c = eng.perm_arena.alloc(8 * @sizeOf(f32)),
             .d_vb_state = eng.perm_arena.alloc((lay.n_dense - lay.n_decay) * @sizeOf(f32)),
-            .d_vs_state = eng.perm_arena.alloc(@max(@as(usize, 1), lay.nSparse2d() * lay.s_rows) * @sizeOf(f32)),
             .d_partial_sq = eng.perm_arena.alloc(256 * @sizeOf(f32)),
             .d_scale_norm = eng.perm_arena.alloc(8 * @sizeOf(f32)),
             .groups = groups,
@@ -248,6 +250,8 @@ const GpuMuonOptimizer = struct {
             .d_step_seq = eng.perm_arena.alloc(cap_toks * @sizeOf(i16)),
             .d_step_tgt = eng.perm_arena.alloc(cap_toks * @sizeOf(i32)),
             .d_step_loss = eng.perm_arena.alloc(cap_toks * @sizeOf(f32)),
+            .d_step_s2d_kv = if (s2d_kv_bytes > 0) eng.perm_arena.alloc(s2d_kv_bytes) else 0,
+            .d_step_s2d_dkv = if (s2d_kv_bytes > 0) eng.perm_arena.alloc(s2d_kv_bytes) else 0,
             .step_tok_cap = cap_toks,
         };
         cu.checkCu(cu.cuMemAllocHost_v2(&self.pinned_telem_raw, 8 * @sizeOf(f32)), "alloc muon telem");
@@ -257,10 +261,19 @@ const GpuMuonOptimizer = struct {
     }
 
     fn destroyGraph(self: *GpuMuonOptimizer) void {
-        if (self.graph_exec != null) {
-            _ = cu.cuGraphExecDestroy(self.graph_exec);
-            self.graph_exec = null;
-        }
+        for ([_]*cu.CUgraphExec{ &self.graph_fb, &self.graph_muon }) |gp| if (gp.* != null) {
+            _ = cu.cuGraphExecDestroy(gp.*);
+            gp.* = null;
+        };
+    }
+
+    fn captureGraph(eng: *const gpu.GpuEngine, out: *cu.CUgraphExec, comptime body: anytype, args: anytype) void {
+        var g: cu.CUgraph = null;
+        cu.checkCu(cu.cuStreamBeginCapture_v2(eng.stream, cu.CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "g_beg");
+        @call(.auto, body, args);
+        cu.checkCu(cu.cuStreamEndCapture(eng.stream, &g), "g_end");
+        cu.checkCu(cu.cuGraphInstantiateWithFlags(out, g, 0), "g_inst");
+        _ = cu.cuGraphDestroy(g);
     }
 
     pub fn deinit(self: *GpuMuonOptimizer) void {
@@ -277,7 +290,6 @@ const GpuMuonOptimizer = struct {
         cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, 2 * self.lay.D, eng.stream), "z muon c");
         cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 8, eng.stream), "z muon im");
         cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z muon vb");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_vs_state, 0, @max(@as(usize, 1), self.lay.nSparse2d() * self.lay.s_rows), eng.stream), "z muon vs");
         cu.checkCu(cu.cuMemsetD32Async(self.d_scale_norm, 0, 8, eng.stream), "z muon sn");
     }
 
@@ -310,22 +322,7 @@ const GpuMuonOptimizer = struct {
         try self.setDepthLrDecay(gpa, eng, emb_mult, lm);
     }
 
-    fn runRectBatch(
-        self: *const GpuMuonOptimizer,
-        eng: *const gpu.GpuEngine,
-        model: *const gpu.GpuModel,
-        d_mat_offs: cu.CUdeviceptr,
-        d_mat_mults: cu.CUdeviceptr,
-        n_mat: u32,
-        R: u32,
-        C: u32,
-        inv_toks: f32,
-        cfg: MuonConfig,
-        d_scratch: cu.CUdeviceptr,
-        d_X0_16: cu.CUdeviceptr,
-        d_X1_16: cu.CUdeviceptr,
-        d_psq: cu.CUdeviceptr,
-    ) void {
+    fn runRectBatch(self: *const GpuMuonOptimizer, eng: *const gpu.GpuEngine, model: *const gpu.GpuModel, d_mat_offs: cu.CUdeviceptr, d_mat_mults: cu.CUdeviceptr, n_mat: u32, R: u32, C: u32, inv_toks: f32, cfg: MuonConfig, d_scratch: cu.CUdeviceptr, d_X0_16: cu.CUdeviceptr, d_X1_16: cu.CUdeviceptr, d_psq: cu.CUdeviceptr) void {
         std.debug.assert(R <= C);
         const mat_elems: u32 = R * C;
         const mu_beta: f32 = 0.95;
@@ -377,7 +374,7 @@ const GpuMuonOptimizer = struct {
         const lr_e: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(D)));
         const lr_b: f32 = cfg.lr / @sqrt(@as(f32, @floatFromInt(L)));
 
-        // 1. Factored Resolvent Adam on E[256, D], W_head[256, D], b_g, b_hc, W_fir, b_out + Sparse Resolvent RMSProp on M_s
+        // 1. Factored Resolvent Adam on E[256, D], W_head[256, D], b_g, b_hc, W_fir, b_out (CPU Engram M_s updates asynchronously on host)
         cu.checkCu(cu.cuMemsetD32Async(self.d_partial_sq, 0, 256, eng.stream), "z gsq");
         for (0..2) |half| {
             const g_off = half * 256 * self.lay.D * @sizeOf(f32);
@@ -389,10 +386,6 @@ const GpuMuonOptimizer = struct {
             cu.launch(eng.k.resolvent_adam_col_mean, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_c_state + c_off, self.d_inv_mean_c + im_off, D, inv_D, sigma0_sq }, "radam_cm");
         }
         cu.launch(eng.k.muon_radam_emb_bias, .{ (n_emb + n_bias + 255) / 256, 1, 1 }, 256, eng.stream, .{ model.d_W_f32, model.d_W_bf16, model.d_grad_f32, self.d_m_f32, self.d_r_state, self.d_c_state, self.d_inv_mean_c, self.d_vb_state, inv_toks, self.d_partial_sq, n_emb, n_dec, n_bias, D, L, lr_e, lr_b, cfg.beta1, cfg.beta2, sigma0_sq, cfg.wd, self.emb_lr_mult, self.d_layer_mults }, "radam_upd");
-        const n_srows: u32 = @intCast(self.lay.nSparse2d() * self.lay.s_rows);
-        if (n_srows > 0) {
-            cu.launch(eng.k.sparse_2d_resolvent_upd, .{ (n_srows + 3) / 4, 1, 1 }, 128, eng.stream, .{ model.d_W_f32 + self.lay.n_dense * @sizeOf(f32), model.d_grad_f32 + self.lay.n_dense * @sizeOf(f32), self.d_vs_state, model.d_s2d_dirty, inv_toks, self.d_partial_sq, n_srows, @as(u32, @intCast(2 * self.lay.d_s)), cfg.lr, cfg.beta2, sigma0_sq }, "s2d_res");
-        }
 
         // 2. Element-budgeted PE-3+1 (`15 D^3`) orthogonalization per independent geometric operator block
         const mark = eng.work_arena.mark();
@@ -424,95 +417,82 @@ const GpuMuonOptimizer = struct {
         }
     }
 
-    fn enqueueTrainStepBody(
-        self: *const GpuMuonOptimizer,
-        eng: *gpu.GpuEngine,
-        model: *const gpu.GpuModel,
-        d_seq: cu.CUdeviceptr,
-        d_tgt: cu.CUdeviceptr,
-        d_batch_state: cu.CUdeviceptr,
-        d_loss: cu.CUdeviceptr,
-        B: u32,
-        C: u32,
-        K: u32,
-        cfg: MuonConfig,
-    ) void {
+    fn enqueueFbTiles(self: *const GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *const gpu.GpuModel, d_batch_state: cu.CUdeviceptr, B: u32, C: u32, K: u32) void {
         const tile_toks: usize = @as(usize, B) * @as(usize, C);
-        const t_u32: u32 = B * C * K;
-        const inv_toks: f32 = 1.0 / @as(f32, @floatFromInt(t_u32));
-
+        const row_elems: usize = 2 * self.lay.d_s;
+        const blk_stride: usize = tile_toks * @as(usize, K) * row_elems;
         for (0..K) |ki| {
             const off = ki * tile_toks;
-            model.enqueueForwardBackwardDevice(eng, d_seq + off * @sizeOf(i16), d_tgt + off * @sizeOf(i32), d_batch_state, B, C, true, ki > 0, d_loss + off * @sizeOf(f32));
+            const kv_off = off * row_elems * @sizeOf(u16);
+            model.enqueueForwardBackwardDevice(eng, self.d_step_seq + off * @sizeOf(i16), self.d_step_tgt + off * @sizeOf(i32), self.d_step_s2d_kv + kv_off, self.d_step_s2d_dkv + kv_off, blk_stride, d_batch_state, B, C, true, ki > 0, self.d_step_loss + off * @sizeOf(f32));
         }
-        self.enqueueMuonUpdate(eng, model, inv_toks, cfg);
-        cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, d_loss, self.d_scale_norm, @as(u32, 256), t_u32, inv_toks }, "telem");
     }
 
-    pub fn stepBatch(
-        self: *GpuMuonOptimizer,
-        eng: *gpu.GpuEngine,
-        model: *gpu.GpuModel,
-        seq: []const i16,
-        tgt: []const i32,
-        d_batch_state: cu.CUdeviceptr,
-        B: u32,
-        C: u32,
-        cfg: MuonConfig,
-        sync_telemetry: bool,
-    ) StepTelemetry {
+    fn enqueueMuonTelem(self: *const GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *const gpu.GpuModel, t_u32: u32, inv_toks: f32, cfg: MuonConfig) void {
+        self.enqueueMuonUpdate(eng, model, inv_toks, cfg);
+        cu.launch(eng.k.finalize_step_telemetry, .{ 1, 1, 1 }, 256, eng.stream, .{ self.d_partial_sq, self.d_step_loss, self.d_scale_norm, @as(u32, 256), t_u32, inv_toks }, "telem");
+    }
+
+    pub fn stepBatch(self: *GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *gpu.GpuModel, seq: []const i16, tgt: []const i32, d_batch_state: cu.CUdeviceptr, B: u32, C: u32, cfg: MuonConfig, sync_telemetry: bool) StepTelemetry {
         return self.stepBatchTiles(eng, model, seq, tgt, d_batch_state, B, C, 1, cfg, sync_telemetry);
     }
 
-    /// Runs `K` consecutive streaming `C`-byte RTRL tiles (packed `[K, B, C]`) accumulating exact gradients
-    /// into `d_grad_f32` before applying a single full-rank Resolvent Muon update (all captured in 1 CUDA Graph).
-    pub fn stepBatchTiles(
-        self: *GpuMuonOptimizer,
-        eng: *gpu.GpuEngine,
-        model: *gpu.GpuModel,
-        seq: []const i16,
-        tgt: []const i32,
-        d_batch_state: cu.CUdeviceptr,
-        B: u32,
-        C: u32,
-        K: u32,
-        cfg: MuonConfig,
-        sync_telemetry: bool,
-    ) StepTelemetry {
+    /// Runs `K` consecutive streaming `C`-byte RTRL tiles (packed `[K, B, C]`) with async CPU-resident Static Engram
+    /// gather/scatter+RMSProp overlapped against GPU `Resolvent Muon PE-3+1` via split CUDA Graphs.
+    pub fn stepBatchTiles(self: *GpuMuonOptimizer, eng: *gpu.GpuEngine, model: *gpu.GpuModel, seq: []const i16, tgt: []const i32, d_batch_state: cu.CUdeviceptr, B: u32, C: u32, K: u32, cfg: MuonConfig, sync_telemetry: bool) StepTelemetry {
         std.debug.assert(K >= 1);
         const t_u: usize = @as(usize, B) * @as(usize, C) * @as(usize, K);
         std.debug.assert(seq.len == t_u and tgt.len == t_u and t_u <= self.step_tok_cap);
-        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_seq, seq.ptr, t_u * @sizeOf(i16), eng.stream), "up step seq");
-        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_tgt, tgt.ptr, t_u * @sizeOf(i32), eng.stream), "up step tgt");
+        const n_s2d = self.lay.nSparse2d();
+        const kv_bytes: usize = n_s2d * t_u * 2 * self.lay.d_s * @sizeOf(u16);
+        const inv_toks: f32 = 1.0 / @as(f32, @floatFromInt(t_u));
+
+        if (n_s2d > 0) model.engram.prepareGather(model.gpa, self.lay, d_batch_state, seq, B, C, K, true);
+        const h2d_st = if (n_s2d > 0) eng.copy_stream else eng.stream;
+        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_seq, seq.ptr, t_u * @sizeOf(i16), h2d_st), "up step seq");
+        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_tgt, tgt.ptr, t_u * @sizeOf(i32), h2d_st), "up step tgt");
+        if (n_s2d > 0) {
+            cu.checkCu(cu.cuMemcpyHtoDAsync_v2(self.d_step_s2d_kv, model.engram.kv_stage.ptr, kv_bytes, h2d_st), "up s2d kv");
+            cu.checkCu(cu.cuEventRecord(eng.ev_h2d_done, h2d_st), "ev_h2d");
+            cu.checkCu(cu.cuStreamWaitEvent(eng.stream, eng.ev_h2d_done, 0), "wait_h2d");
+        }
 
         model.opt_step += 1;
         const can_graph = (model.opt_step >= 2) and (C >= gpu.C_CHUNK) and ((C % gpu.C_CHUNK) == 0);
         if (can_graph) {
-            if (self.graph_exec == null or self.graph_B != B or self.graph_C != C or self.graph_K != K or self.graph_state != d_batch_state or !std.meta.eql(self.graph_cfg, cfg)) {
+            if (self.graph_fb == null or self.graph_B != B or self.graph_C != C or self.graph_K != K or self.graph_state != d_batch_state or !std.meta.eql(self.graph_cfg, cfg)) {
                 cu.checkCu(cu.cuCtxSetCurrent(eng.ctx), "graph_ctx");
+                eng.sync();
                 self.destroyGraph();
-                cu.checkCu(cu.cuStreamBeginCapture_v2(eng.stream, cu.CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "graph_beg");
-                self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, K, cfg);
-                var g: cu.CUgraph = null;
-                cu.checkCu(cu.cuStreamEndCapture(eng.stream, &g), "graph_end");
-                cu.checkCu(cu.cuGraphInstantiateWithFlags(&self.graph_exec, g, 0), "graph_inst");
-                _ = cu.cuGraphDestroy(g);
+                captureGraph(eng, &self.graph_fb, enqueueFbTiles, .{ self, eng, model, d_batch_state, B, C, K });
+                captureGraph(eng, &self.graph_muon, enqueueMuonTelem, .{ self, eng, model, @as(u32, @intCast(t_u)), inv_toks, cfg });
                 self.graph_B = B;
                 self.graph_C = C;
                 self.graph_K = K;
                 self.graph_state = d_batch_state;
                 self.graph_cfg = cfg;
             }
-            cu.checkCu(cu.cuGraphLaunch(self.graph_exec, eng.stream), "graph_launch");
-        } else {
-            self.enqueueTrainStepBody(eng, model, self.d_step_seq, self.d_step_tgt, d_batch_state, self.d_step_loss, B, C, K, cfg);
+            cu.checkCu(cu.cuGraphLaunch(self.graph_fb, eng.stream), "gfb_launch");
+        } else self.enqueueFbTiles(eng, model, d_batch_state, B, C, K);
+
+        if (n_s2d > 0) {
+            cu.checkCu(cu.cuEventRecord(eng.ev_fb_done, eng.stream), "ev_fb");
+            cu.checkCu(cu.cuStreamWaitEvent(eng.copy_stream, eng.ev_fb_done, 0), "wait_fb");
+            cu.checkCu(cu.cuMemcpyDtoHAsync_v2(model.engram.dkv_stage.ptr, self.d_step_s2d_dkv, kv_bytes, eng.copy_stream), "dl s2d dkv");
+        }
+        if (can_graph) cu.checkCu(cu.cuGraphLaunch(self.graph_muon, eng.stream), "gmu_launch") else self.enqueueMuonTelem(eng, model, @intCast(t_u), inv_toks, cfg);
+
+        var s2d_g_sq: f64 = 0.0;
+        if (n_s2d > 0) {
+            cu.checkCu(cu.cuStreamSynchronize(eng.copy_stream), "sync s2d dkv");
+            s2d_g_sq = model.engram.applyResolvent(self.lay, t_u, inv_toks, cfg.lr, cfg.beta2, cfg.eps * cfg.eps);
         }
 
         if (sync_telemetry) {
             const telem: *[8]f32 = @ptrCast(@alignCast(self.pinned_telem_raw.?));
             cu.checkCu(cu.cuMemcpyDtoHAsync_v2(&telem[0], self.d_scale_norm, 5 * @sizeOf(f32), eng.stream), "dl telem");
             eng.sync();
-            return .{ .step_bpb = telem[2], .ema_bpb = telem[3], .grad_norm = telem[1] };
+            return .{ .step_bpb = telem[2], .ema_bpb = telem[3], .grad_norm = @floatCast(@sqrt(@as(f64, telem[1]) * @as(f64, telem[1]) + s2d_g_sq)) };
         }
         return .{};
     }

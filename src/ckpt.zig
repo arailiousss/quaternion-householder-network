@@ -21,7 +21,7 @@ pub inline fn headsForD(D: usize) usize {
     return @max(@as(usize, 4), D / 512);
 }
 
-/// Official full-square frontier tier ladder (`T1 = 1.08B` [`941.2M` dense + `134.2M` engram], `T2 = 8.59B`, `T3 = 68.73B`, `T4 = 549.82B`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
+/// Official full-square frontier tier ladder (`T1 = 3.09B` [`941.2M` dense + `2.15B` CPU engram, `E1B`], `T2 = 24.70B`, `T3 = 197.58B`, `T4 = 1.58T`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
 pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     std.debug.assert(tier >= 1);
     const s = tier - 1;
@@ -54,7 +54,7 @@ pub const Layout = struct {
         const wg_r: usize = ((H + 7) / 8) * 8;
         const P: usize = 2 * D + ((3 * H * m_h + wg_r + 15) / 16) * 16;
         const d_s: usize = D / 8;
-        const s_rows: usize = D * 16;
+        const s_rows: usize = D * 256;
         const n_2d = L >> 2;
         const n_s2d = (L + 1) >> 2;
         const sum_win = ((L - n_2d) * 3 * D + n_2d * P) * D;

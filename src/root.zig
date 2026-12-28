@@ -154,10 +154,10 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
 
 test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state sizes" {
     const specs = [_]struct { t: usize, dense_base: usize, engram_blk: usize, st_base: usize, h: usize }{
-        .{ .t = 1, .dense_base = 931_987_456, .engram_blk = 8 * (2 * 256 * 2048 + 32_768 * 512), .st_base = 8_585_216, .h = 4 },
-        .{ .t = 2, .dense_base = 7_451_443_200, .engram_blk = 16 * (2 * 512 * 4096 + 65_536 * 1024), .st_base = 34_340_864, .h = 8 },
-        .{ .t = 3, .dense_base = 59_600_011_264, .engram_blk = 32 * (2 * 1024 * 8192 + 131_072 * 2048), .st_base = 137_363_456, .h = 16 },
-        .{ .t = 4, .dense_base = 476_783_312_896, .engram_blk = 64 * (2 * 2048 * 16384 + 262_144 * 4096), .st_base = 549_453_824, .h = 32 },
+        .{ .t = 1, .dense_base = 931_987_456, .engram_blk = 8 * (2 * 256 * 2048 + 524_288 * 512), .st_base = 8_585_216, .h = 4 },
+        .{ .t = 2, .dense_base = 7_451_443_200, .engram_blk = 16 * (2 * 512 * 4096 + 1_048_576 * 1024), .st_base = 34_340_864, .h = 8 },
+        .{ .t = 3, .dense_base = 59_600_011_264, .engram_blk = 32 * (2 * 1024 * 8192 + 2_097_152 * 2048), .st_base = 137_363_456, .h = 16 },
+        .{ .t = 4, .dense_base = 476_783_312_896, .engram_blk = 64 * (2 * 2048 * 16384 + 4_194_304 * 4096), .st_base = 549_453_824, .h = 32 },
     };
     for (specs) |s| {
         const td = ckpt.tierDims(s.t);
@@ -358,7 +358,8 @@ test "Part 2D: 256xL4xM32 GPU vs CPU evalBytesBpb parity" {
 
     var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(t1.lay, 1, 1), gpu.estimateWorkBytes(t1.lay, 1, gpu.C_CHUNK, false));
     defer eng.deinit();
-    const gmod = gpu.GpuModel.initFromCpu(&eng, &t1);
+    var gmod = try gpu.GpuModel.initFromCpu(gpa, &eng, &t1);
+    defer gmod.deinit();
     const bpb_gpu = gmod.evalBytesBpb(&eng, sample);
     try std.testing.expect(std.math.isFinite(bpb_gpu) and @abs(bpb_gpu - bpb_cpu) < 5.0e-3);
 }
@@ -512,7 +513,8 @@ test "Part 4B: Resolvent Muon PE-3+1 + Exact RTRL zero-clamp training and CUDA G
     defer host_m.deinit(gpa);
     var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 1), gpu.estimateWorkBytes(lay, B, C, true));
     defer eng.deinit();
-    var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
+    var mod = try gpu.GpuModel.initFromCpu(gpa, &eng, &host_m);
+    defer mod.deinit();
     mod.enableRtrl(&eng, B);
     var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
     defer opt.deinit();
@@ -538,10 +540,10 @@ test "Part 4B: Resolvent Muon PE-3+1 + Exact RTRL zero-clamp training and CUDA G
     try std.testing.expect(std.math.isFinite(last_bpb) and last_bpb < first_bpb - 1.5);
     mod.downloadWeights(&eng, host_m.W);
     try std.testing.expect(optim.meanWOutStableRankRatio(host_m.W, lay) > 0.20);
-    // Verify trained runtime state: non-identity FIR, nonzero b_out, diverged W_head, and GPU==CPU eval parity
+    // Verify trained runtime state: non-identity FIR, nonzero b_out, diverged W_head, CPU Engram updated, and GPU==CPU eval parity
     var head_diff: f64 = 0.0;
     for (host_m.W[0 .. 256 * lay.D], host_m.W[lay.offWHead()..][0 .. 256 * lay.D]) |ev, hv| head_diff += @abs(ev - hv);
-    try std.testing.expect(head_diff > 1.0e-2 and froSq(host_m.W[lay.offWFir(0) + lay.D ..][0 .. 3 * lay.D]) > 1.0e-6 and froSq(host_m.W[lay.offBOut()..][0..256]) > 1.0e-5);
+    try std.testing.expect(head_diff > 1.0e-2 and froSq(host_m.W[lay.offWFir(0) + lay.D ..][0 .. 3 * lay.D]) > 1.0e-6 and froSq(host_m.W[lay.offBOut()..][0..256]) > 1.0e-5 and froSq(mod.engram.vs_f32) > 1.0e-12);
     var logits: [256]f32 = undefined;
     try std.testing.expectApproxEqAbs(try host_m.evalBytesBpb(gpa, pattern, &logits), mod.evalBytesBpb(&eng, pattern), 5.0e-3);
 }
@@ -565,7 +567,7 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
         }
         const pad_2d = lay.n2d() * (lay.P - lay.activeWInRows(3)) * lay.D;
         try std.testing.expect(saw_hi and 512 * lay.D + sum_elems + pad_2d == lay.n_decay);
-        if (build_options.enable_cuda) try std.testing.expect(gpu.estimatePermBytes(lay, 1, 1) > lay.n_total * 8 and gpu.estimateWorkBytes(lay, 1, 32, true) > 0);
+        if (build_options.enable_cuda) try std.testing.expect(gpu.estimatePermBytes(lay, 1, 1) > lay.n_dense * 8 and gpu.estimatePermBytes(lay, 1, 1) < lay.n_total * 8 and gpu.estimateWorkBytes(lay, 1, 32, true) > 0);
     }
     if (!build_options.enable_cuda) return;
 
@@ -576,11 +578,8 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
     const mat_n: usize = @as(usize, D) * @as(usize, D);
     const base_lay = comptime ckpt.Layout.compute(D, L, 16);
     const n_bias: usize = base_lay.n_dense - base_lay.n_decay;
-    const s_elems: usize = 4096;
-    const s_row_hi: usize = (@as(usize, 1) << 20) + 1;
-    try std.testing.expect(s_row_hi * s_elems > lim32);
 
-    var eng = gpu.GpuEngine.init(20 * 1024 * 1024, 2 * 1024 * 1024);
+    var eng = gpu.GpuEngine.init(16 * 1024 * 1024, 2 * 1024 * 1024);
     defer eng.deinit();
     const io_h = struct {
         fn h2d(e: *const gpu.GpuEngine, dst: cu.CUdeviceptr, src: *const anyopaque, n: usize) void {
@@ -602,8 +601,8 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
         base: cu.CUdeviceptr = 0,
         size: usize = 0,
         gran: usize = 0,
-        offs: [3]usize = .{ 0, 0, 0 },
-        hdls: [3]cu.CUmemGenericAllocationHandle = .{ 0, 0, 0 },
+        offs: [2]usize = .{ 0, 0 },
+        hdls: [2]cu.CUmemGenericAllocationHandle = .{ 0, 0 },
         fn init(sz: usize, g: usize, pages: []const usize, p: *const cu.CUmemAllocationProp, a: *const cu.CUmemAccessDesc) @This() {
             var self = @This(){ .size = sz, .gran = g };
             cu.checkCu(cu.cuMemAddressReserve(&self.base, sz, g, 0, 0), "vmm_res");
@@ -627,29 +626,27 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
     const mat_off_hi: usize = lim32 + gran / 2;
     const page_hi4: usize = mat_off_hi * 4;
     const page_hi2: usize = mat_off_hi * 2;
-    const page_s4: usize = (((mat_off_hi + mat_n + n_bias + s_row_hi * s_elems) * 4) / gran) * gran;
     var vmms = [4]SparseVmm{
-        SparseVmm.init(page_s4 + gran, gran, &.{ 0, page_hi4, page_s4 }, &prop, &acc),
-        SparseVmm.init(page_s4 + gran, gran, &.{ 0, page_hi4, page_s4 }, &prop, &acc),
+        SparseVmm.init(page_hi4 + gran, gran, &.{ 0, page_hi4 }, &prop, &acc),
+        SparseVmm.init(page_hi4 + gran, gran, &.{ 0, page_hi4 }, &prop, &acc),
         SparseVmm.init(page_hi4 + gran, gran, &.{ 0, page_hi4 }, &prop, &acc),
         SparseVmm.init(page_hi2 + gran, gran, &.{ 0, page_hi2 }, &prop, &acc),
     };
     defer for (&vmms) |*v| v.deinit();
 
-    const ref_n = n_emb + mat_n + n_bias + 2 * s_elems;
-    const d_buf = [13]cu.CUdeviceptr{
-        eng.perm_arena.alloc(ref_n * 4),                    eng.perm_arena.alloc(ref_n * 4),
-        eng.perm_arena.alloc((n_emb + mat_n + n_bias) * 4), eng.perm_arena.alloc((n_emb + mat_n) * 2),
-        eng.perm_arena.alloc(512 * 4),                      eng.perm_arena.alloc(2 * D * 4),
-        eng.perm_arena.alloc(8 * 4),                        eng.perm_arena.alloc(n_bias * 4),
-        eng.perm_arena.alloc((s_row_hi + 1) * 4),           eng.perm_arena.alloc(s_row_hi + 1),
-        eng.perm_arena.alloc(256 * 4),                      eng.perm_arena.alloc(L * 4),
+    const ref_n = n_emb + mat_n + n_bias;
+    const d_buf = [11]cu.CUdeviceptr{
+        eng.perm_arena.alloc(ref_n * 4), eng.perm_arena.alloc(ref_n * 4),
+        eng.perm_arena.alloc(ref_n * 4), eng.perm_arena.alloc((n_emb + mat_n) * 2),
+        eng.perm_arena.alloc(512 * 4),   eng.perm_arena.alloc(2 * D * 4),
+        eng.perm_arena.alloc(8 * 4),     eng.perm_arena.alloc(n_bias * 4),
+        eng.perm_arena.alloc(256 * 4),   eng.perm_arena.alloc(L * 4),
         eng.perm_arena.alloc(8),
     };
-    const d_rw, const d_rg, const d_rm, const d_rb, const d_r, const d_c, const d_im, const d_vb, const d_vs, const d_dirty, const d_ps, const d_lm, const d_off = d_buf;
+    const d_rw, const d_rg, const d_rm, const d_rb, const d_r, const d_c, const d_im, const d_vb, const d_ps, const d_lm, const d_off = d_buf;
     const h_lm = [4]f32{ 1.0, 1.0, 1.0, 1.0 };
     io_h.h2d(&eng, d_lm, &h_lm, L * 4);
-    const Out = struct { ew: [n_emb]f32, ebf: [n_emb]u16, em: [n_emb]f32, eg: [n_emb]f32, mw: [mat_n]f32, mbf: [mat_n]u16, mm: [mat_n]f32, bw: [n_bias]f32, bm: [n_bias]f32, bg: [n_bias]f32, sw: [s_elems]f32, sg: [s_elems]f32, dirty: u8, psq_sum: f64 };
+    const Out = struct { ew: [n_emb]f32, ebf: [n_emb]u16, em: [n_emb]f32, eg: [n_emb]f32, mw: [mat_n]f32, mbf: [mat_n]u16, mm: [mat_n]f32, bw: [n_bias]f32, bm: [n_bias]f32, bg: [n_bias]f32, psq_sum: f64 };
     const outs = try gpa.alloc(Out, 3);
     defer gpa.free(outs);
     const init_b = &outs[2];
@@ -663,45 +660,34 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
         init_b.bw[i] = 0.2 + 0.01 * @as(f32, @floatFromInt(i % 13));
         init_b.bg[i] = -0.3 + 0.05 * @as(f32, @floatFromInt(i % 11));
     }
-    @memset(&init_b.sw, 0.25);
-    @memset(&init_b.sg, 0.5);
 
-    // Run REAL production f32_to_bf16 + optim.MuonOptimizer.enqueueMuonUpdate: contiguous <2^32 (ri=0) vs hardware-MMU >32 GiB VMM (ri=1)
+    // Run REAL production f32_to_bf16 + optim.MuonOptimizer.enqueueMuonUpdate: contiguous <2^32 (ri=0) vs hardware-MMU >16 GiB VMM (ri=1)
     for ([_]bool{ false, true }, 0..) |hi, ri| {
         const mat_off: usize = if (hi) mat_off_hi else n_emb;
         const n_dec: usize = mat_off + mat_n;
         const n_den: usize = n_dec + n_bias;
-        const s_row: usize = if (hi) s_row_hi else 1;
         const w_ptr = if (hi) vmms[0].base else d_rw;
         const g_ptr = if (hi) vmms[1].base else d_rg;
         const m_ptr = if (hi) vmms[2].base else d_rm;
         const b_ptr = if (hi) vmms[3].base else d_rb;
-        const s_off = n_den + s_row * s_elems;
-        var one_u8: u8 = 1;
         var o_val: u64 = mat_off;
         for ([_]struct { d: cu.CUdeviceptr, s: *const anyopaque, n: usize }{
             .{ .d = w_ptr, .s = &init_b.ew, .n = n_emb * 4 },               .{ .d = g_ptr, .s = &init_b.eg, .n = n_emb * 4 },
             .{ .d = w_ptr + mat_off * 4, .s = &init_b.mw, .n = mat_n * 4 }, .{ .d = g_ptr + mat_off * 4, .s = &init_b.mm, .n = mat_n * 4 },
             .{ .d = w_ptr + n_dec * 4, .s = &init_b.bw, .n = n_bias * 4 },  .{ .d = g_ptr + n_dec * 4, .s = &init_b.bg, .n = n_bias * 4 },
-            .{ .d = w_ptr + s_off * 4, .s = &init_b.sw, .n = s_elems * 4 }, .{ .d = g_ptr + s_off * 4, .s = &init_b.sg, .n = s_elems * 4 },
             .{ .d = d_off, .s = &o_val, .n = 8 },
         }) |t| io_h.h2d(&eng, t.d, t.s, t.n);
         for ([_]struct { d: cu.CUdeviceptr, n: usize }{
-            .{ .d = m_ptr, .n = n_emb },    .{ .d = m_ptr + mat_off * 4, .n = mat_n + n_bias }, .{ .d = d_r, .n = 512 },
-            .{ .d = d_c, .n = 2 * D },      .{ .d = d_im, .n = 8 },                             .{ .d = d_vb, .n = n_bias },
-            .{ .d = d_vs, .n = s_row + 1 },
+            .{ .d = m_ptr, .n = n_emb }, .{ .d = m_ptr + mat_off * 4, .n = mat_n + n_bias }, .{ .d = d_r, .n = 512 },
+            .{ .d = d_c, .n = 2 * D },   .{ .d = d_im, .n = 8 },                             .{ .d = d_vb, .n = n_bias },
         }) |z| io_h.z32(&eng, z.d, z.n);
-        cu.checkCu(cu.cuMemsetD8Async(d_dirty, 0, s_row + 1, eng.stream), "zdt");
-        io_h.h2d(&eng, d_dirty + s_row, &one_u8, 1);
 
         cu.launch(eng.k.f32_to_bf16, .{ (mat_n + 255) / 256, 1, 1 }, 256, eng.stream, .{ w_ptr + mat_off * 4, b_ptr + mat_off * 2, @as(u32, mat_n) }, "vmm_bf16");
         var lay_cur = base_lay;
         lay_cur.n_decay = n_dec;
         lay_cur.n_dense = n_den;
-        lay_cur.d_s = s_elems / 2;
-        lay_cur.s_rows = s_row + 1;
-        const mod = gpu.GpuModel{ .lay = lay_cur, .d_W_f32 = w_ptr, .d_W_bf16 = b_ptr, .d_grad_f32 = g_ptr, .d_s2d_dirty = d_dirty };
-        var opt = optim.MuonOptimizer{ .lay = lay_cur, .d_m_f32 = m_ptr, .d_r_state = d_r, .d_c_state = d_c, .d_inv_mean_c = d_im, .d_vb_state = d_vb, .d_vs_state = d_vs, .d_partial_sq = d_ps, .d_scale_norm = d_im, .n_groups = 1, .d_layer_mults = d_lm };
+        const mod = gpu.GpuModel{ .gpa = gpa, .lay = lay_cur, .d_W_f32 = w_ptr, .d_W_bf16 = b_ptr, .d_grad_f32 = g_ptr };
+        var opt = optim.MuonOptimizer{ .lay = lay_cur, .d_m_f32 = m_ptr, .d_r_state = d_r, .d_c_state = d_c, .d_inv_mean_c = d_im, .d_vb_state = d_vb, .d_partial_sq = d_ps, .d_scale_norm = d_im, .n_groups = 1, .d_layer_mults = d_lm };
         opt.groups[0] = .{ .R = D, .n = 1, .d_offs = d_off, .d_mults = d_lm };
         opt.enqueueMuonUpdate(&eng, &mod, 1.0, .{ .lr = 1.0e-2, .wd = 0.05 });
 
@@ -712,19 +698,18 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
             .{ .d = &outs[ri].mw, .s = w_ptr + mat_off * 4, .n = mat_n * 4 }, .{ .d = &outs[ri].mbf, .s = b_ptr + mat_off * 2, .n = mat_n * 2 },
             .{ .d = &outs[ri].mm, .s = m_ptr + mat_off * 4, .n = mat_n * 4 }, .{ .d = &outs[ri].bw, .s = w_ptr + n_dec * 4, .n = n_bias * 4 },
             .{ .d = &outs[ri].bm, .s = m_ptr + n_dec * 4, .n = n_bias * 4 },  .{ .d = &outs[ri].bg, .s = g_ptr + n_dec * 4, .n = n_bias * 4 },
-            .{ .d = &outs[ri].sw, .s = w_ptr + s_off * 4, .n = s_elems * 4 }, .{ .d = &outs[ri].sg, .s = g_ptr + s_off * 4, .n = s_elems * 4 },
-            .{ .d = &outs[ri].dirty, .s = d_dirty + s_row, .n = 1 },          .{ .d = &psq, .s = d_ps, .n = 256 * 4 },
+            .{ .d = &psq, .s = d_ps, .n = 256 * 4 },
         }) |t| io_h.d2h(&eng, t.d, t.s, t.n);
         eng.sync();
         outs[ri].psq_sum = 0.0;
         for (psq) |v| outs[ri].psq_sum += v;
     }
 
-    inline for (.{ "ew", "ebf", "em", "mw", "mbf", "mm", "bw", "bm", "sw" }) |fld| {
+    inline for (.{ "ew", "ebf", "em", "mw", "mbf", "mm", "bw", "bm" }) |fld| {
         try std.testing.expectEqualSlices(@typeInfo(@TypeOf(@field(outs[0], fld))).array.child, &@field(outs[0], fld), &@field(outs[1], fld));
     }
-    try std.testing.expect(outs[1].dirty == 0 and froSq(&outs[1].eg) == 0.0 and froSq(&outs[1].bg) == 0.0 and froSq(&outs[1].sg) == 0.0);
-    try std.testing.expect(froSq(&outs[1].mw) != froSq(&init_b.mw) and froSq(&outs[1].bw) != froSq(&init_b.bw) and outs[1].sw[0] != init_b.sw[0]);
+    try std.testing.expect(froSq(&outs[1].eg) == 0.0 and froSq(&outs[1].bg) == 0.0);
+    try std.testing.expect(froSq(&outs[1].mw) != froSq(&init_b.mw) and froSq(&outs[1].bw) != froSq(&init_b.bw));
     try std.testing.expectApproxEqRel(outs[0].psq_sum, outs[1].psq_sum, 1.0e-5);
 }
 
@@ -779,7 +764,7 @@ test "Part 5: residual/logit-aligned 4:1 block-diagonal dyadic expansion" {
     defer s1.deinit(gpa);
     var s2 = try expand.expandBlockDiagVH(gpa, &s1, &s1, &s1, &s1);
     defer s2.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 14_700_544 + 256 * 512 + 256 + 16 * 16 + 8 * 4 * 512 + 2 * (2 * 64 * 512 + 8_192 * 128)), s2.lay.n_total);
+    try std.testing.expectEqual(@as(usize, 14_700_544 + 256 * 512 + 256 + 16 * 16 + 8 * 4 * 512 + 2 * (2 * 64 * 512 + 131_072 * 128)), s2.lay.n_total);
     var logits: [256]f32 = undefined;
     const bpb = try s2.evalBytesBpb(gpa, sample, &logits);
     try std.testing.expect(std.math.isFinite(bpb) and bpb > 0.0 and bpb < 16.0);

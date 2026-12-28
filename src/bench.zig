@@ -16,7 +16,7 @@ const expand = @import("expand.zig");
 
 const EMBEDDED_CORPUS: []const u8 = @embedFile("kernels.zig") ++ @embedFile("gpu.zig");
 
-fn vecStats(a: []const f32, b: []const f32) struct { dot: f64, na: f64, nb: f64 } {
+pub fn vecParity(a: []const f32, b: []const f32) VecParity {
     var dot: f64 = 0.0;
     var na: f64 = 0.0;
     var nb: f64 = 0.0;
@@ -27,17 +27,13 @@ fn vecStats(a: []const f32, b: []const f32) struct { dot: f64, na: f64, nb: f64 
         na += fa * fa;
         nb += fb * fb;
     }
-    return .{ .dot = dot, .na = na, .nb = nb };
+    return .{ .cos = dot / (@sqrt(na) * @sqrt(nb) + 1.0e-12), .ratio = @sqrt(na) / (@sqrt(nb) + 1.0e-12) };
 }
-
 pub fn cosineSim(a: []const f32, b: []const f32) f64 {
-    const s = vecStats(a, b);
-    return s.dot / (@sqrt(s.na) * @sqrt(s.nb) + 1.0e-12);
+    return vecParity(a, b).cos;
 }
-
 pub fn normRatio(a: []const f32, b: []const f32) f64 {
-    const s = vecStats(a, b);
-    return @sqrt(s.na) / (@sqrt(s.nb) + 1.0e-12);
+    return vecParity(a, b).ratio;
 }
 
 fn argmax256(row: []const f32) usize {
@@ -92,15 +88,7 @@ fn activate2dRotors(m: *cpu.CpuModel) void {
     }
 }
 
-pub fn checkRtrlExactLayer(
-    gpa: std.mem.Allocator,
-    D: usize,
-    L: usize,
-    M: usize,
-    layer_idx: usize,
-    B: u32,
-    seed: u64,
-) !struct { cos: f64, ratio: f64, fd_rel: f64 } {
+pub fn checkRtrlExactLayer(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, layer_idx: usize, B: u32, seed: u64) !struct { cos: f64, ratio: f64, fd_rel: f64 } {
     const C: u32 = gpu.C_CHUNK;
     const b_u: usize = B;
     const c_u: usize = C;
@@ -113,13 +101,11 @@ pub fn checkRtrlExactLayer(
     defer host_m.deinit(gpa);
     activate2dRotors(&host_m);
 
-    var eng = gpu.GpuEngine.init(
-        gpu.estimatePermBytes(host_m.lay, B, 2),
-        gpu.estimateWorkBytes(host_m.lay, B, 2 * C, true),
-    );
+    var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(host_m.lay, B, 2), gpu.estimateWorkBytes(host_m.lay, B, 2 * C, true));
     defer eng.deinit();
 
-    var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
+    var mod = try gpu.GpuModel.initFromCpu(gpa, &eng, &host_m);
+    defer mod.deinit();
     const d_st = mod.allocBatchState(&eng, B);
 
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -240,20 +226,14 @@ const S5Table = struct {
             .{ 0, 1, 3, 2, 4 },
             .{ 0, 1, 2, 4, 3 },
         };
-        for (0..120) |pi| {
-            for (0..5) |gi| {
-                var res: [5]u8 = undefined;
-                for (0..5) |k| res[k] = self.perms[pi][gens[gi][k]];
-                var found: u8 = 0;
-                for (0..120) |qi| {
-                    if (std.mem.eql(u8, &self.perms[qi], &res)) {
-                        found = @intCast(qi);
-                        break;
-                    }
-                }
-                self.mul[pi][gi] = found;
-            }
-        }
+        for (0..120) |pi| for (0..5) |gi| {
+            var res: [5]u8 = undefined;
+            for (0..5) |k| res[k] = self.perms[pi][gens[gi][k]];
+            for (0..120) |qi| if (std.mem.eql(u8, &self.perms[qi], &res)) {
+                self.mul[pi][gi] = @intCast(qi);
+                break;
+            };
+        };
         return self;
     }
 };
@@ -302,10 +282,7 @@ fn evalS5(gpa: std.mem.Allocator, tab: *const S5Table, cell: *DiagCell, k_mults:
         }
     }
     const ood_steps = if (k_mults > 19) n_eps * (k_mults - 19) else 1;
-    return .{
-        .all = @as(f64, @floatFromInt(ok_all)) / @as(f64, @floatFromInt(n_eps * k_mults)),
-        .ood_only = @as(f64, @floatFromInt(ok_ood)) / @as(f64, @floatFromInt(ood_steps)),
-    };
+    return .{ .all = @as(f64, @floatFromInt(ok_all)) / @as(f64, @floatFromInt(n_eps * k_mults)), .ood_only = @as(f64, @floatFromInt(ok_ood)) / @as(f64, @floatFromInt(ood_steps)) };
 }
 
 const DiagCell = struct {
@@ -322,7 +299,8 @@ const DiagCell = struct {
         var host_m = try cpu.CpuModel.initRandom(gpa, lay.D, lay.L, lay.M, seed);
         defer host_m.deinit(gpa);
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, 32, 2), @max(gpu.estimateWorkBytes(lay, 32, 32, true), gpu.estimateWorkBytes(lay, 1, eval_c, false)));
-        var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
+        var mod = try gpu.GpuModel.initFromCpu(gpa, &eng, &host_m);
+        errdefer mod.deinit();
         mod.enableRtrl(&eng, 32);
         _ = eng.pinPersistentInL2();
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, 32 * 32);
@@ -333,15 +311,12 @@ const DiagCell = struct {
     }
     fn deinit(self: *DiagCell) void {
         self.opt.deinit();
+        self.mod.deinit();
         self.eng.deinit();
     }
 };
 
 pub const VecParity = struct { cos: f64, ratio: f64 };
-
-pub fn vecParity(gpu_v: []const f32, cpu_v: []const f32) VecParity {
-    return .{ .cos = cosineSim(gpu_v, cpu_v), .ratio = normRatio(gpu_v, cpu_v) };
-}
 
 pub const WyParity = struct {
     mean_dloss: f64,
@@ -362,7 +337,8 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
     const T: usize = b_u * c_u;
     var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(host_m.lay, B, 0), gpu.estimateWorkBytes(host_m.lay, B, C, true));
     defer eng.deinit();
-    const gmod = gpu.GpuModel.initFromCpu(&eng, host_m);
+    var gmod = try gpu.GpuModel.initFromCpu(gpa, &eng, host_m);
+    defer gmod.deinit();
     const d_state = gmod.allocBatchState(&eng, B);
 
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -602,7 +578,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         defer host_m.deinit(gpa);
         var eng = gpu.GpuEngine.init(gpu.estimatePermBytes(lay, B, 2), gpu.estimateWorkBytes(lay, B, C, true));
         defer eng.deinit();
-        var mod = gpu.GpuModel.initFromCpu(&eng, &host_m);
+        var mod = try gpu.GpuModel.initFromCpu(gpa, &eng, &host_m);
+        defer mod.deinit();
         mod.enableRtrl(&eng, B);
         var opt = try optim.MuonOptimizer.init(gpa, &eng, lay, T);
         defer opt.deinit();
@@ -639,7 +616,8 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         defer t2.deinit(gpa);
         var eng2 = gpu.GpuEngine.init(gpu.estimatePermBytes(t2.lay, 1, 1), gpu.estimateWorkBytes(t2.lay, 1, C, false));
         defer eng2.deinit();
-        const mod2 = gpu.GpuModel.initFromCpu(&eng2, &t2);
+        var mod2 = try gpu.GpuModel.initFromCpu(gpa, &eng2, &t2);
+        defer mod2.deinit();
         const t2_bpb = mod2.evalBytesBpb(&eng2, va);
 
         std.debug.print("  [MUON] Diag val_BPB: {d:.4} -> {d:.4} (delta={d:.4}) | W_out stable_rank/D={d:.3}\n", .{ init_bpb, val_bpb, val_bpb - init_bpb, sr });

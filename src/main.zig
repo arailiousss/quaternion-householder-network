@@ -98,17 +98,13 @@ pub fn main(init: std.process.Init) !void {
             break :blk try m.evalBytesBpb(gpa, data, &logits);
         } else blk: {
             if (!qhn.build_options.enable_cuda) return error.CudaDisabled;
-            var eng = qhn.gpu.GpuEngine.init(
-                qhn.gpu.estimatePermBytes(m.lay, 1, 1),
-                qhn.gpu.estimateWorkBytes(m.lay, 1, qhn.gpu.C_CHUNK, false),
-            );
+            var eng = qhn.gpu.GpuEngine.init(qhn.gpu.estimatePermBytes(m.lay, 1, 1), qhn.gpu.estimateWorkBytes(m.lay, 1, qhn.gpu.C_CHUNK, false));
             defer eng.deinit();
-            const gmod = qhn.gpu.GpuModel.initFromCpu(&eng, &m);
+            var gmod = try qhn.gpu.GpuModel.initFromCpu(gpa, &eng, &m);
+            defer gmod.deinit();
             break :blk gmod.evalBytesBpb(&eng, data);
         };
-        std.debug.print("eval {s} on {s} ({d} B, {s}): {d:.6} BPB\n", .{
-            ckpt_path, data_path, data.len, if (force_cpu) "cpu" else "gpu", bpb,
-        });
+        std.debug.print("eval {s} on {s} ({d} B, {s}): {d:.6} BPB\n", .{ ckpt_path, data_path, data.len, if (force_cpu) "cpu" else "gpu", bpb });
     } else if (std.mem.eql(u8, cmd, "gen")) {
         const ckpt_path = try nextArg(&args_it);
         var prompt: []const u8 = "\n";
@@ -156,13 +152,11 @@ pub fn main(init: std.process.Init) !void {
 
         const tile_T: usize = @as(usize, B) * @as(usize, C);
         const T: usize = tile_T * @as(usize, K);
-        const extra_perm: usize = if (KC > 4096) (T - @as(usize, B) * 4096) * 12 else 0;
-        var eng = qhn.gpu.GpuEngine.init(
-            qhn.gpu.estimatePermBytes(m.lay, B, 2) + extra_perm,
-            qhn.gpu.estimateWorkBytes(m.lay, B, C, true),
-        );
+        const extra_perm: usize = if (KC > 4096) (T - @as(usize, B) * 4096) * (12 + 4 * m.lay.nSparse2d() * m.lay.d_s * @sizeOf(u16)) else 0;
+        var eng = qhn.gpu.GpuEngine.init(qhn.gpu.estimatePermBytes(m.lay, B, 2) + extra_perm, qhn.gpu.estimateWorkBytes(m.lay, B, C, true));
         defer eng.deinit();
-        var mod = qhn.gpu.GpuModel.initFromCpu(&eng, &m);
+        var mod = try qhn.gpu.GpuModel.initFromCpu(gpa, &eng, &m);
+        defer mod.deinit();
         mod.enableRtrl(&eng, B);
         _ = eng.pinPersistentInL2();
         var opt = try qhn.optim.MuonOptimizer.init(gpa, &eng, m.lay, T);
