@@ -22,7 +22,7 @@ This treatise applies the algebraic and circuit-complexity lens of Grazzi et al.
 | **4-Stream / Residual Activation Memory** | $O(L T D)$ | $O(L T D)$ | $O(L T D)$ | $O(L T D)$ | $O(L T D)$ | **$O(1)$ in $L$** (`4TD` FP32 reversible $\mathrm{SO}(4)$) + $O(LTD)$ single-stream (`Thm 1.4(3)`) | $O(L T D)$ |
 | **Transcendentals (`exp`/`SiLU`)** | Yes | Yes | Yes | Yes | Yes | **`0` `exp()` / `0` Softmax** (Born-Cayley `k=4`, `Thm 1.4(4)`) | Yes |
 | **Chunk-WY $T^{-1}$ Complexity (Chunk $C$)** | N/A | N/A | N/A | $C\times C$ (`O(C^3)` inv.) | $(n_h C)\times(n_h C)$ (`n_h^3\times` inv., `n_h^2\times` apply) | **$C \times C$ (`C=32`) on `1/4` of layers only** | $T \times T$ |
-| **RTX 5090 `3.09B E1B` Measured MFU** | — | — | — | — | — | **`73.7%` (`K=1`) / `60.8–63.5%` (`K=4..8`) @ `209.5 TF`** | — |
+| **RTX 5090 `3.09B E1B` Measured MFU** | — | — | — | — | — | **`74.7%` (`K=1`) / `61.5–64.3%` (`K=4..8`) @ `209.5 TF`** | — |
 
 ---
 
@@ -275,7 +275,7 @@ At byte-level $V = 256, \epsilon = 0.01$, $\Delta s_{\text{zero}} = 25.05$ drops
    - **`2D`:** Full head-local Jacobian $\frac{\partial H_t^{(h)}}{\partial W_{u}^{(h)}} \in \mathbb{R}^{B \times H \times m_h \times d_h \times d_h \times D}$ ($B H m_h d_h^2 D$ floats) collapses to $Z_t^{(2\text{D})} \in \mathbb{R}^{B \times H \times m_h \times D}$ ($B H m_h D$ floats): **`d_h^2 = 262,144×`** head-local (**`H d_h^2 = 1,048,576×`** layer-wide at `T1`–`T4`, and `4,096×` head-local / `16,384×` layer-wide on diagnostic `D=256, d_h=64`; `[W13]`). Verified against analytical `2C`-tile BPTT in `qhn verify` Gate 1 (`1D cos = 0.999997`, `2D cos = 0.999986`). $\blacksquare$
 
 ### Theorem 3.2 (`Resolvent Muon PE-3+1` Minimax Spectral Band)
-The `15 D³` Polar Express Remez polynomial schedule (`3×` quintic + `1×` cubic with `1.02` Frobenius safety pre-scale, `src/optim.zig:POLAR_EXPRESS_COEFFS`) maps every Frobenius-normalized singular value $\sigma_i(G_t)/\|G_t\|_F \in [4 \times 10^{-3}, 1.0]$ strictly into **`[0.7167, 1.2709]`** (`global max = 1.2709` on `[0, 1]`, `[W11]`). Consequently, for every gradient matrix $G_t$ whose non-zero spectrum satisfies $\sigma_{\min}(G_t)/\|G_t\|_F \ge 4\times 10^{-3}$, `4` iterations guarantee spectral conditioning $\kappa_2(O_t) \le 1.2709 / 0.7167 = \mathbf{1.7733 < 1.78}$ while staying `FP16`-safe (`< 65,504`) for `197.4–204.3 TFLOPS` pure-Zig PTX `mma.sync.aligned.m16n8k16.f16` execution. $\blacksquare$
+The `15 D³` Polar Express Remez polynomial schedule (`3×` quintic + `1×` cubic with `1.02` Frobenius safety pre-scale, `src/optim.zig:POLAR_EXPRESS_COEFFS`) maps every Frobenius-normalized singular value $\sigma_i(G_t)/\|G_t\|_F \in [4 \times 10^{-3}, 1.0]$ strictly into **`[0.7167, 1.2709]`** (`global max = 1.2709` on `[0, 1]`, `[W11]`). Consequently, for every gradient matrix $G_t$ whose non-zero spectrum satisfies $\sigma_{\min}(G_t)/\|G_t\|_F \ge 4\times 10^{-3}$, `4` iterations guarantee spectral conditioning $\kappa_2(O_t) \le 1.2709 / 0.7167 = \mathbf{1.7733 < 1.78}$ while staying `FP16`-safe (`< 65,504`) for `198.0–205.6 TFLOPS` pure-Zig PTX `mma.sync.aligned.m16n8k16.f16` execution. $\blacksquare$
 
 ### Theorem 3.3 (`2:1` Function-Preserving Clone Invariance & `4:1` Dyadic Alignment of `QHN v0.3.0`)
 Assume **$D = 2^k \ge 64$ is a power of 2** (ensuring `s_rows = 256D` is a power of 2 so bitmasked hashing `h & (256D - 1)` aligns identically under modulo doubling; non-power-of-2 $D$, e.g. $D = 192$, breaks bitmask doubling!).
@@ -295,9 +295,9 @@ Let $N_1 = \frac{3}{4}L$ (`1D` layers), $N_2 = \frac{1}{4}L$ (`2D` layers), $\ma
   - `2D` Compact WY (`C = 32`, **only `1/4` of layers!**): Per chunk per head complexity is $O(C m_h d_h + C^2 d_h + C^2 m_h + C^3)$, totaling just **`0.0438 GFLOP/tok`** across all `8` `2D` layers (**`0.77%`** of GEMM FLOPs!).
   - Exact `W_u`-RTRL (overlapped on `rtrl_stream`): `1D` RTRL (`24` layers, `K^T @ Xn`) = **`0.2013 GFLOP/tok`** + `2D` RTRL (`8` layers) = **`0.0545 GFLOP/tok`**. Combined `Rec_Tot` = **`0.2996 GFLOP/tok` (`5.30%` of GEMM FLOPs)**.
   - **Comparison to `Gated DeltaProduct` ($n_h = 4$ on every layer to match 5-cycle $S_5$):** Running `2D` Householder on all $L$ layers (`4×` more `2D` layers) with $n_h = 4$ reflections/token at fixed token-chunk $C = 32$ inflates the WY matrix $T$ from $32 \times 32 \to 128 \times 128$: **`16×`/layer (`64×` network-wide)** for $T, T^{-1}$ storage & $O((n_h C)^2 d_h)$ triangular apply, and **`64×`/layer (`256×` network-wide)** for $O((n_h C)^3)$ $T^{-1}$ inversion! (Alternatively, keeping $T$ fixed at $32\times 32$ cuts token-chunk length to $C/n_h = 8$, incurring `4×` more sequential chunk carries per layer = `16×` network-wide.)
-- **Optimizer (`Resolvent Muon PE-3+1`):** Exact `15 D³` per orthogonalized matrix block = **`24.6502 TFLOP/step`** at `T1`, amortizing over `--accum K` while running at **`197.4–204.3 TFLOPS`** in pure-Zig PTX!
+- **Optimizer (`Resolvent Muon PE-3+1`):** Exact `15 D³` per orthogonalized matrix block = **`24.6502 TFLOP/step`** at `T1`, amortizing over `--accum K` while running at **`198.0–205.6 TFLOPS`** in pure-Zig PTX!
 
-### 4.2 RTX 5090 (`sm_120a`) Roofline Model & `H96` + `H97` Optimization Proofs (`24c1301` + `86985a4`)
+### 4.2 RTX 5090 (`sm_120a`) Roofline Model & `H96` + `H97` + `H98` Optimization Proofs (`24c1301` + `86985a4` + `72971c1`)
 
 On our single **NVIDIA GeForce RTX 5090** (`32,607 MiB` GDDR7, PCIe Gen5 ×16, `450 W` power cap, `170` SMs, `96 MiB` L2 cache, driver `620.85.02`):
 - **BF16 Tensor Core Peak (FP32 accumulate, reference `2.41 GHz`):** $P_{\text{peak}} = \mathbf{209.5\text{ TFLOPS}}$.
@@ -310,47 +310,52 @@ On our single **NVIDIA GeForce RTX 5090** (`32,607 MiB` GDDR7, PCIe Gen5 ×16, `
 3. **`Xn_nxt_bf16`-assisted `mhc_pre_post_bwd` (`0` spills):** Replaces Pass-1's `128 MiB` `X4` load + `qLin4Arr` with the already-saved `16 MiB` `Xn_nxt_bf16` via the exact RMSNorm identity $du = r_{\text{std}}\!\left(dX_n - \frac{\langle dX_n, X_n\rangle}{D} X_n\right)$, eliminating `112 MiB` net traffic per `has_pre_nxt=1` sublayer (**`6.89 GiB` = `7.40 GB/tile`** across 63 sublayers).
 4. **Collapsed `1`-call `NC_h` strided-batched `d_dA` GEMM** (with `d_dH_hist` zero-initialized once via `cuMemsetD32Async` when `n_ch > 1`) + widened **`64×32` `qfir_bwd_f32`** (`0` spills).
 
-**`H97` (`3B E1B` Async CPU-Resident Static Engram, `commit 86985a4`, `-1` net LoC $\to$ `7,992 / 8,000`):**
-1. **Separability of Eq. (8):** Because $(k_t, v_t)$ depends purely on the input byte stream $b_{t-5:t}$ and shares identical hashed row indices across all `n_s2d` blocks, moving `M_s` (`2.15B` params = `8.00 GiB` FP32 at `T1`) and `v_row` (`16 MiB`) to host RAM eliminates `16+ GiB` of GPU table/gradient VRAM, deletes GPU hashing/random-gather/global-atomic kernels (`-109` PTX lines), and simplifies `sparse_2d_{fwd,bwd}` to coalesced elementwise `BF16` kernels (`2.139 -> 1.660 ms/tile`, `-22.4%`).
-2. **Zero-Lock CSR Inverted-Index SIMD + Split-Graph Async Overlap:** A single linear dedup pass builds a compact CSR inverted index (`~1.5 MiB` scratch, `0` dense `gM_s` heap buffer), letting `8` worker threads execute L1-stack-resident SIMD gather and Sparse Resolvent RMSProp (`9.4 + 9.0 ms` at `T1 K=8`) over pinned PCIe Gen5 ×16 DMA (`copy_stream`), **100% hidden** behind `123.0 ms` of GPU `Resolvent Muon PE-3+1` (`graph_fb` + `graph_muon`)! Paired `512×L16` `8.19 MB` 1-epoch held-out A/B (`seed=2026`): **`2.135313 BPB`** (`33.31s`) vs. `H0` `2.148321 BPB` (`33.15s`, **`-0.0130 BPB`**).
+**`H97` (`3B E1B` Async CPU-Resident Static Engram, `commit 86985a4`):**
+1. **Separability of Eq. (8):** Because $(k_t, v_t)$ depends purely on the input byte stream $b_{t-5:t}$ and shares identical hashed row indices across all `n_s2d` blocks, moving `M_s` (`2.15B` params = `8.00 GiB` FP32 at `T1`) and `v_row` (`16 MiB`) to host RAM eliminates `16+ GiB` of GPU table/gradient VRAM, deletes GPU hashing/random-gather/global-atomic kernels (`-109` PTX lines), and simplifies `sparse_2d_{fwd,bwd}` to coalesced elementwise `BF16` kernels (`2.139 -> 1.681 ms/tile`, `-21.4%`).
+2. **Zero-Lock CSR Inverted-Index SIMD + Split-Graph Async Overlap:** A single linear dedup pass builds a compact CSR inverted index (`~1.5 MiB` scratch, `0` dense `gM_s` heap buffer), executing L1-stack-resident SIMD gather and Sparse Resolvent RMSProp over pinned PCIe Gen5 ×16 DMA (`copy_stream`), **100% hidden** behind `122.3 ms` of GPU `Resolvent Muon PE-3+1` (`graph_fb` + `graph_muon`)! Paired `512×L16` `8.19 MB` 1-epoch held-out A/B (`seed=2026`): **`2.135313 BPB`** (`33.31s`) vs. `H0` `2.148321 BPB` (`33.15s`, **`-0.0130 BPB`**).
+
+**`H98` (Bare-Metal `v0.3.0` Refinement Pass, `commit 72971c1`, `+0` net LoC $\to$ `7,992 / 8,000`):**
+1. **L2-Preserving `.cs` Streaming + Bank-Free Planar `sm_mhc_u` + `127`-Reg `mhc_pre_post_bwd`:** Marking the `256 MiB` `d_X4`/`d_dX4` + cold `d_proj_all` streams with `.cs` (evict-first) prevents `X4`/`dX4` from thrashing L2-hot `d_proj`/`d_Xn`/`d_dXn`/`d_dX_bf16`; lane-planar `sm_mhc_u` eliminates 4-way smem bank conflicts (`13.901 -> 13.095 ms`, **`1,558 GB/s` = `86.9%` of GDDR7 pin!**); and parking `so4Cols`/`ho`/`hp` in `sm_hc_red` + in-place `y` mutation + `512`-CTA grid-stride drops `mhc_pre_post_bwd` from `167 -> 127` regs (`+33%` SM occupancy, `28.507 -> 27.020 ms`, **`1,510 GB/s` = `84.3%` of pin!**).
+2. **`0`-Stack-Frame `qfir_bwd_f32` (`-26.2%`) & `256`-CTA Grid-Strided `born_cayley_ce_fwd_bwd` (`-35.8%`):** Replacing branch-returned `Quat` temps eliminates `qfir_bwd_f32`'s `32`-byte local stack frame (`1.175 -> 0.867 ms`, `0` stack frames across all `38` kernels!), while grid-striding `born_cayley_ce_fwd_bwd` (`<= 256` CTAs) slashes `b_out` atomic contention `16×` (`0.556 -> 0.357 ms`).
+3. **`16`-Way `@Vector(8, f32)` + `@prefetch` `CpuEngram`:** Cuts `T1 K=8` CPU Engram time `9.4+9.0 -> 7.9+6.8 ms` (`-20%`, pinned at DDR5+L3 bandwidth); paired `512×L16` `1k`-step held-out A/B confirms exact parity (`2.396482` vs `2.398725 BPB`, `16.65s` vs `16.94s`).
 
 ### 4.3 Measured RTX 5090 Roofline & Per-Component Breakdown (`T1 3.09B E1B`)
 
 Every current `main` number below is **100% verbatim** from [`docs/raw/v030_roofline_profile.txt`](raw/v030_roofline_profile.txt) (`450 W` cap, end-to-end wall-clock incl. overlapped CPU Engram & PCIe DMA); `H96 (1.08B)` baselines come from `commit e766a24`:
 
-| Config `(D×L×M)` | `(B, C, K)` | Step Bytes | `H96 (1.08B)` | **`H97 (3.09B E1B)` `ms/st`** | **Throughput (`kB/s` / `GB/d`)** | **Achieved TFLOPS (`MFU@209.5`)** | `FB` (`ms` / `TF`) | `Muon` (`ms` / `TF`) | `CPU Eng` (`ms`) | VRAM / RAM (`MiB`) |
+| Config `(D×L×M)` | `(B, C, K)` | Step Bytes | `H96 (1.08B)` | **`H98 (3.09B E1B)` `ms/st`** | **Throughput (`kB/s` / `GB/d`)** | **Achieved TFLOPS (`MFU@209.5`)** | `FB` (`ms` / `TF`) | `Muon` (`ms` / `TF`) | `CPU Eng` (`ms`) | VRAM / RAM (`MiB`) |
 | :--- | :---: | ---: | ---: | ---: | :---: | :---: | :---: | :---: | :---: | ---: |
-| `512×L16×M128` | `16, 256, 1` | `4,096` | `14.26` | **`14.21`** | `288.30` (`24.91`) | `68.2 TF` (`32.6%`) | `12.62` (`61.5`) | `1.61` (`119.4`) | `0.4+0.4` | `2,212` / `256` |
-| `1024×L16×M256` | `8, 512, 1` | `4,096` | `42.48` | **`42.41`** | `96.58` (`8.34`) | `108.7 TF` (`51.9%`) | `34.19` (`89.7`) | `8.35` (`184.6`) | `0.7+0.6` | `5,038` / `1,024` |
-| `T1 2048×L32×M512` | `8, 512, 1` | `4,096` | `319.82` | **`317.45`** | `12.90` (`1.11`) | **`154.4 TF` (`73.7%`)** | `197.43` (`123.5`) | `120.68` (`204.3`) | `1.5+1.4` | `26,511` / `8,192` |
-| `T1 2048×L32×M512` | `8, 512, 4` | `16,384` | `923.63` | **`917.72`** | `17.85` (`1.54`) | **`133.1 TF` (`63.5%`)** | `198.28` (`122.9`) | `121.73` (`202.5`) | `4.1+4.3` | `26,511` / `8,192` |
-| `T1 2048×L32×M512` | `8, 512, 8` | `32,768` | `1,732.35` | **`1,724.70`** | **`19.00` (`1.64`)** | **`127.4 TF` (`60.8%`)** | `198.88` (`122.6`) | `123.00` (`200.4`) | `9.4+9.0` | `26,511` / `8,192` |
-| **`T1` Max-Batch** | **`10, 512, 8`** | **`40,960`** | `2,091.78` | **`2,087.96`** | **`19.62` (`1.69 GB/d`)** | **`128.5 TF` (`61.4%`)** | `244.19` (`124.8`) | `124.55` (`197.9`) | `11.0+9.2` | **`29,968`** / `8,192` |
-| **`T1` `24 GiB` Fit** | **`4, 512, 16`** | `32,768` | `1,820.19` | **`1,811.04`** | **`18.09` (`1.56`)** | `121.3 TF` (`57.9%`) | `104.45` (`116.7`) | `122.99` (`200.4`) | `7.6+7.8` | **`19,852`** / `8,192` |
-| `T1` Mid-Batch | `6, 512, 8` | `24,576` | `1,339.28` | **`1,333.54`** | `18.43` (`1.59`) | `128.2 TF` (`61.2%`) | `148.46` (`123.1`) | `124.15` (`198.6`) | `5.5+6.4` | `23,053` / `8,192` |
-| `T1` Short-Tile | `16, 256, 4` | `16,384` | `937.73` | **`934.44`** | `17.53` (`1.51`) | `131.0 TF` (`62.5%`) | `201.45` (`121.3`) | `124.86` (`197.4`) | `4.5+4.3` | `28,780` / `8,192` |
-| `T1` Long-Tile | `4, 1024, 4` | `16,384` | `951.80` | **`948.37`** | `17.28` (`1.49`) | `128.7 TF` (`61.4%`) | `205.05` (`118.7`) | `124.78` (`197.6`) | `4.8+4.0` | `25,376` / `8,192` |
+| `512×L16×M128` | `16, 256, 1` | `4,096` | `14.26` | **`14.42`** | `284.00` (`24.54`) | `67.2 TF` (`32.1%`) | `12.80` (`60.7`) | `1.61` (`119.4`) | `0.5+0.5` | `2,212` / `256` |
+| `1024×L16×M256` | `8, 512, 1` | `4,096` | `42.48` | **`42.10`** | `97.30` (`8.41`) | `109.5 TF` (`52.3%`) | `33.91` (`90.5`) | `8.28` (`186.0`) | `0.7+0.6` | `5,038` / `1,024` |
+| `T1 2048×L32×M512` | `8, 512, 1` | `4,096` | `319.82` | **`313.33`** | `13.07` (`1.13`) | **`156.5 TF` (`74.7%`)** | `195.06` (`125.0`) | `119.87` (`205.6`) | `1.7+1.5` | `26,511` / `8,192` |
+| `T1 2048×L32×M512` | `8, 512, 4` | `16,384` | `923.63` | **`907.09`** | `18.06` (`1.56`) | **`134.7 TF` (`64.3%`)** | `195.59` (`124.6`) | `121.22` (`203.4`) | `3.9+3.8` | `26,511` / `8,192` |
+| `T1 2048×L32×M512` | `8, 512, 8` | `32,768` | `1,732.35` | **`1,704.58`** | **`19.22` (`1.66`)** | **`128.9 TF` (`61.5%`)** | `196.73` (`123.9`) | `122.26` (`201.6`) | `7.9+6.8` | `26,511` / `8,192` |
+| **`T1` Max-Batch** | **`10, 512, 8`** | **`40,960`** | `2,091.78` | **`2,068.55`** | **`19.80` (`1.71 GB/d`)** | **`129.8 TF` (`61.9%`)** | `241.72` (`126.1`) | `124.33` (`198.3`) | `9.3+8.1` | **`29,968`** / `8,192` |
+| **`T1` `24 GiB` Fit** | **`4, 512, 16`** | `32,768` | `1,820.19` | **`1,796.32`** | **`18.24` (`1.58`)** | `122.3 TF` (`58.4%`) | `103.62` (`117.6`) | `122.48` (`201.3`) | `7.3+6.7` | **`19,852`** / `8,192` |
+| `T1` Mid-Batch | `6, 512, 8` | `24,576` | `1,339.28` | **`1,321.47`** | `18.60` (`1.61`) | `129.3 TF` (`61.7%`) | `147.27` (`124.1`) | `123.49` (`199.6`) | `5.6+5.3` | `23,053` / `8,192` |
+| `T1` Short-Tile | `16, 256, 4` | `16,384` | `937.73` | **`924.15`** | `17.73` (`1.53`) | `132.5 TF` (`63.2%`) | `198.89` (`122.9`) | `124.24` (`198.4`) | `3.8+3.7` | `28,780` / `8,192` |
+| `T1` Long-Tile | `4, 1024, 4` | `16,384` | `951.80` | **`938.35`** | `17.46` (`1.51`) | `130.0 TF` (`62.1%`) | `202.76` (`120.0`) | `124.51` (`198.0`) | `3.8+3.7` | `25,376` / `8,192` |
 
 **Exact Per-Component Microsecond Breakdown (`T1 3.09B E1B, 2048×L32×M512, P=5,648, B=8, C=512, T=4096`):**
 
 | Component | Calls/Tile | `us`/Call | `ms`/Tile | Exact Roofline Regime & Achieved Silicon Utilization |
 | :--- | ---: | ---: | ---: | :--- |
-| `1D W_in` GEMMs (`fwd+dW+dX`) | `24` | `1,500.9` | `36.022` | Compute-bound (`7.422 TF`): **`206.0 TF`** (`98.3%` of `209.5 TF`) |
-| `2D W_in` GEMMs (`P = 5,648`) | `8` | `1,372.3` | `10.978` | Compute-bound (`2.274 TF`): **`207.1 TF`** (`98.9%` of `209.5 TF`) |
-| `W_out + W_gu + W_down` GEMMs | `32` | `2,139.3` | `68.457` | Compute-bound (`13.194 TF`): **`192.7 TF`** (`92.0%` of `209.5 TF`) |
-| **`mhc_post_pre_fwd_bf16` (`H96`)** | `64` | `217.2` | **`13.901`** | **BW-bound ($\mathrm{AI}=46/38=1.21$, `20.40 GB`, `80` regs, `0` spills): `1,468 GB/s` (`81.9%` pin)** |
-| **`mhc_pre_post_bwd` (`H96`)** | `64` | `445.4` | **`28.507`** | **BW-bound ($\mathrm{AI}=124/76=1.63$, `40.80 GB`, `167` regs, `0` spills): `1,431 GB/s` (`79.9%` pin)** |
-| `2D Compact WY` (`all fwd+bwd`) | `8` | `1,568.2` | `12.545` | `wy_fwd 1.94`, `wy_bwd 1.90`, `3×GEMM 2.37`, `slot_dec 2.37`, `ro 1.29`, `T_inv 1.27`, `prep 1.04+0.71` |
-| `quat_1d_fwd + bwd_fused` | `24` | `311.8` | `7.484` | CTA-fused `1D` Cayley (`0.31 ms/layer` fwd+bwd) |
-| `rtrl_q1d_fused_update` *(overlapped)* | `24` | `304.4` | `7.305` | Concurrent `rtrl_stream` BF16 Tensor-Core exact `W_u`-RTRL |
-| **`Static Engram GPU` (`H97`)** | `8` | `207.5` | **`1.660`** | Coalesced `Q-GLU` (`22`/`48` regs, `0` spills) + `W_sq/W_so` GEMMs (`-22.4%` vs. `2.139 ms`; `M_s` on CPU!) |
-| `qglu_fwd + qglu_bwd_bf16` | `32` | `47.4` | `1.518` | `0.047 ms/layer` (`< 0.8%` of tile) |
-| `qfir_fwd` (`32×16`) + `qfir_bwd` (`64×32`) | `32` | `48.6` | `1.555` | `0.380 ms` fwd + `1.175 ms` bwd (`80` regs, `0` spills) |
-| `rtrl_q2d_chunk_fused` *(overlapped)* | `8` | `185.4` | `1.483` | Concurrent `rtrl_stream` exact `2D` `W_u`-RTRL |
-| `Born-Cayley k=4 + Hamilton-4 Head` | `1` | `556.0` | `0.556` | `0.28%` of tile (`0` `exp()`, 4-horizon MTP) |
-| **Combined Silicon Saturation** | — | — | **`197.43` actual** | **Trunk GEMMs `198.3 TF` (`94.7%`) · Muon `197.4–204.3 TF` (`94.2–97.5%`) · CPU Engram `100%` hidden** |
+| `1D W_in` GEMMs (`fwd+dW+dX`) | `24` | `1,500.1` | `36.002` | Compute-bound (`7.422 TF`): **`206.2 TF`** (`98.4%` of `209.5 TF`) |
+| `2D W_in` GEMMs (`P = 5,648`) | `8` | `1,372.7` | `10.982` | Compute-bound (`2.274 TF`): **`207.1 TF`** (`98.8%` of `209.5 TF`) |
+| `W_out + W_gu + W_down` GEMMs | `32` | `2,138.8` | `68.442` | Compute-bound (`13.194 TF`): **`192.8 TF`** (`92.0%` of `209.5 TF`) |
+| **`mhc_post_pre_fwd_bf16` (`H96+H98`)** | `64` | `204.6` | **`13.095`** | **BW-bound ($\mathrm{AI}=1.21$, `20.40 GB`, `84` regs, `0` spills): `1,558 GB/s` (`86.9%` pin!)** |
+| **`mhc_pre_post_bwd` (`H96+H98`)** | `64` | `422.2` | **`27.020`** | **BW-bound ($\mathrm{AI}=1.63$, `40.80 GB`, `127` regs, `0` spills): `1,510 GB/s` (`84.3%` pin!)** |
+| `2D Compact WY` (`all fwd+bwd`) | `8` | `1,569.9` | `12.559` | `wy_fwd 1.94`, `wy_bwd 1.90`, `3×GEMM 2.37`, `slot_dec 2.36`, `ro 1.29`, `T_inv 1.27`, `prep 1.04+0.70` |
+| `quat_1d_fwd + bwd_fused` | `24` | `313.4` | `7.522` | CTA-fused `1D` Cayley (`0.31 ms/layer` fwd+bwd) |
+| `rtrl_q1d_fused_update` *(overlapped)* | `24` | `303.3` | `7.279` | Concurrent `rtrl_stream` BF16 Tensor-Core exact `W_u`-RTRL |
+| **`Static Engram GPU` (`H97`)** | `8` | `210.1` | **`1.681`** | Coalesced `Q-GLU` (`22`/`48` regs, `0` spills) + `W_sq/W_so` GEMMs (`M_s` on CPU!) |
+| `qglu_fwd + qglu_bwd_bf16` | `32` | `46.5` | `1.487` | `0.047 ms/layer` (`< 0.8%` of tile) |
+| **`qfir_fwd` (`32×16`) + `qfir_bwd` (`H98`)** | `32` | `38.7` | **`1.239`** | `0.372 ms` fwd (`47` regs) + **`0.867 ms` bwd (`-26.2%`, `80` regs, `0` stack frame, `0` spills)** |
+| `rtrl_q2d_chunk_fused` *(overlapped)* | `8` | `185.1` | `1.481` | Concurrent `rtrl_stream` exact `2D` `W_u`-RTRL |
+| **`Born-Cayley k=4 + Head` (`H98`)** | `1` | `357.3` | **`0.357`** | **`-35.8%`** (`<= 256`-CTA grid-stride, `64` regs, `0` spills, `0.18%` of tile!) |
+| **Combined Silicon Saturation** | — | — | **`195.06` actual** | **Trunk GEMMs `198.3 TF` (`94.7%`) · Muon `198.0–205.6 TF` (`94.5–98.1%`) · mHC `84–87%` pin · `0` spills** |
 
-*(Accounting note: serialized non-overlapped components sum to `183.19 ms` vs. `197.43 ms` end-to-end `FB` tile; the remaining `14.25 ms` covers unprofiled embed/top/pre0 mHC, `embed_grad_tile` + `reduce_rows_add`, `cuMemsetD32Async` + `DtoD` state saves, `2D RTRL` `dH0^T @ Z2D` GEMM, and concurrent `rtrl_stream` SM/HBM contention.)*
+*(Accounting note: serialized non-overlapped components sum to `180.39 ms` vs. `195.06 ms` end-to-end `FB` tile; the remaining `14.67 ms` covers unprofiled embed/top/pre0 mHC, `embed_grad_tile` + `reduce_rows_add`, `cuMemsetD32Async` + `DtoD` state saves, `2D RTRL` `dH0^T @ Z2D` GEMM, and concurrent `rtrl_stream` SM/HBM contention.)*
 
 ---
 
