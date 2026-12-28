@@ -1,13 +1,13 @@
-//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`40` kernels — zero `exp()`, zero dead ablations).
+//! Canonical Pure-Zig `nvptx64-cuda` Kernel Suite (`38` kernels — zero `exp()`, zero dead ablations).
 //!
-//!   - Common + mHC + Engram + FIR (18): f32_to_bf16, mhc_{embed_pre0_fwd_bf16,post_pre_fwd_bf16,top_bwd_f32,pre_post_bwd,pre0_embed_bwd_f32},
+//!   - Common + mHC + Engram + FIR (17): f32_to_bf16, mhc_{embed_pre0_fwd_bf16,post_pre_fwd_bf16,top_bwd_f32,pre_post_bwd,pre0_embed_bwd_f32},
 //!                     embed_grad_tile_f32, reduce_rows_add_f32, born_cayley_ce_fwd_bwd (Born-Cayley k=4), hamilton_{e_expand_bf16,de_fold_f32},
-//!                     qglu_{fwd,bwd}_bf16, sparse_2d_{advance_win,fwd_bf16,bwd_f32}, qfir_{fwd_bf16,bwd_f32}.
+//!                     qglu_{fwd,bwd}_bf16, sparse_2d_{fwd_bf16,bwd_f32}, qfir_{fwd_bf16,bwd_f32}.
 //!   - 1D Cayley (2):  quat_1d_{fwd,bwd}_fused.
 //!   - 2D WY (8):      q2d_prep_fwd_wy, q2d_build_T_inv_L_and_QA, q2d_wy_{fwd,bwd}_fused,
 //!                     q2d_readout_{fwd,bwd}, q2d_bwd_slot_decay, q2d_chunk_prep_bwd.
 //!   - RTRL (2):       rtrl_q1d_fused_update, rtrl_q2d_chunk_fused.
-//!   - Optimizer (10): finalize_step_telemetry, resolvent_adam_*, muon_*, sparse_2d_resolvent_upd.
+//!   - Optimizer (9):  finalize_step_telemetry, resolvent_adam_*, muon_*.
 
 const LOG2_E: f32 = 1.4426950408889634;
 const LN_2: f32 = 0.6931471805599453;
@@ -37,6 +37,9 @@ inline fn ctaidZ() u32 {
 }
 inline fn blockDimX() u32 {
     return ptxU32("%%ntid.x");
+}
+inline fn gridDimX() u32 {
+    return ptxU32("%%nctaid.x");
 }
 inline fn gridDimZ() u32 {
     return ptxU32("%%nctaid.z");
@@ -285,11 +288,11 @@ inline fn so4Cols(p: Quat, q: Quat) [4]Quat {
 inline fn qLin4Arr(c: [4]f32, x: [4]Quat) Quat {
     return .{ .r = fmaF32(c[0], x[0].r, fmaF32(c[1], x[1].r, fmaF32(c[2], x[2].r, c[3] * x[3].r))), .x = fmaF32(c[0], x[0].x, fmaF32(c[1], x[1].x, fmaF32(c[2], x[2].x, c[3] * x[3].x))), .y = fmaF32(c[0], x[0].y, fmaF32(c[1], x[1].y, fmaF32(c[2], x[2].y, c[3] * x[3].y))), .z = fmaF32(c[0], x[0].z, fmaF32(c[1], x[1].z, fmaF32(c[2], x[2].z, c[3] * x[3].z))) };
 }
-inline fn ldQuat4(ptr: [*]addrspace(.global) const f32, idx: usize, td: usize) [4]Quat {
-    return .{ ldQuat(ptr, idx), ldQuat(ptr, td + idx), ldQuat(ptr, 2 * td + idx), ldQuat(ptr, 3 * td + idx) };
+inline fn ldQuat4Mode(comptime cs: bool, ptr: [*]addrspace(.global) const f32, idx: usize, td: usize) [4]Quat {
+    return .{ ldQuatMode(cs, ptr, idx), ldQuatMode(cs, ptr, td + idx), ldQuatMode(cs, ptr, 2 * td + idx), ldQuatMode(cs, ptr, 3 * td + idx) };
 }
-inline fn stQuat4(ptr: [*]addrspace(.global) f32, idx: usize, td: usize, qs: [4]Quat) void {
-    inline for (0..4) |s| stQuat(ptr, s * td + idx, qs[s]);
+inline fn stQuat4Mode(comptime cs: bool, ptr: [*]addrspace(.global) f32, idx: usize, td: usize, qs: [4]Quat) void {
+    inline for (0..4) |s| stQuatMode(cs, ptr, s * td + idx, qs[s]);
 }
 inline fn qRmsNormBwd(g: Quat, u: Quat, rstd: f32, mgx: f32) Quat {
     return .{
@@ -327,7 +330,7 @@ export fn mhc_embed_pre0_fwd_bf16(E_f32: [*]addrspace(.global) const f32, seq_i1
     while (k < qd) : (k += 32) {
         const d4: usize = @as(usize, k) * 4;
         const q: Quat = if (valid) ldQuat(E_f32, e_off + d4) else .{ .r = 0, .x = 0, .y = 0, .z = 0 };
-        stQuat4(out_X4_f32, row4_off + d4, d_u, .{ q, q, q, q });
+        stQuat4Mode(true, out_X4_f32, row4_off + d4, d_u, .{ q, q, q, q });
         sq_sum += quatNormSq(qScale(q, s_hp));
     }
     const rstd = rsqrtExactF32(fmaF32(warpSumF32(sq_sum), rcpExactF32(@as(f32, @floatFromInt(D))), 1.0e-6));
@@ -342,7 +345,7 @@ export fn mhc_embed_pre0_fwd_bf16(E_f32: [*]addrspace(.global) const f32, seq_i1
 }
 
 inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, out_Xf_f32: ?[*]addrspace(.global) f32, idx4: usize, idx1: usize, d_u: usize, cols: [4]Quat, ho: [4]f32, hp: [4]f32, is_last: u32) Quat {
-    const x = ldQuat4(inout_X4_f32, idx4, d_u);
+    const x = ldQuat4Mode(true, inout_X4_f32, idx4, d_u);
     const pv = ldQuat(proj_f32, idx1);
     const y = [4]Quat{
         qAdd(qLin4Arr(.{ cols[0].r, cols[1].r, cols[2].r, cols[3].r }, x), qScale(pv, ho[0])),
@@ -350,7 +353,7 @@ inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspa
         qAdd(qLin4Arr(.{ cols[0].y, cols[1].y, cols[2].y, cols[3].y }, x), qScale(pv, ho[2])),
         qAdd(qLin4Arr(.{ cols[0].z, cols[1].z, cols[2].z, cols[3].z }, x), qScale(pv, ho[3])),
     };
-    stQuat4(inout_X4_f32, idx4, d_u, y);
+    stQuat4Mode(true, inout_X4_f32, idx4, d_u, y);
     const u = qLin4Arr(hp, y);
     if (is_last != 0) stQuat(out_Xf_f32.?, idx1, u);
     return u;
@@ -372,17 +375,18 @@ export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_f3
     const cols = so4Cols(unitQuat1F32(b_cur_f32[8], b_cur_f32[9], b_cur_f32[10]).q, unitQuat1F32(b_cur_f32[11], b_cur_f32[12], b_cur_f32[13]).q);
     const qd = D >> 2;
     const use_sm = D <= 2048;
-    const sm_w: usize = @as(usize, warp) * 2048;
+    const sm_w: usize = @as(usize, warp) * 2048 + @as(usize, lane);
     var sq_sum: f32 = 0.0;
     var k: u32 = lane;
     while (k < qd) : (k += 32) {
         const d4 = @as(usize, k) * 4;
         const u = mhcStep4(inout_X4_f32, proj_f32, out_Xf_f32, row4_off + d4, row_off + d4, d_u, cols, ho, hp, is_last);
         if (use_sm) {
-            sm_mhc_u[sm_w + d4] = u.r;
-            sm_mhc_u[sm_w + d4 + 1] = u.x;
-            sm_mhc_u[sm_w + d4 + 2] = u.y;
-            sm_mhc_u[sm_w + d4 + 3] = u.z;
+            const sb = sm_w + @as(usize, k & ~@as(u32, 31)) * 4;
+            sm_mhc_u[sb] = u.r;
+            sm_mhc_u[sb + 32] = u.x;
+            sm_mhc_u[sb + 64] = u.y;
+            sm_mhc_u[sb + 96] = u.z;
         }
         sq_sum += quatNormSq(u);
     }
@@ -391,12 +395,13 @@ export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_f3
     k = lane;
     while (k < qd) : (k += 32) {
         const d4 = @as(usize, k) * 4;
-        const u: Quat = if (use_sm)
-            .{ .r = sm_mhc_u[sm_w + d4], .x = sm_mhc_u[sm_w + d4 + 1], .y = sm_mhc_u[sm_w + d4 + 2], .z = sm_mhc_u[sm_w + d4 + 3] }
-        else if (is_last != 0)
+        const u: Quat = if (use_sm) blk: {
+            const sb = sm_w + @as(usize, k & ~@as(u32, 31)) * 4;
+            break :blk .{ .r = sm_mhc_u[sb], .x = sm_mhc_u[sb + 32], .y = sm_mhc_u[sb + 64], .z = sm_mhc_u[sb + 96] };
+        } else if (is_last != 0)
             ldQuat(out_Xf_f32.?, row_off + d4)
         else
-            qLin4Arr(hp, ldQuat4(inout_X4_f32, row4_off + d4, d_u));
+            qLin4Arr(hp, ldQuat4Mode(true, inout_X4_f32, row4_off + d4, d_u));
         stQuatBf16(out_Xn_bf16, row_off + d4, qScale(u, rstd));
     }
 }
@@ -422,101 +427,86 @@ export fn mhc_top_bwd_f32(dXn_f32: [*]addrspace(.global) const f32, Xf_f32: [*]a
     while (k < qd) : (k += 32) {
         const d4 = @as(usize, k) * 4;
         const dx = qScale(qRmsNormBwd(ldQuat(dXn_f32, row_off + d4), ldQuat(Xf_f32, row_off + d4), rstd, mgx), 0.25);
-        stQuat4(out_dX4_f32, row4_off + d4, d_u, .{ dx, dx, dx, dx });
+        stQuat4Mode(true, out_dX4_f32, row4_off + d4, d_u, .{ dx, dx, dx, dx });
     }
 }
 
-export fn mhc_pre_post_bwd(
-    inout_X4_f32: [*]addrspace(.global) f32,
-    proj_f32: [*]addrspace(.global) const f32,
-    b_cur_f32: [*]addrspace(.global) const f32,
-    b_nxt_f32: ?[*]addrspace(.global) const f32,
-    dXn_nxt_f32: ?[*]addrspace(.global) const f32,
-    Xn_nxt_bf16: ?[*]addrspace(.global) const u16,
-    rstd_nxt_f32: ?[*]addrspace(.global) const f32,
-    inout_dX4_f32: [*]addrspace(.global) f32,
-    out_dproj_bf16: [*]addrspace(.global) u16,
-    out_gb_cur_f32: [*]addrspace(.global) f32,
-    out_gb_nxt_f32: ?[*]addrspace(.global) f32,
-    T: u32,
-    D: u32,
-    has_pre_nxt: u32,
-) callconv(.nvptx_kernel) void {
+inline fn ldSm4(sm_ptr: u32, off: u32) [4]f32 {
+    return .{ ldSharedF32(sm_ptr, off), ldSharedF32(sm_ptr, off + 1), ldSharedF32(sm_ptr, off + 2), ldSharedF32(sm_ptr, off + 3) };
+}
+inline fn stSmQuat(sm_ptr: u32, off: u32, q: Quat) void {
+    stSharedF32(sm_ptr, off, q.r);
+    stSharedF32(sm_ptr, off + 1, q.x);
+    stSharedF32(sm_ptr, off + 2, q.y);
+    stSharedF32(sm_ptr, off + 3, q.z);
+}
+
+export fn mhc_pre_post_bwd(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, dXn_nxt_f32: ?[*]addrspace(.global) const f32, Xn_nxt_bf16: ?[*]addrspace(.global) const u16, rstd_nxt_f32: ?[*]addrspace(.global) const f32, inout_dX4_f32: [*]addrspace(.global) f32, out_dproj_bf16: [*]addrspace(.global) u16, out_gb_cur_f32: [*]addrspace(.global) f32, out_gb_nxt_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, has_pre_nxt: u32) callconv(.nvptx_kernel) void {
     @setEvalBranchQuota(10000);
     const tid = tidX();
     const warp = tid >> 5;
     const lane = tid & 31;
-    const bt = ctaidX() * 4 + warp;
-    const active = bt < T;
     const d_u: usize = D;
-    const row_off = @as(usize, bt) * d_u;
-    const row4_off = row_off * 4;
     const qd = D >> 2;
+    const inv_d = rcpExactF32(@as(f32, @floatFromInt(D)));
     const has_nxt = has_pre_nxt != 0;
-    var hp_n = [_]f32{ 0, 0, 0, 0 };
-    var c_n = [_]f32{ 0, 0, 0, 0 };
-    var rstd_n: f32 = 0.0;
-    var mdot_n: f32 = 0.0;
-    if (has_nxt) {
-        inline for (0..4) |s| {
-            c_n[s] = b_nxt_f32.?[s];
-            hp_n[s] = 0.5 * sigAlgF32(c_n[s]);
-        }
-        if (active) {
-            rstd_n = rstd_nxt_f32.?[bt];
-            var gx: f32 = 0.0;
-            var k0: u32 = lane;
-            while (k0 < qd) : (k0 += 32) {
-                const idx = row_off + @as(usize, k0) * 4;
-                gx += qDot(ldQuat(dXn_nxt_f32.?, idx), ldQuatBf16(Xn_nxt_bf16.?, idx));
-            }
-            mdot_n = warpSumF32(gx) * rcpExactF32(@as(f32, @floatFromInt(D)));
-        }
+    const sm_ptr = smemPtrU32(&sm_hc_red);
+    if (tid == 0) {
+        const cols = so4Cols(unitQuat1F32(b_cur_f32[8], b_cur_f32[9], b_cur_f32[10]).q, unitQuat1F32(b_cur_f32[11], b_cur_f32[12], b_cur_f32[13]).q);
+        inline for (0..4) |j| stSmQuat(sm_ptr, @intCast(j * 4), cols[j]);
+        inline for (0..4) |s| stSharedF32(sm_ptr, @intCast(16 + s), 2.0 * sigAlgF32(b_cur_f32[4 + s]));
+        inline for (0..4) |s| stSharedF32(sm_ptr, @intCast(20 + s), if (has_nxt) 0.5 * sigAlgF32(b_nxt_f32.?[s]) else 0.0);
     }
-    const cs_o = [4]f32{ b_cur_f32[4], b_cur_f32[5], b_cur_f32[6], b_cur_f32[7] };
-    const ho = [4]f32{ 2.0 * sigAlgF32(cs_o[0]), 2.0 * sigAlgF32(cs_o[1]), 2.0 * sigAlgF32(cs_o[2]), 2.0 * sigAlgF32(cs_o[3]) };
-    const pu = unitQuat1F32(b_cur_f32[8], b_cur_f32[9], b_cur_f32[10]);
-    const qu = unitQuat1F32(b_cur_f32[11], b_cur_f32[12], b_cur_f32[13]);
-    const cols = so4Cols(pu.q, qu.q);
+    barSync();
     var dhp = [_]f32{ 0, 0, 0, 0 };
     var dho = [_]f32{ 0, 0, 0, 0 };
     var w: [6]f32 = @splat(0.0);
-    if (active) {
+    const bt_stride = gridDimX() * 4;
+    var bt = ctaidX() * 4 + warp;
+    while (bt < T) : (bt += bt_stride) {
+        const row_off = @as(usize, bt) * d_u;
+        const row4_off = row_off * 4;
+        var rstd_n: f32 = 0.0;
+        var mdot_n: f32 = 0.0;
+        if (has_nxt) {
+            rstd_n = rstd_nxt_f32.?[bt];
+            var gx: f32 = 0.0;
+            var k0: u32 = lane;
+            while (k0 < qd) : (k0 += 32) gx += qDot(ldQuat(dXn_nxt_f32.?, row_off + @as(usize, k0) * 4), ldQuatBf16(Xn_nxt_bf16.?, row_off + @as(usize, k0) * 4));
+            mdot_n = warpSumF32(gx) * inv_d;
+        }
         var k: u32 = lane;
         while (k < qd) : (k += 32) {
             const d4 = @as(usize, k) * 4;
             const idx = row_off + d4;
             const idx4 = row4_off + d4;
-            const y = ldQuat4(inout_X4_f32, idx4, d_u);
-            var dy = ldQuat4(inout_dX4_f32, idx4, d_u);
+            var y = ldQuat4Mode(true, inout_X4_f32, idx4, d_u);
+            var dy = ldQuat4Mode(true, inout_dX4_f32, idx4, d_u);
             if (has_nxt) {
                 const du = qScale(qSub(ldQuat(dXn_nxt_f32.?, idx), qScale(ldQuatBf16(Xn_nxt_bf16.?, idx), mdot_n)), rstd_n);
                 inline for (0..4) |s| {
-                    dy[s] = qAdd(dy[s], qScale(du, hp_n[s]));
+                    dy[s] = qAdd(dy[s], qScale(du, ldSharedF32(sm_ptr, @intCast(20 + s))));
                     dhp[s] += qDot(du, y[s]);
                 }
             }
-            const pv = ldQuat(proj_f32, idx);
-            var z: [4]Quat = undefined;
+            const pv = ldQuatMode(true, proj_f32, idx);
+            const ho = ldSm4(sm_ptr, 16);
             inline for (0..4) |s| {
-                z[s] = qSub(y[s], qScale(pv, ho[s]));
+                y[s] = qSub(y[s], qScale(pv, ho[s]));
                 dho[s] += qDot(dy[s], pv);
             }
             stQuatBf16(out_dproj_bf16, idx, qLin4Arr(ho, dy));
-            inline for (0..4) |j| {
-                const c = [4]f32{ cols[j].r, cols[j].x, cols[j].y, cols[j].z };
-                stQuat(inout_X4_f32, idx4 + j * d_u, qLin4Arr(c, z));
-                stQuat(inout_dX4_f32, idx4 + j * d_u, qLin4Arr(c, dy));
-            }
-            w[0] += qDot(dy[1], z[0]) - qDot(dy[0], z[1]);
-            w[1] += qDot(dy[2], z[3]) - qDot(dy[3], z[2]);
-            w[2] += qDot(dy[2], z[0]) - qDot(dy[0], z[2]);
-            w[3] += qDot(dy[3], z[1]) - qDot(dy[1], z[3]);
-            w[4] += qDot(dy[3], z[0]) - qDot(dy[0], z[3]);
-            w[5] += qDot(dy[1], z[2]) - qDot(dy[2], z[1]);
+            w[0] += qDot(dy[1], y[0]) - qDot(dy[0], y[1]);
+            w[1] += qDot(dy[2], y[3]) - qDot(dy[3], y[2]);
+            w[2] += qDot(dy[2], y[0]) - qDot(dy[0], y[2]);
+            w[3] += qDot(dy[3], y[1]) - qDot(dy[1], y[3]);
+            w[4] += qDot(dy[3], y[0]) - qDot(dy[0], y[3]);
+            w[5] += qDot(dy[1], y[2]) - qDot(dy[2], y[1]);
+            inline for (0..4) |j| stQuatMode(true, inout_X4_f32, idx4 + j * d_u, qLin4Arr(ldSm4(sm_ptr, @intCast(j * 4)), y));
+            inline for (0..4) |j| stQuatMode(true, inout_dX4_f32, idx4 + j * d_u, qLin4Arr(ldSm4(sm_ptr, @intCast(j * 4)), dy));
         }
     }
-    const sm_ptr = smemPtrU32(&sm_hc_red);
+    barSync();
     const acc14 = [14]f32{ dhp[0], dhp[1], dhp[2], dhp[3], dho[0], dho[1], dho[2], dho[3], w[0], w[1], w[2], w[3], w[4], w[5] };
     inline for (0..14) |i| {
         const vs = warpSumF32(acc14[i]);
@@ -524,8 +514,10 @@ export fn mhc_pre_post_bwd(
     }
     barSync();
     if (tid == 0) {
-        if (has_nxt) inline for (0..4) |s| redAddGlobalF32(@intFromPtr(out_gb_nxt_f32.? + s), smSum4(sm_ptr, @intCast(s), 16) * 0.5 * sigAlgDerivF32(c_n[s]));
-        inline for (0..4) |s| redAddGlobalF32(@intFromPtr(out_gb_cur_f32 + 4 + s), smSum4(sm_ptr, @intCast(4 + s), 16) * 2.0 * sigAlgDerivF32(cs_o[s]));
+        if (has_nxt) inline for (0..4) |s| redAddGlobalF32(@intFromPtr(out_gb_nxt_f32.? + s), smSum4(sm_ptr, @intCast(s), 16) * 0.5 * sigAlgDerivF32(b_nxt_f32.?[s]));
+        inline for (0..4) |s| redAddGlobalF32(@intFromPtr(out_gb_cur_f32 + 4 + s), smSum4(sm_ptr, @intCast(4 + s), 16) * 2.0 * sigAlgDerivF32(b_cur_f32[4 + s]));
+        const pu = unitQuat1F32(b_cur_f32[8], b_cur_f32[9], b_cur_f32[10]);
+        const qu = unitQuat1F32(b_cur_f32[11], b_cur_f32[12], b_cur_f32[13]);
         const w01 = smSum4(sm_ptr, 8, 16);
         const w23 = smSum4(sm_ptr, 9, 16);
         const w02 = smSum4(sm_ptr, 10, 16);
@@ -571,7 +563,7 @@ export fn mhc_pre0_embed_bwd_f32(dXn_f32: [*]addrspace(.global) const f32, X4_0_
             const x = ldQuat(X4_0_f32, row4_off + d4);
             const du = qRmsNormBwd(ldQuat(dXn_f32, row_off + d4), qScale(x, s_hp), rstd, mgx);
             dhp_s += qDot(du, x);
-            const dx4 = ldQuat4(dX4_0_f32, row4_off + d4, d_u);
+            const dx4 = ldQuat4Mode(true, dX4_0_f32, row4_off + d4, d_u);
             stQuat(out_dX_emb_f32, row_off + d4, qAdd(qAdd(qAdd(dx4[0], dx4[1]), qAdd(dx4[2], dx4[3])), qScale(du, s_hp)));
         }
     }
@@ -630,15 +622,18 @@ var sm_bout_red: [4 * 256]f32 align(16) addrspace(.shared) = undefined;
 export fn born_cayley_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f32: [*]addrspace(.global) const f32, tgt_i32: [*]addrspace(.global) const i32, out_loss_nats_f32: [*]addrspace(.global) f32, out_dScores_bf16: ?[*]addrspace(.global) u16, out_gb_out_f32: ?[*]addrspace(.global) f32, T: u32, C: u32, n_heads: u32, compute_grad: u32, w1: f32, w2: f32, w3: f32) callconv(.nvptx_kernel) void {
     const warp = tidX() >> 5;
     const lane = tidX() & 31;
-    const idx = ctaidX() * 4 + warp;
-    const bt: u32 = if (n_heads == 4) (idx >> 2) else idx;
-    const h: u32 = if (n_heads == 4) (idx & 3) else 0;
-    const base = (@as(usize, bt) * @as(usize, n_heads) + @as(usize, h)) * 256 + @as(usize, lane) * 8;
-    var g: [8]f32 = @splat(0.0);
-
-    if (idx < T * n_heads) {
-        const s0 = qAdd(ldQuat(scores_f32, base), ldQuat(b_out_f32, @as(usize, lane) * 8));
-        const s1 = qAdd(ldQuat(scores_f32, base + 4), ldQuat(b_out_f32, @as(usize, lane) * 8 + 4));
+    const n_tot = T * n_heads;
+    const idx_stride = gridDimX() * 4;
+    const b0 = ldQuat(b_out_f32, @as(usize, lane) * 8);
+    const b1 = ldQuat(b_out_f32, @as(usize, lane) * 8 + 4);
+    var g_acc: [8]f32 = @splat(0.0);
+    var idx = ctaidX() * 4 + warp;
+    while (idx < n_tot) : (idx += idx_stride) {
+        const bt: u32 = if (n_heads == 4) (idx >> 2) else idx;
+        const h: u32 = if (n_heads == 4) (idx & 3) else 0;
+        const base = (@as(usize, bt) * @as(usize, n_heads) + @as(usize, h)) * 256 + @as(usize, lane) * 8;
+        const s0 = qAdd(ldQuat(scores_f32, base), b0);
+        const s1 = qAdd(ldQuat(scores_f32, base + 4), b1);
         if (compute_grad == 0) {
             stQuat(scores_f32, base, s0);
             stQuat(scores_f32, base + 4, s1);
@@ -684,7 +679,11 @@ export fn born_cayley_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f3
             }
             if (compute_grad != 0) if (out_dScores_bf16) |ds| {
                 const inv_sum = rcpExactF32(row_sum);
-                inline for (0..8) |k| g[k] = w_h * ih[k] * fmaF32(e[k], inv_sum, if (lane * 8 + @as(u32, @intCast(k)) == y_u32) -1.0 else 0.0);
+                var g: [8]f32 = undefined;
+                inline for (0..8) |k| {
+                    g[k] = w_h * ih[k] * fmaF32(e[k], inv_sum, if (lane * 8 + @as(u32, @intCast(k)) == y_u32) -1.0 else 0.0);
+                    g_acc[k] += g[k];
+                }
                 stQuatBf16(ds, base, .{ .r = g[0], .x = g[1], .y = g[2], .z = g[3] });
                 stQuatBf16(ds, base + 4, .{ .r = g[4], .x = g[5], .y = g[6], .z = g[7] });
             };
@@ -692,7 +691,7 @@ export fn born_cayley_ce_fwd_bwd(scores_f32: [*]addrspace(.global) f32, b_out_f3
     }
     if (compute_grad != 0) if (out_gb_out_f32) |gbo| {
         const sm_ptr = smemPtrU32(&sm_bout_red);
-        inline for (0..8) |k| stSharedF32(sm_ptr, warp * 256 + lane * 8 + @as(u32, @intCast(k)), g[k]);
+        inline for (0..8) |k| stSharedF32(sm_ptr, warp * 256 + lane * 8 + @as(u32, @intCast(k)), g_acc[k]);
         barSync();
         if (warp == 0) {
             var acc: [8]f32 = undefined;
@@ -882,23 +881,26 @@ export fn qfir_bwd_f32(dXfir_f32: [*]addrspace(.global) const f32, Xn_bf16: [*]a
     const base_t: usize = @as(usize, b) * @as(usize, C);
     var h = qfirLoadHist(Xn_bf16, H_prev_f32, base_t, hbase, pos0, d_u, k4);
     const zq = Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
-    var dy: [3]Quat = .{
-        ldQuat(dXfir_f32, (base_t + @as(usize, pos0)) * d_u + k4),
-        if (pos0 + 1 < C) ldQuat(dXfir_f32, (base_t + @as(usize, pos0 + 1)) * d_u + k4) else zq,
-        if (pos0 + 2 < C) ldQuat(dXfir_f32, (base_t + @as(usize, pos0 + 2)) * d_u + k4) else zq,
-    };
+    var dy0 = ldQuat(dXfir_f32, (base_t + @as(usize, pos0)) * d_u + k4);
+    var dy1 = zq;
+    if (pos0 + 1 < C) dy1 = ldQuat(dXfir_f32, (base_t + @as(usize, pos0 + 1)) * d_u + k4);
+    var dy2 = zq;
+    if (pos0 + 2 < C) dy2 = ldQuat(dXfir_f32, (base_t + @as(usize, pos0 + 2)) * d_u + k4);
     var dc: [4]Quat = @splat(zq);
     for (pos0..@min(C, pos0 + 32)) |pos| {
         const off = (base_t + pos) * d_u + k4;
-        const dy3 = if (pos + 3 < C) ldQuat(dXfir_f32, (base_t + pos + 3) * d_u + k4) else zq;
+        var dy3 = zq;
+        if (pos + 3 < C) dy3 = ldQuat(dXfir_f32, (base_t + pos + 3) * d_u + k4);
         const xn = ldQuatBf16(Xn_bf16, off);
-        stQuat(out_dXn_f32, off, qAdd(qAdd(qMul(cc[0], dy[0]), qMul(cc[1], dy[1])), qAdd(qMul(cc[2], dy[2]), qMul(cc[3], dy3))));
-        dc[0] = qAdd(dc[0], qMul(dy[0], qConj(xn)));
-        dc[1] = qAdd(dc[1], qMul(dy[0], qConj(h[2])));
-        dc[2] = qAdd(dc[2], qMul(dy[0], qConj(h[1])));
-        dc[3] = qAdd(dc[3], qMul(dy[0], qConj(h[0])));
+        stQuat(out_dXn_f32, off, qAdd(qAdd(qMul(cc[0], dy0), qMul(cc[1], dy1)), qAdd(qMul(cc[2], dy2), qMul(cc[3], dy3))));
+        dc[0] = qAdd(dc[0], qMul(dy0, qConj(xn)));
+        dc[1] = qAdd(dc[1], qMul(dy0, qConj(h[2])));
+        dc[2] = qAdd(dc[2], qMul(dy0, qConj(h[1])));
+        dc[3] = qAdd(dc[3], qMul(dy0, qConj(h[0])));
         h = .{ h[1], h[2], xn };
-        dy = .{ dy[1], dy[2], dy3 };
+        dy0 = dy1;
+        dy1 = dy2;
+        dy2 = dy3;
     }
     inline for (0..4) |tau| redAddQuat(@intFromPtr(gW_fir_f32 + tau * d_u + k4), dc[tau]);
 }
@@ -949,17 +951,7 @@ inline fn q2dProjOffs(th: u32, B: u32, C: u32, H: u32, D_h: u32, M_h: u32, P_str
 }
 
 /// Fused 2D head-major -> token-major gather + right-hand quaternion readout `Y * z_hat` (`128-bit` coalesced).
-export fn q2d_readout_fwd(
-    Y_head_f32: [*]addrspace(.global) const f32,
-    Z_f32: [*]addrspace(.global) const f32,
-    out_Y_raw_f32: [*]addrspace(.global) f32,
-    out_Y_bf16: [*]addrspace(.global) u16,
-    T_h: u32,
-    D_h: u32,
-    H: u32,
-    B: u32,
-    C: u32,
-) callconv(.nvptx_kernel) void {
+export fn q2d_readout_fwd(Y_head_f32: [*]addrspace(.global) const f32, Z_f32: [*]addrspace(.global) const f32, out_Y_raw_f32: [*]addrspace(.global) f32, out_Y_bf16: [*]addrspace(.global) u16, T_h: u32, D_h: u32, H: u32, B: u32, C: u32) callconv(.nvptx_kernel) void {
     const qd_h: u32 = D_h >> 2;
     const idx = ctaidX() * 256 + tidX();
     if (idx >= T_h * qd_h) return;
@@ -973,19 +965,7 @@ export fn q2d_readout_fwd(
 }
 
 /// Fused 2D right-hand quaternion readout backward + token-major -> head-major scatter (`128-bit` coalesced).
-export fn q2d_readout_bwd(
-    dY_f32: [*]addrspace(.global) const f32,
-    Y_raw_f32: [*]addrspace(.global) const f32,
-    Z_f32: [*]addrspace(.global) const f32,
-    out_dY_head: [*]addrspace(.global) f32,
-    out_dP_bf16: [*]addrspace(.global) u16,
-    T_h: u32,
-    D_h: u32,
-    H: u32,
-    B: u32,
-    C: u32,
-    P_stride: u32,
-) callconv(.nvptx_kernel) void {
+export fn q2d_readout_bwd(dY_f32: [*]addrspace(.global) const f32, Y_raw_f32: [*]addrspace(.global) const f32, Z_f32: [*]addrspace(.global) const f32, out_dY_head: [*]addrspace(.global) f32, out_dP_bf16: [*]addrspace(.global) u16, T_h: u32, D_h: u32, H: u32, B: u32, C: u32, P_stride: u32) callconv(.nvptx_kernel) void {
     const qd_h: u32 = D_h >> 2;
     const idx = ctaidX() * 256 + tidX();
     if (idx >= T_h * qd_h) return;

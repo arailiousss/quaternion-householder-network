@@ -202,12 +202,12 @@ pub const GpuEngine = struct {
     }
 };
 
-inline fn f32x4ToBf16(v: @Vector(4, f32)) @Vector(4, u16) {
-    const u: @Vector(4, u32) = @bitCast(v);
-    return @intCast((u + @as(@Vector(4, u32), @splat(0x7FFF)) + ((u >> @splat(16)) & @as(@Vector(4, u32), @splat(1)))) >> @splat(16));
+inline fn f32ToBf16Vec(comptime N: comptime_int, v: @Vector(N, f32)) @Vector(N, u16) {
+    const u: @Vector(N, u32) = @bitCast(v);
+    return @intCast((u + @as(@Vector(N, u32), @splat(0x7FFF)) + ((u >> @splat(16)) & @as(@Vector(N, u32), @splat(1)))) >> @splat(16));
 }
-inline fn bf16x4ToF32(v: @Vector(4, u16)) @Vector(4, f32) {
-    return @bitCast(@as(@Vector(4, u32), v) << @splat(16));
+inline fn bf16ToF32Vec(comptime N: comptime_int, v: @Vector(N, u16)) @Vector(N, f32) {
+    return @bitCast(@as(@Vector(N, u32), v) << @splat(16));
 }
 
 const WinSlot = struct { ptr: cu.CUdeviceptr = 0, wins: []u64 = &.{} };
@@ -310,35 +310,43 @@ pub const CpuEngram = struct {
         return .{ .tr = self.scratch_u32[0..e4], .ur = self.scratch_u32[e4 .. e4 + mu], .off = self.scratch_u32[e4 + mu .. e4 + 2 * mu + 1], .tok = self.scratch_u32[e4 + 2 * mu + 1 ..][0..e4] };
     }
 
-    fn runParallel(n_s2d: usize, work: usize, comptime worker: anytype, ctx: anytype, out_sqs: *[16]f64) void {
-        const nw: usize = if (n_s2d > 1 and work >= 32_768) @min(n_s2d, 16) else 1;
+    fn runParallel(n_tasks: usize, work: usize, comptime worker: anytype, ctx: anytype, out_sqs: *[16]f64) void {
+        const nw: usize = if (n_tasks > 1 and work >= 32_768) @min(n_tasks, 16) else 1;
         var threads: [15]std.Thread = undefined;
         var spawned: usize = 0;
         for (1..nw) |w| {
-            const si0 = (w * n_s2d) / nw;
-            const si1 = ((w + 1) * n_s2d) / nw;
-            if (std.Thread.spawn(.{}, worker, .{ ctx, si0, si1, &out_sqs[w] })) |th| {
+            const t0 = (w * n_tasks) / nw;
+            const t1 = ((w + 1) * n_tasks) / nw;
+            if (std.Thread.spawn(.{}, worker, .{ ctx, t0, t1, &out_sqs[w] })) |th| {
                 threads[spawned] = th;
                 spawned += 1;
-            } else |_| worker(ctx, si0, si1, &out_sqs[w]);
+            } else |_| worker(ctx, t0, t1, &out_sqs[w]);
         }
-        worker(ctx, 0, n_s2d / nw, &out_sqs[0]);
+        worker(ctx, 0, n_tasks / nw, &out_sqs[0]);
         for (threads[0..spawned]) |th| th.join();
     }
 
-    fn gatherWorker(c: anytype, si0: usize, si1: usize, _: *f64) void {
-        const half: @Vector(4, f32) = @splat(0.5);
-        for (si0..si1) |si| {
+    fn gatherWorker(c: anytype, tk0: usize, tk1: usize, _: *f64) void {
+        if ((c.re & 7) == 0) gatherLoop(8, c, tk0, tk1) else gatherLoop(4, c, tk0, tk1);
+    }
+    fn gatherLoop(comptime W: comptime_int, c: anytype, tk0: usize, tk1: usize) void {
+        const half: @Vector(W, f32) = @splat(0.5);
+        for (tk0..tk1) |tk| {
+            const si = tk / c.sub;
+            const part = tk - si * c.sub;
+            const t0 = (part * c.ts) / c.sub;
+            const t1 = ((part + 1) * c.ts) / c.sub;
             const ms_b = c.ms[si * c.sr * c.re ..];
             const kv_b = c.kv[si * c.ts * c.re ..];
-            for (0..c.ts) |t| {
+            for (t0..t1) |t| {
+                if (t + 2 < t1) inline for (0..4) |bk| @prefetch(&ms_b[@as(usize, c.tr[(t + 2) * 4 + bk]) * c.re], .{ .rw = .read, .locality = 1 });
                 const tr = c.tr[t * 4 ..][0..4];
                 const dst = kv_b[t * c.re ..];
                 var j: usize = 0;
-                while (j < c.re) : (j += 4) {
-                    var s: @Vector(4, f32) = @splat(0.0);
-                    inline for (0..4) |bk| s += @as(@Vector(4, f32), ms_b[@as(usize, tr[bk]) * c.re + j ..][0..4].*);
-                    dst[j..][0..4].* = f32x4ToBf16(s * half);
+                while (j < c.re) : (j += W) {
+                    var s: @Vector(W, f32) = @splat(0.0);
+                    inline for (0..4) |bk| s += @as(@Vector(W, f32), ms_b[@as(usize, tr[bk]) * c.re + j ..][0..W].*);
+                    dst[j..][0..W].* = f32ToBf16Vec(W, s * half);
                 }
             }
         }
@@ -397,35 +405,45 @@ pub const CpuEngram = struct {
             self.n_uniq = nu;
         }
         var dummy: [16]f64 = @splat(0.0);
-        runParallel(n_s2d, t_step * 2 * lay.d_s, gatherWorker, .{ .ms = self.ms_f32, .tr = sl.tr, .kv = self.kv_stage, .sr = lay.s_rows, .re = 2 * lay.d_s, .ts = t_step }, &dummy);
+        const sub: usize = if (n_s2d <= 8 and t_step >= 1024) 2 else 1;
+        runParallel(n_s2d * sub, t_step * 2 * lay.d_s, gatherWorker, .{ .ms = self.ms_f32, .tr = sl.tr, .kv = self.kv_stage, .sr = lay.s_rows, .re = 2 * lay.d_s, .ts = t_step, .sub = sub }, &dummy);
     }
 
-    fn resolventWorker(c: anytype, si0: usize, si1: usize, out_sq: *f64) void {
+    fn resolventWorker(c: anytype, tk0: usize, tk1: usize, out_sq: *f64) void {
+        out_sq.* = if ((c.re & 7) == 0) resolventLoop(8, c, tk0, tk1) else resolventLoop(4, c, tk0, tk1);
+    }
+    fn resolventLoop(comptime W: comptime_int, c: anytype, tk0: usize, tk1: usize) f64 {
         var g_buf: [4096]f32 = undefined;
         const g_row = g_buf[0..c.re];
-        const inv_v: @Vector(4, f32) = @splat(c.inv_t);
+        const inv_v: @Vector(W, f32) = @splat(c.inv_t);
         const inv_re: f32 = 1.0 / @as(f32, @floatFromInt(c.re));
         var tot_sq: f64 = 0.0;
-        for (si0..si1) |si| {
+        for (tk0..tk1) |tk| {
+            const si = tk / c.sub;
+            const part = tk - si * c.sub;
+            const r0 = (part * c.ur.len) / c.sub;
+            const r1 = ((part + 1) * c.ur.len) / c.sub;
             const ms_b = c.ms[si * c.sr * c.re ..];
             const vs_b = c.vs[si * c.sr ..];
             const dkv_b = c.dkv[si * c.ts * c.re ..];
-            for (c.ur, 0..) |row, u| {
+            for (r0..r1) |u| {
+                const row = c.ur[u];
+                if (u + 2 < r1) @prefetch(&ms_b[@as(usize, c.ur[u + 2]) * c.re], .{ .rw = .write, .locality = 1 });
                 const p0 = c.off[u];
                 const p1 = c.off[u + 1];
                 const s0 = dkv_b[@as(usize, c.tok[p0]) * c.re ..];
                 var j: usize = 0;
-                while (j < c.re) : (j += 4) g_row[j..][0..4].* = bf16x4ToF32(s0[j..][0..4].*);
+                while (j < c.re) : (j += W) g_row[j..][0..W].* = bf16ToF32Vec(W, s0[j..][0..W].*);
                 for (c.tok[p0 + 1 .. p1]) |t| {
                     const st = dkv_b[@as(usize, t) * c.re ..];
                     j = 0;
-                    while (j < c.re) : (j += 4) g_row[j..][0..4].* = @as(@Vector(4, f32), g_row[j..][0..4].*) + bf16x4ToF32(st[j..][0..4].*);
+                    while (j < c.re) : (j += W) g_row[j..][0..W].* = @as(@Vector(W, f32), g_row[j..][0..W].*) + bf16ToF32Vec(W, st[j..][0..W].*);
                 }
-                var sq_v: @Vector(4, f32) = @splat(0.0);
+                var sq_v: @Vector(W, f32) = @splat(0.0);
                 j = 0;
-                while (j < c.re) : (j += 4) {
-                    const gv = @as(@Vector(4, f32), g_row[j..][0..4].*) * inv_v;
-                    sq_v = @mulAdd(@Vector(4, f32), gv, gv, sq_v);
+                while (j < c.re) : (j += W) {
+                    const gv = @as(@Vector(W, f32), g_row[j..][0..W].*) * inv_v;
+                    sq_v = @mulAdd(@Vector(W, f32), gv, gv, sq_v);
                 }
                 const sq_s: f32 = @reduce(.Add, sq_v);
                 if (sq_s == 0.0) continue;
@@ -433,13 +451,13 @@ pub const CpuEngram = struct {
                 const v_new = @mulAdd(f32, c.b2, vs_b[row], (1.0 - c.b2) * g_ms);
                 vs_b[row] = v_new;
                 tot_sq += @as(f64, sq_s);
-                const step_v: @Vector(4, f32) = @splat((-c.lr / @sqrt(g_ms + v_new + c.s0)) * c.inv_t);
+                const step_v: @Vector(W, f32) = @splat((-c.lr / @sqrt(g_ms + v_new + c.s0)) * c.inv_t);
                 const dst = ms_b[@as(usize, row) * c.re ..];
                 j = 0;
-                while (j < c.re) : (j += 4) dst[j..][0..4].* = @mulAdd(@Vector(4, f32), step_v, g_row[j..][0..4].*, dst[j..][0..4].*);
+                while (j < c.re) : (j += W) dst[j..][0..W].* = @mulAdd(@Vector(W, f32), step_v, g_row[j..][0..W].*, dst[j..][0..W].*);
             }
         }
-        out_sq.* = tot_sq;
+        return tot_sq;
     }
 
     pub fn applyResolvent(self: *CpuEngram, lay: ckpt.Layout, t_step: usize, inv_toks: f32, lr_s: f32, beta2: f32, sigma0_sq: f32) f64 {
@@ -447,7 +465,8 @@ pub const CpuEngram = struct {
         if (n_s2d == 0 or self.n_uniq == 0) return 0.0;
         const sl = self.csrSlices();
         var sqs: [16]f64 = @splat(0.0);
-        runParallel(n_s2d, self.n_uniq * 2 * lay.d_s, resolventWorker, .{ .ms = self.ms_f32, .vs = self.vs_f32, .dkv = self.dkv_stage, .ur = sl.ur[0..self.n_uniq], .off = sl.off, .tok = sl.tok, .sr = lay.s_rows, .re = 2 * lay.d_s, .ts = t_step, .inv_t = inv_toks, .lr = lr_s, .b2 = beta2, .s0 = sigma0_sq }, &sqs);
+        const sub: usize = if (n_s2d <= 8 and self.n_uniq >= 1024) 2 else 1;
+        runParallel(n_s2d * sub, self.n_uniq * 2 * lay.d_s, resolventWorker, .{ .ms = self.ms_f32, .vs = self.vs_f32, .dkv = self.dkv_stage, .ur = sl.ur[0..self.n_uniq], .off = sl.off, .tok = sl.tok, .sr = lay.s_rows, .re = 2 * lay.d_s, .ts = t_step, .inv_t = inv_toks, .lr = lr_s, .b2 = beta2, .s0 = sigma0_sq, .sub = sub }, &sqs);
         var sum: f64 = 0.0;
         for (sqs) |v| sum += v;
         return sum;
@@ -470,7 +489,7 @@ pub const CpuEngram = struct {
                 inline for (0..quat.S2D_BANKS) |bk| {
                     const dst = g_b[@as(usize, sl.tr[t * 4 + bk]) * re ..];
                     var j: usize = 0;
-                    while (j < re) : (j += 4) dst[j..][0..4].* = @as(@Vector(4, f32), dst[j..][0..4].*) + bf16x4ToF32(src[j..][0..4].*);
+                    while (j < re) : (j += 4) dst[j..][0..4].* = @as(@Vector(4, f32), dst[j..][0..4].*) + bf16ToF32Vec(4, src[j..][0..4].*);
                 }
             }
         }
@@ -840,7 +859,7 @@ pub const GpuModel = struct {
             cu.checkCu(cu.cuMemsetD32Async(self.d_grad_f32, 0, 512 * d_u, eng.stream), "z dE");
             cu.checkCu(cu.cuMemsetD32Async(self.ptrGradF32(self.lay.n_decay), 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z dBG");
         }
-        cu.launch(eng.k.born_cayley_ce_fwd_bwd, .{ (T * n_mtp + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_scores, self.ptrWF32(self.lay.offBOut()), d_tgt, d_loss_out, d_dScores, if (do_backward) self.ptrGradF32(self.lay.offBOut()) else @as(cu.CUdeviceptr, 0), T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "born_ce");
+        cu.launch(eng.k.born_cayley_ce_fwd_bwd, .{ @min((T * n_mtp + 3) / 4, @as(u32, 256)), 1, 1 }, 128, eng.stream, .{ d_scores, self.ptrWF32(self.lay.offBOut()), d_tgt, d_loss_out, d_dScores, if (do_backward) self.ptrGradF32(self.lay.offBOut()) else @as(cu.CUdeviceptr, 0), T, C, n_mtp, @as(u32, if (do_backward) 1 else 0), quat.MTP_WEIGHTS[1], quat.MTP_WEIGHTS[2], quat.MTP_WEIGHTS[3] }, "born_ce");
         if (!do_backward) {
             if (self.out_scores_capture != 0) cu.checkCu(cu.cuMemcpyDtoDAsync_v2(self.out_scores_capture, d_scores, t_u * 256 * @sizeOf(f32), eng.stream), "cap scores");
             return;
@@ -896,7 +915,8 @@ pub const GpuModel = struct {
             const gb_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) self.ptrGradF32(self.lay.offBHc(k1 + 1)) else 0;
             const rs_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) d_rstd + (k1 + 1) * t_f32 else 0;
             const xn_nxt1: cu.CUdeviceptr = if (has_pre_nxt != 0) d_Xn + (k1 + 1) * td_bf16 else 0;
-            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k1 * td_f32, self.ptrWF32(self.lay.offBHc(k1)), b_nxt1, if (has_pre_nxt != 0) d_dXn else @as(cu.CUdeviceptr, 0), xn_nxt1, rs_nxt1, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k1)), gb_nxt1, T, D, has_pre_nxt }, "mhc_ppb1");
+            const mhc_bwd_grid: u32 = @min((T + 3) / 4, @as(u32, 512));
+            cu.launch(eng.k.mhc_pre_post_bwd, .{ mhc_bwd_grid, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k1 * td_f32, self.ptrWF32(self.lay.offBHc(k1)), b_nxt1, if (has_pre_nxt != 0) d_dXn else @as(cu.CUdeviceptr, 0), xn_nxt1, rs_nxt1, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k1)), gb_nxt1, T, D, has_pre_nxt }, "mhc_ppb1");
             has_pre_nxt = 1;
 
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWDown(l_rev)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
@@ -915,7 +935,7 @@ pub const GpuModel = struct {
             }
 
             // Fused in-place reversible pre(k1) + post(k0) backward -> Recurrence backward
-            cu.launch(eng.k.mhc_pre_post_bwd, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k0 * td_f32, self.ptrWF32(self.lay.offBHc(k0)), self.ptrWF32(self.lay.offBHc(k1)), d_dXn, d_Xn_m, d_rstd_m, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k0)), self.ptrGradF32(self.lay.offBHc(k1)), T, D, @as(u32, 1) }, "mhc_ppb0");
+            cu.launch(eng.k.mhc_pre_post_bwd, .{ mhc_bwd_grid, 1, 1 }, 128, eng.stream, .{ d_X4, d_proj_all + k0 * td_f32, self.ptrWF32(self.lay.offBHc(k0)), self.ptrWF32(self.lay.offBHc(k1)), d_dXn, d_Xn_m, d_rstd_m, d_dX4, d_dX_bf16, self.ptrGradF32(self.lay.offBHc(k0)), self.ptrGradF32(self.lay.offBHc(k1)), T, D, @as(u32, 1) }, "mhc_ppb0");
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, D, D, T, 1.0, d_dX_bf16, cu.CUDA_R_16BF, d_Yb_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWOut(l_rev)), cu.CUDA_R_32F);
             cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, D, 1.0, d_dX_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWOut(l_rev)), cu.CUDA_R_16BF, 0.0, d_dY, cu.CUDA_R_32F);
 
