@@ -1,6 +1,7 @@
 //! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & canonical QHN (`k=4` FIR, `3:1` `1D-2D`, `128x512` heads, `SO(4)` mHC, Static Engram, untied Born-Cayley head) layout.
 
 const std = @import("std");
+const quat = @import("quat.zig");
 
 pub const ARCH = "qhn";
 pub const VERSION: u32 = 1;
@@ -64,7 +65,7 @@ pub const Layout = struct {
         const base_W_s2d = base_W_ffn + L * 3 * D * D;
         const n_decay = base_W_s2d + n_s2d * 2 * d_s * D;
         const n_dense = n_decay + L * D + 2 * L * 16 + L * 4 * D + 256;
-        const n_total = n_dense + n_s2d * s_rows * 2 * d_s;
+        const n_total = n_dense + n_s2d * (s_rows + quat.EP_ROWS) * 2 * d_s;
         return .{ .D = D, .L = L, .M = M, .P = P, .d_s = d_s, .s_rows = s_rows, .base_W_in = base_W_in, .base_W_out = base_W_out, .base_W_ffn = base_W_ffn, .base_W_s2d = base_W_s2d, .n_decay = n_decay, .n_dense = n_dense, .n_total = n_total };
     }
 
@@ -147,8 +148,11 @@ pub const Layout = struct {
     pub inline fn offWSo(self: Layout, s: usize) usize {
         return self.offWSq(s) + self.d_s * self.D;
     }
+    pub inline fn sTotalRows(self: Layout) usize {
+        return self.s_rows + quat.EP_ROWS;
+    }
     pub inline fn offMS(self: Layout, s: usize) usize {
-        return self.n_dense + s * self.s_rows * 2 * self.d_s;
+        return self.n_dense + s * self.sTotalRows() * 2 * self.d_s;
     }
     pub inline fn offBG(self: Layout, l: usize) usize {
         return self.n_decay + l * self.D;
@@ -172,7 +176,7 @@ pub const Layout = struct {
         return self.offState(self.L) + self.L * 3 * self.D;
     }
     pub inline fn stateFloats(self: Layout) usize {
-        return self.offS2dWin() + 6;
+        return self.offS2dWin() + 9;
     }
 };
 
@@ -269,7 +273,7 @@ fn visitTensors(lay: Layout, ctx: anytype) !void {
     for (0..lay.nSparse2d()) |s| {
         try ctx.visit(fmtName(&nb, "s2d.{d}.W_sq", s), &.{ lay.d_s, lay.D }, lay.offWSq(s));
         try ctx.visit(fmtName(&nb, "s2d.{d}.W_so", s), &.{ lay.d_s, lay.D }, lay.offWSo(s));
-        try ctx.visit(fmtName(&nb, "s2d.{d}.M_s", s), &.{ lay.s_rows, 2 * lay.d_s }, lay.offMS(s));
+        try ctx.visit(fmtName(&nb, "s2d.{d}.M_s", s), &.{ lay.sTotalRows(), 2 * lay.d_s }, lay.offMS(s));
     }
 }
 

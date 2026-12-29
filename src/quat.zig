@@ -257,12 +257,91 @@ pub inline fn so4WedgeGrad(pu: Quat, rp: f32, qu: Quat, rq: f32, w: [6]f32) [6]f
 pub const S2D_BANKS: usize = 4;
 pub const S2D_LENS: [S2D_BANKS]u32 = .{ 2, 3, 4, 6 };
 pub const S2D_SEEDS: [S2D_BANKS]u64 = .{ 0x9E37_79B9_7F4A_7C15, 0xBF58_476D_1CE4_E5B9, 0x94D0_49BB_1331_11EB, 0xD6E8_FEB8_6659_FD93 };
-pub inline fn hashByteSuffix(win: u64, n_bytes: u32, seed: u64, mask: u32) u32 {
-    var h: u64 = ((win << @intCast((8 - n_bytes) * 8)) ^ seed) *% 0x9E37_79B9_7F4A_7C15;
+pub const EP_BANKS: usize = 4;
+pub const EP_LENS: [EP_BANKS]u32 = .{ 3, 4, 6, 8 };
+pub const EP_SEEDS: [EP_BANKS]u64 = .{ 0xA24B_AED4_963E_E407, 0x9FB2_1C65_1E98_DF25, 0xC6A4_A793_5BD1_E995, 0xE703_7ED1_A0B4_28DB };
+pub const EP_SETS: [EP_BANKS]u32 = .{ 4096, 4096, 65536, 65536 };
+pub const EP_OFFS: [EP_BANKS]usize = .{ 0, 16384, 32768, 294912 };
+pub const EP_SLOTS_TOTAL: usize = 557056;
+pub const EP_ROWS: usize = EP_BANKS * 256;
+
+inline fn mix64(x: u64) u64 {
+    var h = x *% 0x9E37_79B9_7F4A_7C15;
     h ^= h >> 30;
     h *%= 0xBF58_476D_1CE4_E5B9;
-    return @as(u32, @truncate(h ^ (h >> 27))) & mask;
+    return h ^ (h >> 27);
 }
+pub inline fn hashByteSuffix(win: u64, n_bytes: u32, seed: u64, mask: u32) u32 {
+    return @as(u32, @truncate(mix64((win << @intCast((8 - n_bytes) * 8)) ^ seed))) & mask;
+}
+pub inline fn ldWin8(buf: []const f32) struct { win: u64, len: u8 } {
+    var w: u64 = 0;
+    for (0..8) |i| w = (w << 8) | @as(u64, @intFromFloat(@round(buf[i] * 256.0)));
+    return .{ .win = w, .len = @intFromFloat(@round(buf[8] * 16.0)) };
+}
+pub inline fn stWin8(buf: []f32, w: u64, len: u8) void {
+    for (0..8) |i| buf[i] = @as(f32, @floatFromInt((w >> @intCast((7 - i) * 8)) & 0xFF)) * (1.0 / 256.0);
+    buf[8] = @as(f32, @floatFromInt(len)) * (1.0 / 16.0);
+}
+
+/// Pure-algebraic per-lane 4-way LRU exact-tag episodic suffix cache (`4.25 MiB/lane` CPU RAM, `O(1)` epoch reset, `0` GPU VRAM).
+pub const EpisodicCache = struct {
+    slots: []u64 = &.{},
+    epoch: u16 = 1,
+
+    pub fn init(gpa: std.mem.Allocator) !EpisodicCache {
+        const s = try gpa.alloc(u64, EP_SLOTS_TOTAL);
+        @memset(s, 0);
+        return .{ .slots = s, .epoch = 1 };
+    }
+    pub fn deinit(self: *EpisodicCache, gpa: std.mem.Allocator) void {
+        if (self.slots.len > 0) gpa.free(self.slots);
+        self.slots = &.{};
+    }
+    pub fn reset(self: *EpisodicCache) void {
+        if (self.slots.len == 0) return;
+        self.epoch +%= 1;
+        if (self.epoch == 0) {
+            self.epoch = 1;
+            @memset(self.slots, 0);
+        }
+    }
+    pub fn copyFrom(self: *EpisodicCache, src: *const EpisodicCache) void {
+        @memcpy(self.slots, src.slots);
+        self.epoch = src.epoch;
+    }
+    inline fn lookup(self: *EpisodicCache, win: u64, comptime bk: usize) struct { way: *[4]u64, tag: u64 } {
+        const sh: u6 = @intCast((8 - EP_LENS[bk]) * 8);
+        const shifted = win << sh;
+        const h = mix64(shifted ^ EP_SEEDS[bk]);
+        const raw: u64 = if (EP_LENS[bk] <= 4) (shifted >> sh) else (h >> 16);
+        const set = @as(usize, @truncate(h)) & (EP_SETS[bk] - 1);
+        return .{ .way = self.slots[EP_OFFS[bk] + set * 4 ..][0..4], .tag = (@as(u64, self.epoch) << 40) | (raw & 0x0000_00FF_FFFF_FFFF) };
+    }
+    pub inline fn stepWriteRead(self: *EpisodicCache, prev_win: u64, prev_len: u8, cur_win: u64, cur_len: u8, cur_byte: u8) [EP_BANKS]u16 {
+        var hits: [EP_BANKS]u16 = @splat(0xFFFF);
+        inline for (0..EP_BANKS) |bk| {
+            if (prev_len >= EP_LENS[bk]) {
+                const l = self.lookup(prev_win, bk);
+                var pos: usize = 3;
+                for (0..4) |w| if ((l.way[w] >> 8) == l.tag) {
+                    pos = w;
+                    break;
+                };
+                while (pos > 0) : (pos -= 1) l.way[pos] = l.way[pos - 1];
+                l.way[0] = (l.tag << 8) | @as(u64, cur_byte);
+            }
+            if (cur_len >= EP_LENS[bk]) {
+                const l = self.lookup(cur_win, bk);
+                for (l.way) |e| if ((e >> 8) == l.tag) {
+                    hits[bk] = @intCast(bk * 256 + @as(usize, @truncate(e & 0xFF)));
+                    break;
+                };
+            }
+        }
+        return hits;
+    }
+};
 pub inline fn sparse2dGateFwd(q: Quat, k: Quat, v: Quat) Quat {
     return Quat.qgluFwd(Quat.mul(q.conj(), k), v);
 }

@@ -120,14 +120,10 @@ pub fn collectOps(gpa: std.mem.Allocator, lay: ckpt.Layout) !CollectedOps {
         }
     }.go;
     for (0..lay.L) |l| {
-        push(op_R, op_off, op_layer, &k, D, lay.offWOut(l), l);
-        push(op_R, op_off, op_layer, &k, D, lay.offWGate(l), l);
-        push(op_R, op_off, op_layer, &k, D, lay.offWUp(l), l);
-        push(op_R, op_off, op_layer, &k, D, lay.offWDown(l), l);
+        for ([_]usize{ lay.offWOut(l), lay.offWGate(l), lay.offWUp(l), lay.offWDown(l) }) |off| push(op_R, op_off, op_layer, &k, D, off, l);
         if (lay.isSparse2d(l)) {
             const si = lay.idxSparse2d(l);
-            push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSq(si), l);
-            push(op_R, op_off, op_layer, &k, lay.d_s, lay.offWSo(si), l);
+            for ([_]usize{ lay.offWSq(si), lay.offWSo(si) }) |off| push(op_R, op_off, op_layer, &k, lay.d_s, off, l);
         }
         const wo = lay.offWIn(l);
         if (lay.is1d(l)) {
@@ -285,12 +281,11 @@ const GpuMuonOptimizer = struct {
     }
 
     pub fn zeroState(self: *GpuMuonOptimizer, eng: *const gpu.GpuEngine) void {
-        cu.checkCu(cu.cuMemsetD32Async(self.d_m_f32, 0, self.lay.n_dense, eng.stream), "z muon m");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_r_state, 0, 512, eng.stream), "z muon r");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_c_state, 0, 2 * self.lay.D, eng.stream), "z muon c");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_inv_mean_c, 0, 8, eng.stream), "z muon im");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_vb_state, 0, self.lay.n_dense - self.lay.n_decay, eng.stream), "z muon vb");
-        cu.checkCu(cu.cuMemsetD32Async(self.d_scale_norm, 0, 8, eng.stream), "z muon sn");
+        for ([_]struct { d: cu.CUdeviceptr, n: usize }{
+            .{ .d = self.d_m_f32, .n = self.lay.n_dense },                       .{ .d = self.d_r_state, .n = 512 },
+            .{ .d = self.d_c_state, .n = 2 * self.lay.D },                       .{ .d = self.d_inv_mean_c, .n = 8 },
+            .{ .d = self.d_vb_state, .n = self.lay.n_dense - self.lay.n_decay }, .{ .d = self.d_scale_norm, .n = 8 },
+        }) |z| cu.checkCu(cu.cuMemsetD32Async(z.d, 0, z.n, eng.stream), "z muon");
     }
 
     pub fn setDepthLrDecay(self: *GpuMuonOptimizer, gpa: std.mem.Allocator, eng: *const gpu.GpuEngine, emb_mult: f32, layer_mults: []const f32) !void {

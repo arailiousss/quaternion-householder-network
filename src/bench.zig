@@ -13,6 +13,7 @@ const cu = @import("cuda.zig");
 const gpu = @import("gpu.zig");
 const optim = @import("optim.zig");
 const expand = @import("expand.zig");
+const quat = @import("quat.zig");
 
 const EMBEDDED_CORPUS: []const u8 = @embedFile("kernels.zig") ++ @embedFile("gpu.zig");
 
@@ -28,12 +29,6 @@ pub fn vecParity(a: []const f32, b: []const f32) VecParity {
         nb += fb * fb;
     }
     return .{ .cos = dot / (@sqrt(na) * @sqrt(nb) + 1.0e-12), .ratio = @sqrt(na) / (@sqrt(nb) + 1.0e-12) };
-}
-pub fn cosineSim(a: []const f32, b: []const f32) f64 {
-    return vecParity(a, b).cos;
-}
-pub fn normRatio(a: []const f32, b: []const f32) f64 {
-    return vecParity(a, b).ratio;
 }
 
 fn argmax256(row: []const f32) usize {
@@ -111,18 +106,15 @@ pub fn checkRtrlExactLayer(gpa: std.mem.Allocator, D: usize, L: usize, M: usize,
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const aa = arena.allocator();
-    const seq0 = try aa.alloc(i16, T);
-    const seq1 = try aa.alloc(i16, T);
-    const tgt_mask = try aa.alloc(i32, T);
-    const tgt1 = try aa.alloc(i32, T);
-    const seq_all = try aa.alloc(i16, T2);
-    const tgt_all = try aa.alloc(i32, T2);
+    const seq_buf = try aa.alloc(i16, 4 * T);
+    const seq0, const seq1, const seq_all = .{ seq_buf[0..T], seq_buf[T .. 2 * T], seq_buf[2 * T .. 4 * T] };
+    const tgt_buf = try aa.alloc(i32, 4 * T);
+    const tgt_mask, const tgt1, const tgt_all = .{ tgt_buf[0..T], tgt_buf[T .. 2 * T], tgt_buf[2 * T .. 4 * T] };
     const loss_2 = try aa.alloc(f32, T2);
     const loss_t = loss_2[0..T];
     const grad_tmp = try aa.alloc(f32, host_m.lay.n_total);
-    const g_exact = try aa.alloc(f32, wu_len);
-    const g_t1 = try aa.alloc(f32, wu_len);
-    const g_rtrl = try aa.alloc(f32, wu_len);
+    const g_buf = try aa.alloc(f32, 3 * wu_len);
+    const g_exact, const g_t1, const g_rtrl = .{ g_buf[0..wu_len], g_buf[wu_len .. 2 * wu_len], g_buf[2 * wu_len .. 3 * wu_len] };
 
     var prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b9);
     const rng = prng.random();
@@ -197,7 +189,8 @@ pub fn checkRtrlExactLayer(gpa: std.mem.Allocator, D: usize, L: usize, M: usize,
         max_fd_rel = @max(max_fd_rel, @abs(ana_tot - num_tot) / @max(@as(f64, 1.0e-1), @max(@abs(ana_tot), @abs(num_tot))));
     }
 
-    return .{ .cos = cosineSim(g_rtrl, g_exact), .ratio = normRatio(g_rtrl, g_exact), .fd_rel = max_fd_rel };
+    const vp = vecParity(g_rtrl, g_exact);
+    return .{ .cos = vp.cos, .ratio = vp.ratio, .fd_rel = max_fd_rel };
 }
 
 const S5Table = struct {
@@ -347,19 +340,23 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const aa = arena.allocator();
-    const st_cpu = try aa.alloc(f32, host_m.lay.stateFloats() * b_u);
-    const st_gpu = try aa.alloc(f32, host_m.lay.stateFloats() * b_u);
-    const grad_cpu = try aa.alloc(f32, host_m.lay.n_total);
-    const grad_gpu = try aa.alloc(f32, host_m.lay.n_total);
+    const st_n = host_m.lay.stateFloats() * b_u;
+    const st_buf = try aa.alloc(f32, 2 * st_n);
+    const st_cpu, const st_gpu = .{ st_buf[0..st_n], st_buf[st_n .. 2 * st_n] };
+    const gr_buf = try aa.alloc(f32, 2 * host_m.lay.n_total);
+    const grad_cpu, const grad_gpu = .{ gr_buf[0..host_m.lay.n_total], gr_buf[host_m.lay.n_total .. 2 * host_m.lay.n_total] };
     const seq = try aa.alloc(i16, T);
     const tgt = try aa.alloc(i32, T);
-    const loss_cpu = try aa.alloc(f32, T);
-    const loss_gpu = try aa.alloc(f32, T);
+    const lo_buf = try aa.alloc(f32, 2 * T);
+    const loss_cpu, const loss_gpu = .{ lo_buf[0..T], lo_buf[T .. 2 * T] };
     @memset(st_cpu, 0.0);
     @memset(grad_cpu, 0.0);
     gmod.zeroBatchState(&eng, d_state, B);
     gmod.zeroGrad(&eng);
 
+    const ep_cpu = try aa.alloc(quat.EpisodicCache, b_u);
+    for (ep_cpu) |*e| e.* = try quat.EpisodicCache.init(gpa);
+    defer for (ep_cpu) |*e| e.deinit(gpa);
     var sum_dloss: f64 = 0.0;
     var max_dloss: f64 = 0.0;
     for (0..n_steps) |step| {
@@ -367,7 +364,7 @@ pub fn checkWyParityModel(gpa: std.mem.Allocator, host_m: *const cpu.CpuModel, B
             seq[i] = @intCast((i * 19 + step * 37 + 33) % 95 + 32);
             tgt[i] = @intCast(((i + 1) * 19 + step * 37 + 33) % 95 + 32);
         }
-        _ = try host_m.backwardBatch(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu);
+        _ = try host_m.backwardBatchWithEp(gpa, seq, tgt, st_cpu, b_u, c_u, loss_cpu, grad_cpu, ep_cpu);
         gmod.forwardBackwardBatch(&eng, seq, tgt, d_state, B, C, true, loss_gpu);
         for (loss_cpu, loss_gpu) |lc, lg| {
             const d = @abs(@as(f64, lc) - @as(f64, lg));
@@ -403,9 +400,7 @@ pub fn checkWyParity(gpa: std.mem.Allocator, D: usize, L: usize, M: usize, B: u3
 
 pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
     const t0 = std.Io.Clock.awake.now(io).nanoseconds;
-    std.debug.print("\n===========================================================================\n", .{});
-    std.debug.print("[QHN VERIFY] 4-Gate Canonical Validity Suite (C=32 WY + Exact RTRL + Muon)\n", .{});
-    std.debug.print("===========================================================================\n", .{});
+    std.debug.print("\n===========================================================================\n[QHN VERIFY] 4-Gate Canonical Validity Suite (C=32 WY + Exact RTRL + Muon)\n===========================================================================\n", .{});
 
     // Gate 1/4: Compact WY parity (256xL4xM64, 512xL8xM128) + Exact Zero-Noise 1D & 2D RTRL cross-tile parity
     std.debug.print("\n--- Gate 1/4: WY Parity & Exact Zero-Noise 1D/2D RTRL Parity ---\n", .{});
@@ -512,7 +507,6 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
         var ev_loss: [32]f32 = undefined;
         var h_sc: [32 * 256]f32 = undefined;
         var mq_ok: usize = 0;
-        var mq_tot: usize = 0;
         for (0..64) |_| {
             fillMqarEp(rng, &ep_ev, 52, &qp);
             cell.mod.zeroBatchState(&cell.eng, cell.d_ev, 1);
@@ -525,22 +519,18 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
             }
             cu.checkCu(cu.cuMemcpyDtoHAsync_v2(&h_sc, cell.d_sc, 32 * 256 * @sizeOf(f32), cell.eng.stream), "dl mq sc");
             cell.eng.sync();
-            for (qp) |p| {
-                const li = p - 32;
-                if (argmax256(h_sc[li * 256 ..][0..256]) == @as(usize, @intCast(ev_tgt[li]))) mq_ok += 1;
-                mq_tot += 1;
-            }
+            for (qp) |p| if (argmax256(h_sc[(p - 32) * 256 ..][0..256]) == @as(usize, @intCast(ev_tgt[p - 32]))) {
+                mq_ok += 1;
+            };
         }
         cell.mod.out_scores_capture = prev_cap;
-        const mq_acc = @as(f64, @floatFromInt(mq_ok)) / @as(f64, @floatFromInt(mq_tot));
+        const mq_acc = @as(f64, @floatFromInt(mq_ok)) / 256.0;
 
-        var arena = std.heap.ArenaAllocator.init(gpa);
-        defer arena.deinit();
-        const aa = arena.allocator();
-        const roll_s = try aa.alloc(i16, 4096);
-        const roll_t = try aa.alloc(i32, 4096);
-        const roll_l = try aa.alloc(f32, 4096);
-        const h_st = try aa.alloc(f32, cell.lay.stateFloats());
+        var roll_s: [4096]i16 = undefined;
+        var roll_t: [4096]i32 = undefined;
+        var roll_l: [4096]f32 = undefined;
+        const h_st = try gpa.alloc(f32, cell.lay.stateFloats());
+        defer gpa.free(h_st);
         cell.mod.zeroBatchState(&cell.eng, cell.d_ev, 1);
         var max_loss: f32 = 0.0;
         for (0..16) |_| {
@@ -548,7 +538,7 @@ pub fn runValiditySuite(gpa: std.mem.Allocator, io: std.Io) !void {
                 roll_s[i] = @intCast(rng.intRangeLessThan(u8, 32, 127));
                 roll_t[i] = @intCast(rng.intRangeLessThan(u8, 32, 127));
             }
-            cell.mod.forwardBackwardBatch(&cell.eng, roll_s, roll_t, cell.d_ev, 1, 4096, false, roll_l);
+            cell.mod.forwardBackwardBatch(&cell.eng, &roll_s, &roll_t, cell.d_ev, 1, 4096, false, &roll_l);
             for (roll_l) |lv| {
                 if (!std.math.isFinite(lv)) return error.LyapunovDiverged;
                 if (lv > max_loss) max_loss = lv;
