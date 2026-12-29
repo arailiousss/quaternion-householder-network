@@ -1,4 +1,4 @@
-//! Quaternion Householder Network (`qhn`) — canonical `k=4` Quaternion FIR + `3:1` (`1D-1D-1D-2D`) + `SO(4)` mHC + Static Engram + untied Born-Cayley `k=4`.
+//! Quaternion Householder Network (`qhn`) — canonical `k=4` Quaternion FIR + `3:1` (`1D-1D-1D-2D`) + `SO(4)` mHC + Static+Episodic Engram + untied Born-Cayley `k=4`.
 //!   Part 1: Master Equation + CPU reference + `.safetensors` (`quat`, `ckpt`, `cpu`).
 //!   Part 2: Minimal CUDA engine + direct multi-chunk `C = 32` Compact WY (`cuda`, `gpu`).
 //!   Part 3: Exact Zero-Noise `1D + 2D` Quaternion `RTRL` (`C = infinity`).

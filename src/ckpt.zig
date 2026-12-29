@@ -1,4 +1,4 @@
-//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & canonical QHN (`k=4` FIR, `3:1` `1D-2D`, `128x512` heads, `SO(4)` mHC, Static Engram, untied Born-Cayley head) layout.
+//! Zero-dependency pure-Zig `.safetensors` checkpoint reader/writer & canonical QHN (`k=4` FIR, `3:1` `1D-2D`, `128x512` heads, `SO(4)` mHC, Static+Episodic Engram, untied Born-Cayley head) layout.
 
 const std = @import("std");
 const quat = @import("quat.zig");
@@ -22,7 +22,7 @@ pub inline fn headsForD(D: usize) usize {
     return @max(@as(usize, 4), D / 512);
 }
 
-/// Official full-square frontier tier ladder (`T1 = 3.09B` [`941.2M` dense + `2.15B` CPU engram, `E1B`], `T2 = 24.70B`, `T3 = 197.58B`, `T4 = 1.58T`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
+/// Official full-square frontier tier ladder (`T1 = 3.09B` [`941.2M` dense + `2.15B` CPU engram, `E1B`], `T2 = 24.72B`, `T3 = 197.65B`, `T4 = 1.58T`; `D/L = 64`, `M = D/4`, `D_ff = D`, `128x512` heads).
 pub fn tierDims(tier: usize) struct { D: usize, L: usize, M: usize } {
     std.debug.assert(tier >= 1);
     const s = tier - 1;

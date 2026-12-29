@@ -3,8 +3,8 @@
 //! Maps four tier-`k` checkpoints `(lo_a, lo_b, hi_a, hi_b)` at `(D, L, M)` into
 //! one tier-`(k+1)` checkpoint at `(2D, 2L, 2M)` with exact dyadic scale alignment:
 //!   - `E = 0.5 * [E_{lo_a} || E_{lo_b}]`, `W_head = 0.5 * [W_{lo_a} || W_{lo_b}]`, `b_out = 0.5 * (b_{lo_a} + b_{lo_b})` (`2 * 0.5 = 1.0` exact logit temperature)
-//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b` with `W_out/W_down/W_so *= 0.5`, concatenated `W_fir`, averaged `SO(4)` `b_hc`, modulo-doubled `M_s`
-//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out/W_down/W_so *= 0.25`, concatenated `W_fir`, identity `SO(4)` `b_hc = 0`, modulo-doubled `M_s`
+//!   - Lower half `0 .. L-1`:    `lo_a (+) lo_b` with `W_out/W_down/W_so *= 0.5`, concatenated `W_fir`, averaged `SO(4)` `b_hc`, modulo-doubled static + 1-to-1 episodic `M_s`
+//!   - Upper half `L .. 2L-1`:   `hi_a (+) hi_b` with `W_out/W_down/W_so *= 0.25`, concatenated `W_fir`, identity `SO(4)` `b_hc = 0`, modulo-doubled static + 1-to-1 episodic `M_s`
 
 const std = @import("std");
 const ckpt = @import("ckpt.zig");
