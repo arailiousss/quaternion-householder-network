@@ -53,9 +53,7 @@ pub fn stableRank(mat: []const f32, rows: usize, cols: usize) f64 {
 
     var v_buf: [4096]f64 = undefined;
     var tmp_buf: [4096]f64 = undefined;
-    const v = v_buf[0..cols];
-    const tmp = tmp_buf[0..cols];
-    const inv_sqrt_c = 1.0 / @sqrt(@as(f64, @floatFromInt(cols)));
+    const v, const tmp, const inv_sqrt_c = .{ v_buf[0..cols], tmp_buf[0..cols], 1.0 / @sqrt(@as(f64, @floatFromInt(cols))) };
     for (0..cols) |j| v[j] = if ((j & 1) == 0) inv_sqrt_c else -inv_sqrt_c;
 
     var sigma_sq: f64 = 0.0;

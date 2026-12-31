@@ -123,26 +123,54 @@ pub inline fn globalDecay(d: f32) f32 {
     return 1.0 / (1.0 + d * d);
 }
 
-/// Per-head `2D` Real Slot-Gated Householder recurrence: `H = (I - beta a a^T) Diag(alpha) H + beta a u^T`, `y = q^T H`.
+/// Exact Rank-2 Skew-Symmetric (`SKR2K`: `Omega = a q^T - q a^T`) Cayley `SO(m_h)` fused `(p, M)` coefficients `{ p0, p1, M00, M01, M10, M11 }`.
+pub inline fn skr2kMp(beta: f32, tau: f32, c: f32) [6]f32 {
+    const s2 = 1.0 - c * c;
+    const k = (2.0 * tau) / (1.0 + tau * tau * s2);
+    const p0, const p1 = .{ beta * (1.0 - k * (tau * s2 - c)), -beta * k };
+    return .{ p0, p1, k * tau + p0, k * (-1.0 - tau * c), k * (1.0 - tau * c) + p1, k * tau };
+}
+
+/// Exact analytical chain rule for `skr2kMp`: `(dp0, dp1, dM[4]) -> (d_beta, d_tau, d_c)`.
+pub inline fn skr2kGrad(dp0: f32, dp1: f32, dm: [4]f32, beta: f32, tau: f32, c: f32) struct { d_beta: f32, d_tau: f32, d_c: f32 } {
+    const gp0, const gp1 = .{ dp0 + dm[0], dp1 + dm[2] };
+    const s2 = 1.0 - c * c;
+    const inv_d = 1.0 / (1.0 + tau * tau * s2);
+    const kv = (2.0 * tau) * inv_d;
+    const tsc = tau * s2 - c;
+    const dk = (dm[0] + dm[3]) * tau + dm[1] * (-1.0 - tau * c) + dm[2] * (1.0 - tau * c) - beta * (gp0 * tsc + gp1);
+    return .{
+        .d_beta = gp0 * (1.0 - kv * tsc) - gp1 * kv,
+        .d_tau = kv * (dm[0] + dm[3] - c * (dm[1] + dm[2]) - gp0 * beta * s2) + dk * (2.0 * inv_d * inv_d * (1.0 - tau * tau * s2)),
+        .d_c = kv * (-tau * (dm[1] + dm[2]) + gp0 * beta * (2.0 * tau * c + 1.0)) + dk * (2.0 * kv * tau * tau * c * inv_d),
+    };
+}
+
 pub fn step2d(H: []f32, u: []const f32, a: []const f32, q: []const f32, beta: f32, alpha: []const f32, kv: []f32, dlt: []f32, y: []f32) void {
-    const M = a.len;
-    const D = u.len;
-    @memset(kv, 0.0);
+    step2dRot(H, u, a, q, beta, 0.0, alpha, kv, dlt, y);
+}
+
+pub fn step2dRot(H: []f32, u: []const f32, a: []const f32, q: []const f32, beta: f32, tau: f32, alpha: []const f32, ra: []f32, rq: []f32, y: []f32) void {
+    const M, const D = .{ a.len, u.len };
+    @memset(ra, 0.0);
+    @memset(rq, 0.0);
     for (0..M) |mi| {
-        const aam = a[mi] * alpha[mi];
-        const row = H[mi * D ..][0..D];
-        for (0..D) |j| kv[j] = @mulAdd(f32, aam, row[j], kv[j]);
+        const aam, const qam, const row = .{ a[mi] * alpha[mi], q[mi] * alpha[mi], H[mi * D ..][0..D] };
+        for (0..D) |j| {
+            ra[j] = @mulAdd(f32, aam, row[j], ra[j]);
+            rq[j] = @mulAdd(f32, qam, row[j], rq[j]);
+        }
     }
-    for (0..D) |j| dlt[j] = beta * (u[j] - kv[j]);
+    const mp = skr2kMp(beta, tau, dotSimd(a, q));
     @memset(y, 0.0);
     for (0..M) |mi| {
-        const am = a[mi];
-        const alm = alpha[mi];
-        const qm = q[mi];
-        const row = H[mi * D ..][0..D];
+        const am, const qm, const alm, const row = .{ a[mi], q[mi], alpha[mi], H[mi * D ..][0..D] };
         for (0..D) |j| {
-            row[j] = @mulAdd(f32, am, dlt[j], alm * row[j]);
-            y[j] = @mulAdd(f32, qm, row[j], y[j]);
+            const wa = mp[0] * u[j] - mp[2] * ra[j] - mp[3] * rq[j];
+            const wq = mp[1] * u[j] - mp[4] * ra[j] - mp[5] * rq[j];
+            const ht = alm * row[j] + am * wa + qm * wq;
+            row[j] = ht;
+            y[j] = @mulAdd(f32, qm, ht, y[j]);
         }
     }
 }

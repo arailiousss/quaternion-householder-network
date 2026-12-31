@@ -51,7 +51,7 @@ pub const Layout = struct {
 
     pub fn compute(D: usize, L: usize, M: usize) Layout {
         const H = headsForD(D);
-        const m_h, const wg_r = .{ @max(@as(usize, 1), M / H), ((H + 7) / 8) * 8 };
+        const m_h, const wg_r = .{ @max(@as(usize, 1), M / H), ((2 * H + 7) / 8) * 8 };
         const P, const P_q2d = .{ 2 * D + ((3 * H * m_h + wg_r + 15) / 16) * 16, 2 * D + ((2 * H * m_h + wg_r + 15) / 16) * 16 };
         const d_s, const s_rows = .{ D / 8, D * 256 };
         const n_2d, const n_q2d, const n_s2d = .{ (L >> 2) - (L >> 4), L >> 4, (L + 1) >> 2 };
@@ -112,7 +112,7 @@ pub const Layout = struct {
         return headsForD(self.D);
     }
     pub inline fn wgRows(self: Layout) usize {
-        return ((self.nHeads() + 7) / 8) * 8;
+        return ((2 * self.nHeads() + 7) / 8) * 8;
     }
     pub inline fn mHead(self: Layout) usize {
         return @max(@as(usize, 1), self.M / self.nHeads());

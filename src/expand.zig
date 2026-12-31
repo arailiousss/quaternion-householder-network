@@ -110,10 +110,12 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
             }
             if (split_h) {
                 copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + h, 2 * db + 2 * hm_b + H_s + h, 2 * ds + 2 * hm_s + h, 1, 1.0);
+                if (is_2d) copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + H_b + h, 2 * db + 2 * hm_b + H_b + H_s + h, 2 * ds + 2 * hm_s + H_s + h, 1, 1.0);
                 dst.W[d_bg + h] = src_a.W[a_bg + h];
                 dst.W[d_bg + H_s + h] = src_b.W[b_bg + h];
             } else {
                 copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + h, 2 * db + 2 * hm_b + h, 2 * ds + 2 * hm_s + h, 1, 0.5);
+                if (is_2d) copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + H_b + h, 2 * db + 2 * hm_b + H_b + h, 2 * ds + 2 * hm_s + H_s + h, 1, 0.5);
                 dst.W[d_bg + h] = 0.5 * (src_a.W[a_bg + h] + src_b.W[b_bg + h]);
             }
         }

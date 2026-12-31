@@ -10,6 +10,7 @@ const cpu = @import("cpu.zig");
 const quat = @import("quat.zig");
 
 pub const C_CHUNK: u32 = 32;
+pub const WY_CHUNK: u32 = 16;
 pub const qhn_cubin = @embedFile("qhn_cubin");
 
 pub const KernelSuite = struct {
@@ -110,7 +111,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const b_u: usize = B;
     const c_u: usize = C;
     const t_u: usize = b_u * c_u;
-    const n_ch: usize = @max(@as(usize, 1), c_u / C_CHUNK);
+    const n_ch: usize = @max(@as(usize, 1), c_u / WY_CHUNK);
     const h_u, const mh_u, const dh_u = .{ lay.nHeads(), lay.mHead(), lay.dHead() };
     const bh_u, const th_u, const nch_u = .{ b_u * h_u, t_u * h_u, b_u * h_u * n_ch };
     const n1d: usize = if (for_training) lay.n1d() else 1;
@@ -122,12 +123,12 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
 
     var bytes: usize = (if (for_training) 2 * lay.L else 1) * td_f32 + (2 * lay.L + 1) * (t_u * lay.D * 2 + t_u * 4) + (lay.L + 1) * t_u * lay.D * 2 + nff * (td_f32 + t_u * lay.D * 2 + 12 * b_u * lay.D) + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * 2 + lay.nSparse2d() * t_u * 4 * lay.d_s * (if (for_training) @as(usize, 2) else 1) + 12 * td_f32;
     bytes += n1d * (12 * t_u * lay.D + td_f32 + 4 * b_u * lay.D);
-    bytes += n2d * (3 * t_u * lay.D * 2 + 24 * th_u * mh_u + 16 * th_u + 4 * nch_u * mh_u + 8192 * nch_u + 2 * nch_u * mh_u * dh_u) + 2 * td_f32;
+    bytes += n2d * (5 * t_u * lay.D * 2 + 28 * th_u * mh_u + 52 * th_u + 4 * nch_u * mh_u + 12288 * nch_u + 2 * nch_u * mh_u * dh_u) + 5 * td_f32;
     if (n_q2d > 0) {
         bytes += n_q2d * (td_f32 + 16 * th_u + q2.ap_b + q2.up_b + q2.g_b + q2.wr_b + q2.em_b + q2.sm_b + q2.e0_b + 2 * th_u);
         if (for_training) bytes += q2.wr_b + q2.g_b + 2 * q2.up_b + bh_u * q2.pc * mh_u * 4 + 8 * th_u * mh_u + q2.em_b + 8 * th_u;
     }
-    bytes += (4 * bh_u + 2 * (if (n_ch > 1) nch_u else 0)) * mh_u * dh_u + 8192 * nch_u + 4 * t_u * (h_u + h_u * mh_u) + 4 * th_u * mh_u + 4 * t_u * @max(lay.P, lay.P_q2d);
+    bytes += (4 * bh_u + 2 * (if (n_ch > 1) nch_u else 0)) * mh_u * dh_u + 8192 * nch_u + 4 * t_u * (h_u + h_u * mh_u) + 16 * th_u + 36 * th_u * mh_u + 4 * t_u * @max(lay.P, lay.P_q2d);
     if (for_training) {
         const mtp_bytes = t_u * 1024 * 6 + 1024 * lay.D * 6;
         const rtrl_work = 4 * (n1d + 2) * b_u * lay.D + 2 * (2 * t_u * lay.D + b_u * mh_u * lay.D) + 256;
@@ -745,7 +746,7 @@ pub const GpuModel = struct {
         const mh_u, const dh_u, const p_q2d_u = .{ self.lay.mHead(), self.lay.dHead(), self.lay.P_q2d };
         const D: u32, const P: u32, const P_q2d: u32, const H: u32 = .{ @intCast(d_u), @intCast(p_u), @intCast(p_q2d_u), @intCast(self.lay.nHeads()) };
         const m_h: u32, const d_h: u32, const qd: u32, const qd_h: u32 = .{ @intCast(mh_u), @intCast(dh_u), D >> 2, @as(u32, @intCast(dh_u)) >> 2 };
-        const n_ch: u32, const B_h: u32, const T: u32, const c1d_ntc: u32 = .{ C / C_CHUNK, B * H, B * C, (C + 31) / 32 };
+        const n_ch: u32, const B_h: u32, const T: u32, const c1d_ntc: u32 = .{ C / WY_CHUNK, B * H, B * C, (C + 31) / 32 };
         const NC_h: u32, const T_h: u32 = .{ B_h * n_ch, B_h * C };
         std.debug.assert(D >= 16 and (D % 16) == 0 and m_h >= 1 and m_h <= 128 and d_h >= 4 and (d_h % 4) == 0 and C >= C_CHUNK and (C % C_CHUNK) == 0);
 
@@ -776,14 +777,17 @@ pub const GpuModel = struct {
         const d_UG_1d, const d_H1d_f32, const d_h1d_init = .{ eng.work_arena.alloc(n1d * t_u * 3 * d_u * 4), eng.work_arena.alloc(n1d * td_f32), eng.work_arena.alloc(n1d * bd_bytes) };
         const q1d_grid: u32, const q1d_blk: u32 = .{ (qd + 31) / 32, @as(u32, @min(c1d_ntc, 8)) * 32 };
 
-        const d_Z_2d, const d_Y2d_raw, const d_W_eff = allocN(&eng.work_arena, 3, true, n2d * td_bf16);
-        const d_A, const d_Q, const d_A_end, const d_d_2d = allocN(&eng.work_arena, 4, true, n2d * tmh_f32);
-        const d_QA_init = eng.work_arena.alloc(n2d * 2 * tmh_f32);
-        const d_a_rs, const d_q_rs, const d_g_2d, const d_bt = allocN(&eng.work_arena, 4, true, n2d * th_f32);
+        const d_Z_2d, const d_Y2d_raw, const d_U_2d = allocN(&eng.work_arena, 3, true, n2d * td_bf16);
+        const d_W_eff = eng.work_arena.alloc(n2d * 2 * td_bf16);
+        const d_A, const d_Q, const d_d_2d = allocN(&eng.work_arena, 3, true, n2d * tmh_f32);
+        const d_V_init, const d_V_end = allocN(&eng.work_arena, 2, true, n2d * 2 * tmh_f32);
+        const d_a_rs, const d_q_rs, const d_g_2d, const d_tau_2d, const d_bt = allocN(&eng.work_arena, 5, true, n2d * th_f32);
+        const d_Mp = eng.work_arena.alloc(n2d * 8 * th_f32);
         const d_G_end = eng.work_arena.alloc(n2d * nch_u * mh_u * 4);
-        const d_TiL, const d_QA = allocN(&eng.work_arena, 2, true, n2d * nch_mat);
+        const d_TiL, const d_QA, const d_C_2d = allocN(&eng.work_arena, 3, true, n2d * nch_mat);
         const d_Hh = eng.work_arena.alloc(n2d * nch_md);
-        const d_DU_pair, const d_dB = allocN(&eng.work_arena, 2, true, td_f32);
+        const d_dY_pad = eng.work_arena.alloc(td_f32);
+        const d_dRB, const d_dB = allocN(&eng.work_arena, 2, true, 2 * td_f32);
         const d_dH0_2d = allocN(&eng.work_arena, 1, do_backward, bh_u * mhdh_bytes)[0];
 
         // Multi-Head In-Place Scalar-Erosion Gated Quadratic 2D Householder buffers (`Q2D`, unified BF16 pools & fused `[AA; QA]` Gram)
@@ -822,9 +826,9 @@ pub const GpuModel = struct {
                 const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;
                 const g_end_l = d_G_end + idx2 * nch_u * mh_u * @sizeOf(f32);
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, P, D, 1.0, d_Xfir_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_P_tmp, cu.CUDA_R_32F);
-                cu.launch(eng.k.q2d_prep_fwd_wy, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_P_tmp, self.ptrWF32(self.lay.offBG(l)), d_DU_pair, d_Z_2d + idx2 * td_bf16, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_bt + idx2 * th_f32, d_d_2d + idx2 * tmh_f32, B, C, H, d_h, m_h, P }, "q2d_prep_fwd_wy");
-                cu.launch(eng.k.q2d_build_T_inv_L_and_QA, .{ NC_h, 1, 1 }, 256, eng.stream, .{ d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_bt + idx2 * th_f32, d_d_2d + idx2 * tmh_f32, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, NC_h, m_h }, "q2d_build_T_inv_L");
-                cu.launch(eng.k.q2d_wy_fwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_DU_pair, d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_bt + idx2 * th_f32, d_st_l, if (do_backward) (d_Hh + idx2 * nch_md) else @as(cu.CUdeviceptr, 0), if (do_backward) (d_W_eff + idx2 * td_bf16) else @as(cu.CUdeviceptr, 0), d_dB, n_ch, m_h, d_h }, "q2d_wy_fwd");
+                cu.launch(eng.k.q2d_prep_fwd_wy, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_P_tmp, self.ptrWF32(self.lay.offBG(l)), d_dY_pad, d_U_2d + idx2 * td_bf16, d_Z_2d + idx2 * td_bf16, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_tau_2d + idx2 * th_f32, d_bt + idx2 * th_f32, d_d_2d + idx2 * tmh_f32, B, C, H, d_h, m_h, P }, "q2d_prep_fwd_wy");
+                cu.launch(eng.k.q2d_build_T_inv_L_and_QA, .{ NC_h, 1, 1 }, 256, eng.stream, .{ d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_bt + idx2 * th_f32, d_tau_2d + idx2 * th_f32, d_d_2d + idx2 * tmh_f32, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_C_2d + idx2 * nch_mat, d_Mp + idx2 * 8 * th_f32, d_V_init + idx2 * 2 * tmh_f32, d_V_end + idx2 * 2 * tmh_f32, g_end_l, NC_h, m_h }, "q2d_build_T_inv_L");
+                cu.launch(eng.k.q2d_wy_fwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_dY_pad, d_V_init + idx2 * 2 * tmh_f32, d_V_end + idx2 * 2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_Mp + idx2 * 8 * th_f32, d_st_l, if (do_backward) (d_Hh + idx2 * nch_md) else @as(cu.CUdeviceptr, 0), if (do_backward) (d_W_eff + idx2 * 2 * td_bf16) else @as(cu.CUdeviceptr, 0), d_dB, n_ch, m_h, d_h }, "q2d_wy_fwd");
                 cu.launch(eng.k.q2d_readout_fwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dB, d_Z_2d + idx2 * td_bf16, d_Y2d_raw + idx2 * td_bf16, d_Yb_l, T_h, d_h, H, B, C }, "q2d_ro_fwd");
             } else {
                 const iq: usize = if (do_backward) self.lay.idxQ2d(l) else 0;
@@ -891,11 +895,13 @@ pub const GpuModel = struct {
         const d_dX4 = eng.work_arena.alloc(4 * td_f32);
         const d_dX_bf16 = eng.work_arena.alloc(td_bf16);
         const d_dXn, const d_dY = allocN(&eng.work_arena, 2, true, td_f32);
-        const d_dA, const d_dd_2d = allocN(&eng.work_arena, 2, true, tmh_f32);
-        const d_dQA_i = eng.work_arena.alloc(2 * tmh_f32);
+        const d_dA, const d_dQ, const d_dd_2d = allocN(&eng.work_arena, 3, true, tmh_f32);
+        const d_dV_end = eng.work_arena.alloc(2 * tmh_f32);
+        const d_dV_init_BH = eng.work_arena.alloc(4 * tmh_f32);
         const d_dH_hist = allocN(&eng.work_arena, 1, n_ch > 1, nch_md)[0];
         if (n_ch > 1 and self.lay.n2d() > 0) cu.checkCu(cu.cuMemsetD32Async(d_dH_hist, 0, (nch_u * mh_u * dh_u) / 2, eng.stream), "z d_dH_hist");
-        const d_dQAA = eng.work_arena.alloc(2 * nch_mat);
+        const d_dQA, const d_dBW = allocN(&eng.work_arena, 2, true, nch_mat);
+        const d_dM = eng.work_arena.alloc(4 * th_f32);
         const d_dg_2d = eng.work_arena.alloc(t_u * (@as(usize, H) + @as(usize, H) * mh_u) * 4);
         const d_dP_bf16 = eng.work_arena.alloc(t_u * @max(@max(p_u, p_q2d_u), 3 * d_u) * 2);
         const d_Q2_dWr, const d_Q2_dG = .{ allocN(&eng.work_arena, 1, has_q2d, q2.wr_b)[0], allocN(&eng.work_arena, 1, has_q2d, q2.g_b)[0] };
@@ -967,14 +973,15 @@ pub const GpuModel = struct {
             } else if (self.lay.is2d(l_rev)) {
                 const idx2: usize = self.lay.idx2d(l_rev);
                 const g_end_l = d_G_end + idx2 * nch_u * mh_u * @sizeOf(f32);
-                cu.launch(eng.k.q2d_readout_bwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dY, d_Y2d_raw + idx2 * td_bf16, d_Z_2d + idx2 * td_bf16, d_DU_pair, d_dP_bf16, T_h, d_h, H, B, C, P, @as(u32, 1) }, "q2d_ro_bwd");
+                cu.launch(eng.k.q2d_readout_bwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dY, d_Y2d_raw + idx2 * td_bf16, d_Z_2d + idx2 * td_bf16, d_dY_pad, d_dP_bf16, T_h, d_h, H, B, C, P, @as(u32, 1) }, "q2d_ro_bwd");
                 if (has_2d_rtrl) cu.checkCu(cu.cuStreamWaitEvent(eng.stream, eng.ev_rtrl_2d_done, 0), "wait_2d_q");
-                cu.launch(eng.k.q2d_wy_bwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_bt + idx2 * th_f32, d_DU_pair, d_dB, d_dH_hist, if (do_rtrl) d_dH0_2d else @as(cu.CUdeviceptr, 0), n_ch, m_h, d_h }, "q2d_wy_bwd");
-                if (n_ch > 1) q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 32, m_h, d_h, d_W_eff + idx2 * td_bf16, 32 * dh_u, d_dH_hist, mh_u * dh_u, d_dA, cu.CUDA_R_32F, 32 * mh_u, NC_h);
-                q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 64, 32, d_h, d_DU_pair, 64 * dh_u, d_W_eff + idx2 * td_bf16, 32 * dh_u, d_dQAA, cu.CUDA_R_32F, 2048, NC_h);
-                q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 64, m_h, d_h, d_DU_pair, 64 * dh_u, d_Hh + idx2 * nch_md, mh_u * dh_u, d_dQA_i, cu.CUDA_R_32F, 64 * mh_u, NC_h);
-                cu.launch(eng.k.q2d_bwd_slot_decay, .{ NC_h, (m_h + 15) / 16, 1 }, 256, eng.stream, .{ d_dQAA, d_dQA_i, d_dA, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_Hh + idx2 * nch_md, d_dH_hist, d_d_2d + idx2 * tmh_f32, d_dd_2d, NC_h, m_h, d_h, n_ch }, "q2d_bwd_slot");
-                cu.launch(eng.k.q2d_chunk_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dA, d_dQA_i, d_dB, d_W_eff + idx2 * td_bf16, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_dd_2d, d_dP_bf16, d_dg_2d, B, C, H, d_h, m_h, P }, "q2d_chunk_prep_bwd");
+                cu.launch(eng.k.q2d_wy_bwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_V_init + idx2 * 2 * tmh_f32, d_V_end + idx2 * 2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_Mp + idx2 * 8 * th_f32, d_dY_pad, d_dRB, d_dB, d_dH_hist, if (do_rtrl) d_dH0_2d else @as(cu.CUdeviceptr, 0), n_ch, m_h, d_h }, "q2d_wy_bwd");
+                if (n_ch > 1) q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 32, m_h, d_h, d_W_eff + idx2 * 2 * td_bf16, 32 * dh_u, d_dH_hist, mh_u * dh_u, d_dV_end, cu.CUDA_R_32F, 32 * mh_u, NC_h);
+                q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 32, 32, d_h, d_dY_pad, 32 * dh_u, d_W_eff + idx2 * 2 * td_bf16, 32 * dh_u, d_dQA, cu.CUDA_R_32F, 1024, NC_h);
+                q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 32, 32, d_h, d_dRB + 32 * dh_u * 2, 64 * dh_u, d_W_eff + idx2 * 2 * td_bf16, 32 * dh_u, d_dBW, cu.CUDA_R_32F, 1024, NC_h);
+                q2GemmBf16(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, 64, m_h, d_h, d_dRB, 64 * dh_u, d_Hh + idx2 * nch_md, mh_u * dh_u, d_dV_init_BH, cu.CUDA_R_32F, 64 * mh_u, NC_h);
+                cu.launch(eng.k.q2d_bwd_slot_decay, .{ NC_h, (m_h + 15) / 16, 1 }, 256, eng.stream, .{ d_dQA, d_dBW, d_C_2d + idx2 * nch_mat, d_Mp + idx2 * 8 * th_f32, d_V_init + idx2 * 2 * tmh_f32, d_dV_init_BH, d_dV_end, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_Hh + idx2 * nch_md, d_dH_hist, d_d_2d + idx2 * tmh_f32, d_dA, d_dQ, d_dd_2d, d_dM, NC_h, m_h, d_h, n_ch }, "q2d_bwd_slot");
+                cu.launch(eng.k.q2d_chunk_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_dA, d_dQ, d_dB, d_U_2d + idx2 * td_bf16, d_dM, d_Mp + idx2 * 8 * th_f32, d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_a_rs + idx2 * th_f32, d_q_rs + idx2 * th_f32, d_g_2d + idx2 * th_f32, d_tau_2d + idx2 * th_f32, d_dd_2d, d_dP_bf16, d_dg_2d, B, C, H, d_h, m_h, P }, "q2d_chunk_prep_bwd");
                 cu.launch(eng.k.reduce_rows_add_f32, .{ (H + H * m_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dg_2d, self.ptrGradF32(self.lay.offBG(l_rev)), T, H + H * m_h }, "q2d_red_bg");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, P, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xfir_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
                 if (do_rtrl) {
@@ -986,7 +993,7 @@ pub const GpuModel = struct {
                     cu.checkCu(cu.cuEventRecord(eng.ev_rtrl_2d_done, eng.rtrl_stream), "ev_2d_q");
                     has_2d_rtrl = true;
                     cu.gemmStridedBatchedRowMajor(eng.rtrl_blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_h, D, B * m_h, 1.0, d_rtrl_tmp1, cu.CUDA_R_16BF, b_u * mh_u * dh_u, d_z2d_l, cu.CUDA_R_16BF, b_u * mh_u * d_u, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F, dh_u * d_u, H);
-                    cu.launch(eng.k.rtrl_q2d_chunk_fused, .{ (D + 63) / 64, B_h, 1 }, 128, eng.rtrl_stream, .{ d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_bt + idx2 * th_f32, d_Xfir_l, d_z2d_l, B, n_ch, m_h, D }, "rtrl_q2d_fused");
+                    cu.launch(eng.k.rtrl_q2d_chunk_fused, .{ (D + 63) / 64, B_h, 1 }, 128, eng.rtrl_stream, .{ d_V_init + idx2 * 2 * tmh_f32, d_V_end + idx2 * 2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_Mp + idx2 * 8 * th_f32, d_Xfir_l, d_z2d_l, B, n_ch, m_h, D }, "rtrl_q2d_fused");
                 }
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
             } else {

@@ -125,8 +125,8 @@ test "Theorem 2B: 2D spectral contractivity & g=0 isometry" {
         _ = quat.l2Normalize(&raw_a, &a);
         const g: f32 = @floatCast(0.2 + @abs(rng.floatNorm(f64)));
         for (&slot_al) |*v| v.* = quat.globalDecay(@floatCast(0.1 + @abs(rng.floatNorm(f64))));
-        quat.step2d(&H_u, &zero_u, &a, &a, quat.realBeta(0.0), &one_al, &kv, &dlt, &y);
-        quat.step2d(&H, &zero_u, &a, &a, quat.realBeta(g), &slot_al, &kv, &dlt, &y);
+        quat.step2dRot(&H_u, &zero_u, &a, &a, quat.realBeta(0.0), 0.7, &one_al, &kv, &dlt, &y);
+        quat.step2dRot(&H, &zero_u, &a, &a, quat.realBeta(g), 0.7, &slot_al, &kv, &dlt, &y);
         const cur_c = @sqrt(froSq(&H));
         try std.testing.expect(cur_c <= prev_c + 1.0e-5);
         prev_c = cur_c;
@@ -144,9 +144,12 @@ test "Theorem 7: dyadic parameter counts, 128x512 head quantum & tier state size
     for (specs) |s| {
         const td = ckpt.tierDims(s.t);
         const lay = ckpt.Layout.compute(td.D, td.L, td.M);
-        const q2_w_delta = lay.nQ2d() * (lay.P - lay.P_q2d) * td.D;
+        const old_wg = ((lay.nHeads() + 7) / 8) * 8;
+        const old_P = 2 * td.D + ((3 * lay.nHeads() * lay.mHead() + old_wg + 15) / 16) * 16;
+        const old_Pq2 = 2 * td.D + ((2 * lay.nHeads() * lay.mHead() + old_wg + 15) / 16) * 16;
+        const p_extra = (lay.n2d() * (lay.P - old_P) + lay.nQ2d() * (lay.P_q2d - old_Pq2)) * td.D;
         const q2_st_extra = lay.nQ2d() * (lay.q2dStateFloats() - td.M * lay.dHead()) * 4;
-        try std.testing.expectEqual(s.dense_base - q2_w_delta + 256 * td.D + 256 + 2 * td.L * 16 + td.L * 4 * td.D + s.engram_blk, lay.n_total);
+        try std.testing.expectEqual(s.dense_base + p_extra - (lay.nQ2d() * (old_P - old_Pq2) * td.D) + 256 * td.D + 256 + 2 * td.L * 16 + td.L * 4 * td.D + s.engram_blk, lay.n_total);
         try std.testing.expectEqual(s.st_base + q2_st_extra + 36 + td.L * 3 * td.D * 4, lay.stateFloats() * 4);
         try std.testing.expectEqual(s.h, lay.nHeads());
         try std.testing.expectEqual(@as(usize, 128), lay.mHead());
@@ -213,6 +216,7 @@ fn perturbModel(m: *cpu.CpuModel, trained: bool) void {
             for (0..m.lay.nHeads()) |h| {
                 bg[h] = 0.75 + 0.15 * @as(f32, @floatFromInt(h));
                 for (0..m.lay.mHead()) |mi| bg[m.lay.nHeads() + h * m.lay.mHead() + mi] = 0.08 + 0.10 * @as(f32, @floatFromInt((mi + h) % 5));
+                for (m.W[m.lay.offWIn(l) + (2 * D + 2 * m.lay.nHeads() * m.lay.mHead() + m.lay.nHeads() + h) * D ..][0..D], 0..) |*v, ci| v.* = if (((h + ci) & 1) == 0) 0.03 else -0.02;
             }
         } else if (m.lay.isQ2d(l)) {
             const bg = m.W[m.lay.offBG(l)..];
@@ -289,19 +293,19 @@ test "Part 2A: analytical CPU BPTT matches central finite differences" {
     const ms_p = model.lay.offMS(0) + @as(usize, quat.hashByteSuffix(win_probe, quat.S2D_LENS[2], quat.S2D_SEEDS[2], @intCast(model.lay.s_rows - 1))) * 2 * model.lay.d_s;
     const w0, const w2, const w3 = .{ model.lay.offWIn(0), model.lay.offWIn(2), model.lay.offWIn(3) };
     try evalAndCheckFd(gpa, &model, &seq, &tgt, 2, 6, &.{
-        @as(usize, 'i') * D + 3,              model.lay.offWHead() + @as(usize, 's') * D + 4, model.lay.offBOut() + @as(usize, 's'), model.lay.offBOut() + @as(usize, ' '),
-        w0 + 5,                               w0 + D * D + 2,                                 w0 + (D + 4) * D + 1,                  w0 + (2 * D + 2) * D + 5,
-        model.lay.offWOut(0) + 11,            model.lay.offWGate(0) + 7,                      model.lay.offWUp(0) + 13,              model.lay.offWDown(0) + 19,
-        model.lay.offBG(0) + 1,               model.lay.offWFir(0) + 1,                       model.lay.offWFir(0) + 2 * D + 2,      model.lay.offWFir(3) + D + 3,
-        model.lay.offBHc(0) + 1,              model.lay.offBHc(0) + 5,                        model.lay.offBHc(0) + 9,               model.lay.offBHc(0) + 12,
-        model.lay.offBHc(1) + 2,              model.lay.offBHc(1) + 6,                        model.lay.offBHc(1) + 10,              model.lay.offBHc(1) + 13,
-        model.lay.offWSq(0) + 2 * D + 5,      model.lay.offWSo(0) + D + 7,                    ms_p + 1,                              ms_p + model.lay.d_s + 2,
-        w2 + 7,                               w2 + D * D + 2,                                 w2 + (2 * D + 3) * D + 3,              model.lay.offWOut(2) + 5,
-        w3 + 7,                               w3 + 10 * D + 5,                                w3 + (D + 2) * D + 4,                  w3 + (2 * D) * D + 2,
-        w3 + (2 * D + hm3 / 2) * D + 3,       w3 + (2 * D + hm3 + 1) * D + 4,                 w3 + (2 * D + 2 * hm3) * D + 2,        w3 + (2 * D + 2 * hm3 + H3 - 1) * D + 1,
-        w3 + (2 * D + 2 * hm3 + wg3) * D + 2, w3 + (2 * D + 2 * hm3 + wg3 + hm3 - 1) * D + 5, model.lay.offWOut(3) + 9,              model.lay.offWGate(3) + 11,
-        model.lay.offWUp(3) + 17,             model.lay.offWDown(3) + 23,                     model.lay.offBG(3),                    model.lay.offBG(3) + 2,
-        model.lay.offBG(3) + H3 - 1,          model.lay.offBG(3) + H3,                        model.lay.offBG(3) + H3 + hm3 - 1,
+        @as(usize, 'i') * D + 3,             model.lay.offWHead() + @as(usize, 's') * D + 4, model.lay.offBOut() + @as(usize, 's'),          model.lay.offBOut() + @as(usize, ' '),
+        w0 + 5,                              w0 + D * D + 2,                                 w0 + (D + 4) * D + 1,                           w0 + (2 * D + 2) * D + 5,
+        model.lay.offWOut(0) + 11,           model.lay.offWGate(0) + 7,                      model.lay.offWUp(0) + 13,                       model.lay.offWDown(0) + 19,
+        model.lay.offBG(0) + 1,              model.lay.offWFir(0) + 1,                       model.lay.offWFir(0) + 2 * D + 2,               model.lay.offWFir(3) + D + 3,
+        model.lay.offBHc(0) + 1,             model.lay.offBHc(0) + 5,                        model.lay.offBHc(0) + 9,                        model.lay.offBHc(0) + 12,
+        model.lay.offBHc(1) + 2,             model.lay.offBHc(1) + 6,                        model.lay.offBHc(1) + 10,                       model.lay.offBHc(1) + 13,
+        model.lay.offWSq(0) + 2 * D + 5,     model.lay.offWSo(0) + D + 7,                    ms_p + 1,                                       ms_p + model.lay.d_s + 2,
+        w2 + 7,                              w2 + D * D + 2,                                 w2 + (2 * D + 3) * D + 3,                       model.lay.offWOut(2) + 5,
+        w3 + 7,                              w3 + 10 * D + 5,                                w3 + (D + 2) * D + 4,                           w3 + (2 * D) * D + 2,
+        w3 + (2 * D + hm3 / 2) * D + 3,      w3 + (2 * D + hm3 + 1) * D + 4,                 w3 + (2 * D + 2 * hm3) * D + 2,                 w3 + (2 * D + 2 * hm3 + H3 - 1) * D + 1,
+        w3 + (2 * D + 2 * hm3 + H3) * D + 2, w3 + (2 * D + 2 * hm3 + wg3) * D + 2,           w3 + (2 * D + 2 * hm3 + wg3 + hm3 - 1) * D + 5, model.lay.offWOut(3) + 9,
+        model.lay.offWUp(3) + 17,            model.lay.offWDown(3) + 23,                     model.lay.offBG(3),                             model.lay.offBG(3) + 2,
+        model.lay.offBG(3) + H3 - 1,         model.lay.offBG(3) + H3,                        model.lay.offBG(3) + H3 + hm3 - 1,
     });
 
     // L=16 M=32 (H=4, m_h=8) C=8 Fractal 3:1 Multi-Head Q2D FD check on L15
