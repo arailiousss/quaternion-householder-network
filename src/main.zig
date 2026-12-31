@@ -50,25 +50,19 @@ pub fn main(init: std.process.Init) !void {
         });
     } else if (std.mem.eql(u8, cmd, "init")) {
         const out_path = try nextArg(&args_it);
-        const d1 = qhn.ckpt.tierDims(1);
-        var D: usize = d1.D;
-        var L: usize = d1.L;
-        var M: usize = d1.M;
+        var d = qhn.ckpt.tierDims(1);
         var seed: u64 = 2026;
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--tier")) {
                 const t = try nextInt(usize, &args_it);
                 if (t < 1 or t > 4) return error.InvalidTier;
-                const dims = qhn.ckpt.tierDims(t);
-                D = dims.D;
-                L = dims.L;
-                M = dims.M;
-            } else if (std.mem.eql(u8, flag, "--d")) D = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--l")) L = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--m")) M = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--seed")) seed = try nextInt(u64, &args_it) else return error.UnknownFlag;
+                d = qhn.ckpt.tierDims(t);
+            } else if (std.mem.eql(u8, flag, "--d")) d.D = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--l")) d.L = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--m")) d.M = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--seed")) seed = try nextInt(u64, &args_it) else return error.UnknownFlag;
         }
-        var m = try qhn.cpu.CpuModel.initRandom(gpa, D, L, M, seed);
+        var m = try qhn.cpu.CpuModel.initRandom(gpa, d.D, d.L, d.M, seed);
         defer m.deinit(gpa);
         try m.saveCkpt(gpa, io, out_path, false);
-        std.debug.print("init -> {s} ({d}xL{d}xM{d}, {d} params, seed={d})\n", .{ out_path, D, L, M, m.lay.n_total, seed });
+        std.debug.print("init -> {s} ({d}xL{d}xM{d}, {d} params, seed={d})\n", .{ out_path, d.D, d.L, d.M, m.lay.n_total, seed });
     } else if (std.mem.eql(u8, cmd, "expand")) {
         var mods: [4]qhn.cpu.CpuModel = undefined;
         var loaded: usize = 0;
@@ -107,10 +101,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("eval {s} on {s} ({d} B, {s}): {d:.6} BPB\n", .{ ckpt_path, data_path, data.len, if (force_cpu) "cpu" else "gpu", bpb });
     } else if (std.mem.eql(u8, cmd, "gen")) {
         const ckpt_path = try nextArg(&args_it);
-        var prompt: []const u8 = "\n";
-        var n_bytes: usize = 64;
-        var temp: f32 = 0.0;
-        var seed: u64 = 42;
+        var prompt: []const u8, var n_bytes: usize, var temp: f32, var seed: u64 = .{ "\n", 64, 0.0, 42 };
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--prompt")) prompt = try nextArg(&args_it) else if (std.mem.eql(u8, flag, "--bytes")) n_bytes = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--temp")) temp = try nextFloat(&args_it) else if (std.mem.eql(u8, flag, "--seed")) seed = try nextInt(u64, &args_it) else return error.UnknownFlag;
         }
@@ -122,15 +113,10 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("{s}{s}\n", .{ prompt, out });
     } else if (std.mem.eql(u8, cmd, "train")) {
         if (!qhn.build_options.enable_cuda) return error.CudaDisabled;
-        const ckpt_path = try nextArg(&args_it);
-        const data_path = try nextArg(&args_it);
-        var out_path: []const u8 = ckpt_path;
-        var steps: usize = 100;
-        var B: u32 = 16;
-        var C: u32 = 128;
-        var K: u32 = 1;
-        var lr: f32 = qhn.optim.CANONICAL_LR;
-        var wd: f32 = qhn.optim.CANONICAL_WD;
+        const ckpt_path, const data_path = .{ try nextArg(&args_it), try nextArg(&args_it) };
+        var out_path, var steps: usize = .{ ckpt_path, 100 };
+        var B: u32, var C: u32, var K: u32 = .{ 16, 128, 1 };
+        var lr: f32, var wd: f32 = .{ qhn.optim.CANONICAL_LR, qhn.optim.CANONICAL_WD };
         while (args_it.next()) |flag| {
             if (std.mem.eql(u8, flag, "--out")) out_path = try nextArg(&args_it) else if (std.mem.eql(u8, flag, "--steps")) steps = try nextInt(usize, &args_it) else if (std.mem.eql(u8, flag, "--batch")) {
                 B = try nextInt(u32, &args_it);
@@ -149,10 +135,9 @@ pub fn main(init: std.process.Init) !void {
         if (data.len < KC + 1) return error.CorpusTooSmall;
         var m = try qhn.cpu.CpuModel.loadCkpt(gpa, io, ckpt_path, true);
         defer m.deinit(gpa);
-
         const tile_T: usize = @as(usize, B) * @as(usize, C);
         const T: usize = tile_T * @as(usize, K);
-        const extra_perm: usize = if (KC > 4096) (T - @as(usize, B) * 4096) * (12 + 4 * m.lay.nSparse2d() * m.lay.d_s * @sizeOf(u16)) else 0;
+        const extra_perm: usize = if (KC > 4096) (T - @as(usize, B) * 4096) * (12 + 8 * m.lay.nSparse2d() * m.lay.d_s) else 0;
         var eng = qhn.gpu.GpuEngine.init(qhn.gpu.estimatePermBytes(m.lay, B, 2) + extra_perm, qhn.gpu.estimateWorkBytes(m.lay, B, C, true));
         defer eng.deinit();
         var mod = try qhn.gpu.GpuModel.initFromCpu(gpa, &eng, &m);
@@ -161,18 +146,14 @@ pub fn main(init: std.process.Init) !void {
         _ = eng.pinPersistentInL2();
         var opt = try qhn.optim.MuonOptimizer.init(gpa, &eng, m.lay, T);
         defer opt.deinit();
-
         const d_bst = mod.allocBatchState(&eng, B);
-        const seq = try gpa.alloc(i16, T);
-        defer gpa.free(seq);
-        const tgt = try gpa.alloc(i32, T);
-        defer gpa.free(tgt);
-        const lane_pos = try gpa.alloc(usize, B);
-        defer gpa.free(lane_pos);
-        const stride = (data.len - KC - 1) / B;
-        for (0..B) |bi| lane_pos[bi] = bi * stride;
-
-        const cfg = qhn.optim.MuonConfig{ .lr = lr, .wd = wd };
+        const seq, const tgt, const lane_pos = .{ try gpa.alloc(i16, T), try gpa.alloc(i32, T), try gpa.alloc(usize, B) };
+        defer {
+            gpa.free(lane_pos);
+            gpa.free(tgt);
+            gpa.free(seq);
+        }
+        for (0..B) |bi| lane_pos[bi] = bi * ((data.len - KC - 1) / B);
         const log_every: usize = @max(@as(usize, 1), steps / 10);
         for (0..steps) |si| {
             for (0..B) |bi| {
@@ -180,22 +161,15 @@ pub fn main(init: std.process.Init) !void {
                     lane_pos[bi] = 0;
                     mod.resetLane(&eng, d_bst, B, @intCast(bi));
                 }
-                const base = lane_pos[bi];
-                for (0..K) |ki| {
-                    const off = base + ki * C;
-                    const dst = ki * tile_T + bi * C;
-                    for (0..C) |ci| {
-                        seq[dst + ci] = data[off + ci];
-                        tgt[dst + ci] = data[off + ci + 1];
-                    }
-                }
+                for (0..K) |ki| for (0..C) |ci| {
+                    seq[ki * tile_T + bi * C + ci] = data[lane_pos[bi] + ki * C + ci];
+                    tgt[ki * tile_T + bi * C + ci] = data[lane_pos[bi] + ki * C + ci + 1];
+                };
                 lane_pos[bi] += KC;
             }
             const want_log = (si == 0) or ((si + 1) % log_every == 0) or (si + 1 == steps);
-            const tel = opt.stepBatchTiles(&eng, &mod, seq, tgt, d_bst, B, C, K, cfg, want_log);
-            if (want_log) {
-                std.debug.print("step {d}/{d} | bpb={d:.4} ema={d:.4} gnorm={d:.4}\n", .{ si + 1, steps, tel.step_bpb, tel.ema_bpb, tel.grad_norm });
-            }
+            const tel = opt.stepBatchTiles(&eng, &mod, seq, tgt, d_bst, B, C, K, .{ .lr = lr, .wd = wd }, want_log);
+            if (want_log) std.debug.print("step {d}/{d} | bpb={d:.4} ema={d:.4} gnorm={d:.4}\n", .{ si + 1, steps, tel.step_bpb, tel.ema_bpb, tel.grad_norm });
         }
         eng.sync();
         mod.downloadWeights(&eng, m.W);

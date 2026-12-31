@@ -82,7 +82,8 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
             copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, db + part * qdb, db + part * qdb + qds, ds + part * qds, qds, 1.0);
             copyPairSlice(dst.W, d_bg + part * qdb, d_bg + part * qdb + qds, src_a.W, a_bg + part * qds, src_b.W, b_bg + part * qds, qds);
         }
-    } else {
+    } else if ((src_a.lay.is2d(sl) and dst.lay.is2d(dl)) or (src_a.lay.isQ2d(sl) and dst.lay.isQ2d(dl))) {
+        const is_2d = dst.lay.is2d(dl);
         const H_s = src_a.lay.nHeads();
         const H_b = dst.lay.nHeads();
         const d_hs = src_a.lay.dHead();
@@ -91,8 +92,6 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
         const m_hb = dst.lay.mHead();
         const hm_s = H_s * m_hs;
         const hm_b = H_b * m_hb;
-        const wg_s = src_a.lay.wgRows();
-        const wg_b = dst.lay.wgRows();
         const split_h = (H_b == 2 * H_s);
         std.debug.assert(if (split_h) (d_hb == d_hs and m_hb == m_hs) else (H_b == H_s));
         for (0..H_s) |h| {
@@ -102,10 +101,13 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
             const m_hb_off = if (split_h) (H_s + h) * m_hb else m_ha + m_hs;
             copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, d_ha, d_hb_off, h * d_hs, d_hs, 1.0);
             copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, db + d_ha, db + d_hb_off, ds + h * d_hs, d_hs, 1.0);
-            for ([_][2]usize{ .{ 2 * db, 2 * ds }, .{ 2 * db + hm_b, 2 * ds + hm_s }, .{ 2 * db + 2 * hm_b + wg_b, 2 * ds + 2 * hm_s + wg_s } }) |bo| {
+            for ([_][2]usize{ .{ 2 * db, 2 * ds }, .{ 2 * db + hm_b, 2 * ds + hm_s } }) |bo| {
                 copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, bo[0] + m_ha, bo[0] + m_hb_off, bo[1] + h * m_hs, m_hs, 1.0);
             }
-            copyPairSlice(dst.W, d_bg + H_b + m_ha, d_bg + H_b + m_hb_off, src_a.W, a_bg + H_s + h * m_hs, src_b.W, b_bg + H_s + h * m_hs, m_hs);
+            if (is_2d) {
+                copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + dst.lay.wgRows() + m_ha, 2 * db + 2 * hm_b + dst.lay.wgRows() + m_hb_off, 2 * ds + 2 * hm_s + src_a.lay.wgRows() + h * m_hs, m_hs, 1.0);
+                copyPairSlice(dst.W, d_bg + H_b + m_ha, d_bg + H_b + m_hb_off, src_a.W, a_bg + H_s + h * m_hs, src_b.W, b_bg + H_s + h * m_hs, m_hs);
+            }
             if (split_h) {
                 copySplitRows(dst.W, d_win, db, src_a.W, a_win, src_b.W, b_win, ds, 2 * db + 2 * hm_b + h, 2 * db + 2 * hm_b + H_s + h, 2 * ds + 2 * hm_s + h, 1, 1.0);
                 dst.W[d_bg + h] = src_a.W[a_bg + h];
@@ -123,6 +125,8 @@ fn writeBlockDiagLayer(src_a: *const cpu.CpuModel, src_b: *const cpu.CpuModel, d
                 dst.W[d_wout + (ds + r) * db + (h * d_hb + d_hs + j)] = src_b.W[src_b.lay.offWOut(sl) + r * ds + (h * d_hs + j)] * wout_scale;
             };
         }
+    } else if (dst.lay.isQ2d(dl)) {
+        for (0..dst.lay.nHeads()) |h| dst.W[d_bg + h] = 0.75;
     }
 }
 

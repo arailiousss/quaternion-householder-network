@@ -43,6 +43,16 @@ pub const KernelSuite = struct {
     q2d_bwd_slot_decay: cu.CUfunction = null,
     q2d_chunk_prep_bwd: cu.CUfunction = null,
 
+    hq2d_prep_fwd: cu.CUfunction = null,
+    hq2d_bank_sim_fwd: cu.CUfunction = null,
+    hq2d_build_Wr_fwd: cu.CUfunction = null,
+    hq2d_ro_bwd: cu.CUfunction = null,
+    hq2d_read_bwd: cu.CUfunction = null,
+    hq2d_bank_sim_bwd: cu.CUfunction = null,
+    hq2d_prep_bwd: cu.CUfunction = null,
+    hq2d_rtrl_pack_du: cu.CUfunction = null,
+    hq2d_rtrl_update_x: cu.CUfunction = null,
+
     rtrl_q1d_fused_update: cu.CUfunction = null,
     rtrl_q2d_chunk_fused: cu.CUfunction = null,
 
@@ -65,18 +75,34 @@ pub const KernelSuite = struct {
     }
 };
 
+fn allocN(arena: *cu.VramArena, comptime N: usize, cond: bool, bytes: usize) [N]cu.CUdeviceptr {
+    var out: [N]cu.CUdeviceptr = @splat(0);
+    if (cond) for (&out) |*p| {
+        p.* = arena.alloc(bytes);
+    };
+    return out;
+}
+
+const Q2Sizes = struct {
+    pc: usize,
+    ap_b: usize,
+    up_b: usize,
+    gram_b: usize,
+    em_b: usize,
+    sm_b: usize,
+    fn compute(lay: ckpt.Layout, bh_u: usize, th_u: usize, c_u: usize) Q2Sizes {
+        const mh_u = lay.mHead();
+        const pc = mh_u + c_u;
+        return .{ .pc = pc, .ap_b = bh_u * pc * mh_u * 4, .up_b = bh_u * pc * lay.dHead() * 4, .gram_b = bh_u * c_u * pc * 4, .em_b = th_u * mh_u * 4, .sm_b = th_u * mh_u * 2 };
+    }
+};
+
 pub fn estimatePermBytes(lay: ckpt.Layout, B: u32, extra_states: usize) usize {
     const b_u: usize = B;
-    const state_bytes_1 = lay.stateFloats() * @sizeOf(f32);
-    const param_bytes = lay.n_dense * 2 * @sizeOf(f32) + lay.n_decay * @sizeOf(u16) + 64;
-    const s2d_kv_tok = lay.nSparse2d() * 2 * lay.d_s * @sizeOf(u16);
-    const muon_bytes = lay.n_dense * @sizeOf(f32) + (512 + 2 * lay.D + (lay.n_dense - lay.n_decay) + 64) * @sizeOf(f32) + b_u * 4096 * (12 + 2 * s2d_kv_tok);
-    const n1d: usize = lay.n1d();
-    const n2d: usize = lay.n2d();
-    const h_u: usize = lay.nHeads();
-    const mh_u: usize = lay.mHead();
-    const rtrl_bytes = (n1d * b_u * lay.D * lay.D + n2d * h_u * mh_u * b_u * lay.D) * @sizeOf(u16) + 512;
-    return param_bytes + muon_bytes + rtrl_bytes + state_bytes_1 * (b_u + extra_states) + 48 * 1024 * 1024;
+    const param_bytes = lay.n_dense * 8 + lay.n_decay * 2 + 64;
+    const muon_bytes = lay.n_dense * 4 + (512 + 2 * lay.D + (lay.n_dense - lay.n_decay) + 64) * 4 + b_u * 4096 * (12 + 2 * lay.nSparse2d() * 4 * lay.d_s);
+    const rtrl_bytes = (lay.n1d() * b_u * lay.D * lay.D + lay.n2d() * lay.nHeads() * lay.mHead() * b_u * lay.D + lay.nQ2d() * b_u * lay.M * lay.D) * 2 + 512;
+    return param_bytes + muon_bytes + rtrl_bytes + lay.stateFloats() * 4 * (b_u + extra_states) + 48 * 1024 * 1024;
 }
 
 pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) usize {
@@ -84,37 +110,31 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const c_u: usize = C;
     const t_u: usize = b_u * c_u;
     const n_ch: usize = @max(@as(usize, 1), c_u / C_CHUNK);
-    const h_u: usize = lay.nHeads();
-    const mh_u: usize = lay.mHead();
-    const dh_u: usize = lay.dHead();
-    const bh_u: usize = b_u * h_u;
-    const th_u: usize = t_u * h_u;
-    const nch_u: usize = bh_u * n_ch;
+    const h_u, const mh_u, const dh_u = .{ lay.nHeads(), lay.mHead(), lay.dHead() };
+    const bh_u, const th_u, const nch_u = .{ b_u * h_u, t_u * h_u, b_u * h_u * n_ch };
     const n1d: usize = if (for_training) lay.n1d() else 1;
-    const n2d: usize = if (for_training) lay.n2d() else 1;
+    const n2d: usize = if (for_training) @max(@as(usize, 1), lay.n2d()) else 1;
+    const n_q2d: usize = if (lay.nQ2d() == 0) 0 else if (for_training) lay.nQ2d() else 1;
     const nff: usize = if (for_training) lay.L else 1;
-    const td_f32 = t_u * lay.D * @sizeOf(f32);
+    const td_f32 = t_u * lay.D * 4;
+    const q2 = Q2Sizes.compute(lay, bh_u, th_u, c_u);
 
-    const npj: usize = if (for_training) (2 * lay.L) else 1;
-    var bytes: usize = npj * td_f32 + (2 * lay.L + 1) * (t_u * lay.D * @sizeOf(u16) + t_u * @sizeOf(f32)) + (lay.L + 1) * t_u * lay.D * @sizeOf(u16) + nff * (td_f32 + t_u * lay.D * @sizeOf(u16) + 3 * b_u * lay.D * @sizeOf(f32)) + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * @sizeOf(u16) + lay.nSparse2d() * t_u * 2 * lay.d_s * @sizeOf(u16) * (if (for_training) @as(usize, 2) else 1) + 12 * td_f32;
-    bytes += n1d * (t_u * 3 * lay.D * @sizeOf(f32) + td_f32 + b_u * lay.D * @sizeOf(f32));
-    bytes += n2d * (3 * td_f32 + 6 * th_u * mh_u * @sizeOf(f32) + 4 * th_u * @sizeOf(f32) + nch_u * mh_u * @sizeOf(f32));
-    bytes += n2d * (2 * nch_u * 1024 * @sizeOf(f32) + nch_u * mh_u * dh_u * @sizeOf(f32)) + 3 * td_f32;
-    bytes += (bh_u + (if (n_ch > 1) nch_u else 0)) * mh_u * dh_u * @sizeOf(f32) + 2 * nch_u * 1024 * @sizeOf(f32) + t_u * (h_u + h_u * mh_u) * @sizeOf(f32) + th_u * mh_u * @sizeOf(f32);
-    bytes += t_u * lay.P * @sizeOf(f32);
-    if (for_training) {
-        const mtp_bytes = t_u * 1024 * (@sizeOf(f32) + @sizeOf(u16)) + 1024 * lay.D * (@sizeOf(u16) + @sizeOf(f32));
-        const n_ech: usize = (t_u + 127) / 128;
-        const rtrl_work = (n1d + 2) * b_u * lay.D * @sizeOf(f32) + (2 * t_u * lay.D + b_u * mh_u * lay.D) * @sizeOf(u16) + 256;
-        const bwd_bytes = n_ech * 256 * lay.D * @sizeOf(f32) + t_u * @max(lay.P, 3 * lay.D) * @sizeOf(u16) + 5 * td_f32 + 3 * th_u * mh_u * @sizeOf(f32) + rtrl_work;
-        bytes += @max(mtp_bytes, bwd_bytes);
-        const max_chunk: usize = if (lay.D >= 2048) 16 else 64;
-        const max_mat: usize = @max(lay.D * lay.D, (lay.P - 2 * lay.D) * lay.D);
-        const muon_work = max_chunk * max_mat * 8 + max_chunk * 64 + 1024;
-        bytes = @max(bytes, muon_work);
-    } else {
-        bytes += t_u * 256 * @sizeOf(f32);
+    var bytes: usize = (if (for_training) 2 * lay.L else 1) * td_f32 + (2 * lay.L + 1) * (t_u * lay.D * 2 + t_u * 4) + (lay.L + 1) * t_u * lay.D * 2 + nff * (td_f32 + t_u * lay.D * 2 + 12 * b_u * lay.D) + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * 2 + lay.nSparse2d() * t_u * 4 * lay.d_s * (if (for_training) @as(usize, 2) else 1) + 12 * td_f32;
+    bytes += n1d * (12 * t_u * lay.D + td_f32 + 4 * b_u * lay.D);
+    bytes += n2d * (3 * td_f32 + 24 * th_u * mh_u + 16 * th_u + 4 * nch_u * mh_u + 8192 * nch_u + 4 * nch_u * mh_u * dh_u) + 3 * td_f32;
+    if (n_q2d > 0) {
+        bytes += n_q2d * (2 * td_f32 + 4 * th_u * mh_u + 16 * th_u + q2.ap_b + q2.up_b + q2.gram_b + 2 * q2.em_b + 2 * q2.sm_b + 2 * th_u) + 2 * q2.gram_b + td_f32;
+        if (for_training) bytes += 3 * q2.gram_b + q2.ap_b + q2.up_b + 8 * th_u * mh_u + q2.em_b + 8 * th_u + 2 * bh_u * mh_u * dh_u;
     }
+    bytes += 4 * (bh_u + (if (n_ch > 1) nch_u else 0)) * mh_u * dh_u + 8192 * nch_u + 4 * t_u * (h_u + h_u * mh_u) + 4 * th_u * mh_u + 4 * t_u * @max(lay.P, lay.P_q2d);
+    if (for_training) {
+        const mtp_bytes = t_u * 1024 * 6 + 1024 * lay.D * 6;
+        const rtrl_work = 4 * (n1d + 2) * b_u * lay.D + 2 * (2 * t_u * lay.D + b_u * mh_u * lay.D) + 256;
+        const bwd_bytes = ((t_u + 127) / 128) * 1024 * lay.D + 2 * t_u * @max(lay.P, 3 * lay.D) + 5 * td_f32 + 12 * th_u * mh_u + rtrl_work;
+        const max_chunk: usize = if (lay.D >= 2048) 16 else 64;
+        const muon_work = max_chunk * @max(lay.D * lay.D, (lay.P - 2 * lay.D) * lay.D) * 8 + max_chunk * 64 + 1024;
+        bytes = @max(bytes + @max(mtp_bytes, bwd_bytes), muon_work);
+    } else bytes += t_u * 1024;
     return bytes + 48 * 1024 * 1024;
 }
 
@@ -308,12 +328,9 @@ pub const CpuEngram = struct {
         self.max_u = @min(lay.sTotalRows(), t_step * 8);
         self.scratch_u32 = gpa.alloc(u32, t_step * 16 + self.max_u * 2 + 1) catch @panic("CpuEngram scratch OOM");
         const elems = lay.nSparse2d() * t_step * 2 * lay.d_s;
-        var p1: ?*anyopaque = null;
-        var p2: ?*anyopaque = null;
+        var p1: ?*anyopaque, var p2: ?*anyopaque = .{ null, null };
         if (cu.cuMemAllocHost_v2(&p1, elems * 2) == 0 and cu.cuMemAllocHost_v2(&p2, elems * 2) == 0) {
-            self.kv_stage = @as([*]u16, @ptrCast(@alignCast(p1.?)))[0..elems];
-            self.dkv_stage = @as([*]u16, @ptrCast(@alignCast(p2.?)))[0..elems];
-            self.stage_pinned = true;
+            self.kv_stage, self.dkv_stage, self.stage_pinned = .{ @as([*]u16, @ptrCast(@alignCast(p1.?)))[0..elems], @as([*]u16, @ptrCast(@alignCast(p2.?)))[0..elems], true };
         } else {
             if (p1 != null) _ = cu.cuMemFreeHost(p1);
             if (p2 != null) _ = cu.cuMemFreeHost(p2);
@@ -351,16 +368,12 @@ pub const CpuEngram = struct {
     fn gatherLoop(comptime W: comptime_int, c: anytype, tk0: usize, tk1: usize) void {
         const half: @Vector(W, f32) = @splat(0.5);
         for (tk0..tk1) |tk| {
-            const si = tk / c.sub;
-            const part = tk - si * c.sub;
-            const t0 = (part * c.ts) / c.sub;
-            const t1 = ((part + 1) * c.ts) / c.sub;
-            const ms_b = c.ms[si * c.sr * c.re ..];
-            const kv_b = c.kv[si * c.ts * c.re ..];
+            const si, const part = .{ tk / c.sub, tk % c.sub };
+            const t0, const t1 = .{ (part * c.ts) / c.sub, ((part + 1) * c.ts) / c.sub };
+            const ms_b, const kv_b = .{ c.ms[si * c.sr * c.re ..], c.kv[si * c.ts * c.re ..] };
             for (t0..t1) |t| {
                 if (t + 2 < t1) inline for (0..4) |bk| @prefetch(&ms_b[@as(usize, c.tr[(t + 2) * 8 + bk]) * c.re], .{ .rw = .read, .locality = 1 });
-                const tr = c.tr[t * 8 ..][0..8];
-                const dst = kv_b[t * c.re ..];
+                const tr, const dst = .{ c.tr[t * 8 ..][0..8], kv_b[t * c.re ..] };
                 var j: usize = 0;
                 while (j < c.re) : (j += W) {
                     var s: @Vector(W, f32) = @splat(0.0);
@@ -376,24 +389,18 @@ pub const CpuEngram = struct {
 
     fn hashLaneWorker(c: anytype, b0: usize, b1: usize, _: *f64) void {
         for (b0..b1) |bi| {
-            var win = c.ws.wins[bi];
-            var wlen = c.ws.wlens[bi];
-            const ep = &c.ws.eps[bi];
-            for (0..c.K) |ki| {
-                const base = (ki * c.B + bi) * c.C;
-                for (0..c.C) |ci| {
-                    const t = base + ci;
-                    const s = c.seq[t];
-                    const b_val: u8 = if (s >= 0 and s < 256) @intCast(s) else 0;
-                    const prev_w = win;
-                    const prev_l = wlen;
-                    win = (win << 8) | @as(u64, b_val);
-                    wlen = @min(wlen + 1, 8);
-                    const hits = ep.stepWriteRead(prev_w, prev_l, win, wlen, b_val);
-                    inline for (0..quat.S2D_BANKS) |bk| c.tr[t * 8 + bk] = quat.hashByteSuffix(win, quat.S2D_LENS[bk], quat.S2D_SEEDS[bk], c.s_mask);
-                    inline for (0..quat.EP_BANKS) |bk| c.tr[t * 8 + 4 + bk] = if (hits[bk] != 0xFFFF) (c.sr_u32 + @as(u32, hits[bk])) else 0xFFFF_FFFF;
-                }
-            }
+            var win, var wlen, const ep = .{ c.ws.wins[bi], c.ws.wlens[bi], &c.ws.eps[bi] };
+            for (0..c.K) |ki| for (0..c.C) |ci| {
+                const t = (ki * c.B + bi) * c.C + ci;
+                const s = c.seq[t];
+                const b_val: u8 = if (s >= 0 and s < 256) @intCast(s) else 0;
+                const prev_w, const prev_l = .{ win, wlen };
+                win = (win << 8) | @as(u64, b_val);
+                wlen = @min(wlen + 1, 8);
+                const hits = ep.stepWriteRead(prev_w, prev_l, win, wlen, b_val);
+                inline for (0..quat.S2D_BANKS) |bk| c.tr[t * 8 + bk] = quat.hashByteSuffix(win, quat.S2D_LENS[bk], quat.S2D_SEEDS[bk], c.s_mask);
+                inline for (0..quat.EP_BANKS) |bk| c.tr[t * 8 + 4 + bk] = if (hits[bk] != 0xFFFF) (c.sr_u32 + @as(u32, hits[bk])) else 0xFFFF_FFFF;
+            };
             c.ws.wins[bi] = win;
             c.ws.wlens[bi] = wlen;
         }
@@ -403,27 +410,23 @@ pub const CpuEngram = struct {
         const n_s2d = lay.nSparse2d();
         if (n_s2d == 0) return;
         const t_step: usize = @as(usize, B) * @as(usize, C) * @as(usize, K);
-        const s_mask: u32 = @intCast(lay.s_rows - 1);
-        const s_rows_u32: u32 = @intCast(lay.s_rows);
+        const s_mask: u32, const s_rows_u32: u32 = .{ @intCast(lay.s_rows - 1), @intCast(lay.s_rows) };
         const ws = self.getWinSlot(gpa, d_state, B, false);
         self.ensureScratch(gpa, lay, t_step);
         const sl = self.csrSlices();
-        var dummy_h: [16]f64 = @splat(0.0);
-        runParallel(B, t_step * 64, hashLaneWorker, .{ .ws = ws, .seq = seq, .tr = sl.tr, .B = @as(usize, B), .C = @as(usize, C), .K = @as(usize, K), .s_mask = s_mask, .sr_u32 = s_rows_u32 }, &dummy_h);
+        var dummy: [16]f64 = @splat(0.0);
+        runParallel(B, t_step * 64, hashLaneWorker, .{ .ws = ws, .seq = seq, .tr = sl.tr, .B = @as(usize, B), .C = @as(usize, C), .K = @as(usize, K), .s_mask = s_mask, .sr_u32 = s_rows_u32 }, &dummy);
         if (build_csr) {
             var nu: usize = 0;
-            for (sl.tr[0 .. t_step * 8]) |r| {
-                if (r == 0xFFFF_FFFF) continue;
+            for (sl.tr[0 .. t_step * 8]) |r| if (r != 0xFFFF_FFFF) {
                 var u = self.row_to_slot[r];
                 if (u == 0xFFFF_FFFF) {
                     u = @intCast(nu);
-                    self.row_to_slot[r] = u;
-                    sl.ur[nu] = r;
-                    sl.off[nu] = 0;
+                    self.row_to_slot[r], sl.ur[nu], sl.off[nu] = .{ u, r, 0 };
                     nu += 1;
                 }
                 sl.off[u] += 1;
-            }
+            };
             var sum: u32 = 0;
             for (0..nu) |u| {
                 const cnt = sl.off[u];
@@ -447,7 +450,6 @@ pub const CpuEngram = struct {
             }
             self.n_uniq = nu;
         }
-        var dummy: [16]f64 = @splat(0.0);
         const sub: usize = if (n_s2d <= 8 and t_step >= 1024) 2 else 1;
         runParallel(n_s2d * sub, t_step * 2 * lay.d_s, gatherWorker, .{ .ms = self.ms_f32, .tr = sl.tr, .kv = self.kv_stage, .sr = lay.sTotalRows(), .re = 2 * lay.d_s, .ts = t_step, .sub = sub }, &dummy);
     }
@@ -458,22 +460,16 @@ pub const CpuEngram = struct {
     fn resolventLoop(comptime W: comptime_int, c: anytype, tk0: usize, tk1: usize) f64 {
         var g_buf: [4096]f32 = undefined;
         const g_row = g_buf[0..c.re];
-        const inv_v: @Vector(W, f32) = @splat(c.inv_t);
-        const inv_re: f32 = 1.0 / @as(f32, @floatFromInt(c.re));
+        const inv_v: @Vector(W, f32), const inv_re: f32 = .{ @splat(c.inv_t), 1.0 / @as(f32, @floatFromInt(c.re)) };
         var tot_sq: f64 = 0.0;
         for (tk0..tk1) |tk| {
-            const si = tk / c.sub;
-            const part = tk - si * c.sub;
-            const r0 = (part * c.ur.len) / c.sub;
-            const r1 = ((part + 1) * c.ur.len) / c.sub;
-            const ms_b = c.ms[si * c.sr * c.re ..];
-            const vs_b = c.vs[si * c.sr ..];
-            const dkv_b = c.dkv[si * c.ts * c.re ..];
+            const si, const part = .{ tk / c.sub, tk % c.sub };
+            const r0, const r1 = .{ (part * c.ur.len) / c.sub, ((part + 1) * c.ur.len) / c.sub };
+            const ms_b, const vs_b, const dkv_b = .{ c.ms[si * c.sr * c.re ..], c.vs[si * c.sr ..], c.dkv[si * c.ts * c.re ..] };
             for (r0..r1) |u| {
                 const row = c.ur[u];
                 if (u + 2 < r1) @prefetch(&ms_b[@as(usize, c.ur[u + 2]) * c.re], .{ .rw = .write, .locality = 1 });
-                const p0 = c.off[u];
-                const p1 = c.off[u + 1];
+                const p0, const p1 = .{ c.off[u], c.off[u + 1] };
                 const s0 = dkv_b[@as(usize, c.tok[p0]) * c.re ..];
                 var j: usize = 0;
                 while (j < c.re) : (j += W) g_row[j..][0..W].* = bf16ToF32Vec(W, s0[j..][0..W].*);
@@ -552,11 +548,12 @@ pub const GpuModel = struct {
     engram: CpuEngram = .{},
     // Optional logits capture buffer (`T * 256 * f32`) for S_5 / MQAR evaluation.
     out_scores_capture: cu.CUdeviceptr = 0,
-    // Exact Zero-Noise RTRL (`Z_1D` [n1d, B, D, D] + real `Z_2D` [n2d, H, B, m_h, D], C = infinity).
+    // Exact Zero-Noise RTRL (`Z_1D` [n1d, B, D, D] + real `Z_2D` [n2d, H, B, m_h, D] + `X_q2d` [nQ2d, B, M, D], C = infinity).
     use_rtrl: bool = false,
     rtrl_b_cap: u32 = 0,
     d_rtrl_z1d: cu.CUdeviceptr = 0,
     d_rtrl_z2d: cu.CUdeviceptr = 0,
+    d_rtrl_xq2d: cu.CUdeviceptr = 0,
 
     pub fn initFromHost(gpa: std.mem.Allocator, eng: *GpuEngine, lay: ckpt.Layout, opt_step: u64, host_W: []const f32) !GpuModel {
         std.debug.assert(host_W.len == lay.n_total);
@@ -639,11 +636,12 @@ pub const GpuModel = struct {
         };
     }
 
-    fn rtrlBytes(self: *const GpuModel, B: u32) struct { z1: usize, z2: usize } {
+    fn rtrlBytes(self: *const GpuModel, B: u32) struct { z1: usize, z2: usize, xq: usize } {
         const b_u: usize = B;
         return .{
             .z1 = self.lay.n1d() * b_u * self.lay.D * self.lay.D * @sizeOf(u16),
             .z2 = self.lay.n2d() * self.lay.nHeads() * b_u * self.lay.mHead() * self.lay.D * @sizeOf(u16),
+            .xq = self.lay.nQ2d() * b_u * self.lay.M * self.lay.D * @sizeOf(u16),
         };
     }
 
@@ -655,6 +653,7 @@ pub const GpuModel = struct {
         const sz = self.rtrlBytes(B);
         self.d_rtrl_z1d = eng.perm_arena.alloc(sz.z1);
         self.d_rtrl_z2d = eng.perm_arena.alloc(sz.z2);
+        self.d_rtrl_xq2d = if (sz.xq > 0) eng.perm_arena.alloc(sz.xq) else 0;
         self.rtrl_b_cap = B;
         self.use_rtrl = true;
         self.zeroRtrlState(eng);
@@ -666,19 +665,22 @@ pub const GpuModel = struct {
         const sz = self.rtrlBytes(self.rtrl_b_cap);
         cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d, 0, sz.z1, eng.stream), "z rtrl1d");
         cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z2d, 0, sz.z2, eng.stream), "z rtrl2d");
+        if (sz.xq > 0) cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_xq2d, 0, sz.xq, eng.stream), "z rtrlq2d");
     }
 
     pub fn resetLane(self: *GpuModel, eng: *const GpuEngine, d_batch_state: cu.CUdeviceptr, B: u32, lane: u32) void {
-        const b_u: usize = B;
-        const ln: usize = lane;
-        const h_u: usize = self.lay.nHeads();
-        const mh_u: usize = self.lay.mHead();
+        const b_u: usize, const ln: usize, const h_u: usize, const mh_u: usize = .{ B, lane, self.lay.nHeads(), self.lay.mHead() };
         const mhdh = mh_u * self.lay.dHead();
         for (0..self.lay.L) |l| {
             const base_st = self.lay.offState(l) * b_u;
             if (self.lay.is1d(l)) {
                 cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (base_st + ln * self.lay.D) * 4, 0, self.lay.D, eng.stream), "rst st1d");
-            } else for (0..h_u) |h| cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (base_st + (h * b_u + ln) * mhdh) * 4, 0, mhdh, eng.stream), "rst st2d");
+            } else if (self.lay.is2d(l)) {
+                for (0..h_u) |h| cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (base_st + (h * b_u + ln) * mhdh) * 4, 0, mhdh, eng.stream), "rst st2d");
+            } else {
+                const qsf = self.lay.q2dStateFloats();
+                cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (base_st + ln * qsf) * 4, 0, qsf, eng.stream), "rst stq2d");
+            }
             cu.checkCu(cu.cuMemsetD32Async(d_batch_state + (self.lay.offFirState(l) * b_u + ln * 3 * self.lay.D) * 4, 0, 3 * self.lay.D, eng.stream), "rst sfir");
         }
         if (self.lay.nSparse2d() > 0) {
@@ -688,10 +690,10 @@ pub const GpuModel = struct {
             ws.eps[ln].reset();
         }
         if (self.use_rtrl and B == self.rtrl_b_cap) {
-            const dd = self.lay.D * self.lay.D;
-            const z2_one = mh_u * self.lay.D;
+            const dd, const z2_one = .{ self.lay.D * self.lay.D, mh_u * self.lay.D };
             for (0..self.lay.n1d()) |i| cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z1d + (i * b_u + ln) * dd * 2, 0, dd * 2, eng.stream), "rst z1d");
             for (0..self.lay.n2d()) |i| for (0..h_u) |h| cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_z2d + ((i * h_u + h) * b_u + ln) * z2_one * 2, 0, z2_one * 2, eng.stream), "rst z2d");
+            for (0..self.lay.nQ2d()) |i| for (0..h_u) |h| cu.checkCu(cu.cuMemsetD8Async(self.d_rtrl_xq2d + ((i * h_u + h) * b_u + ln) * z2_one * 2, 0, z2_one * 2, eng.stream), "rst xq2d");
         }
     }
 
@@ -705,123 +707,95 @@ pub const GpuModel = struct {
         return self.d_grad_f32 + off * @sizeOf(f32);
     }
 
+    inline fn bf16Gemm(eng: *const GpuEngine, opA: c_int, opB: c_int, m: u32, n: u32, k: u32, a: cu.CUdeviceptr, b: cu.CUdeviceptr, beta: f32, c: cu.CUdeviceptr, typeC: c_int) void {
+        cu.gemmRowMajor(eng.blas, opA, opB, m, n, k, 1.0, a, cu.CUDA_R_16BF, b, cu.CUDA_R_16BF, beta, c, typeC);
+    }
+    inline fn q2Gemm(eng: *const GpuEngine, opA: c_int, opB: c_int, m: u32, n: u32, k: u32, a: cu.CUdeviceptr, sa: usize, b: cu.CUdeviceptr, sb: usize, beta: f32, c: cu.CUdeviceptr, sc: usize, bh: u32) void {
+        cu.gemmStridedBatchedRowMajorBF16Fast(eng.blas, opA, opB, m, n, k, 1.0, a, sa, b, sb, beta, c, sc, bh);
+    }
+
     pub fn forwardBackwardBatch(self: *GpuModel, eng: *GpuEngine, seq: []const i16, tgt: []const i32, d_batch_state: cu.CUdeviceptr, B: u32, C: u32, do_backward: bool, host_loss_out: []f32) void {
         const t_u: usize = @as(usize, B) * @as(usize, C);
         std.debug.assert(seq.len == t_u and tgt.len == t_u and host_loss_out.len == t_u);
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
 
-        const n_s2d = self.lay.nSparse2d();
-        const blk_stride = t_u * 2 * self.lay.d_s;
-        const kv_bytes = n_s2d * blk_stride * @sizeOf(u16);
-        const d_seq = eng.work_arena.alloc(t_u * @sizeOf(i16));
-        const d_tgt = eng.work_arena.alloc(t_u * @sizeOf(i32));
-        const d_loss = eng.work_arena.alloc(t_u * @sizeOf(f32));
-        const d_s2d_kv = if (kv_bytes > 0) eng.work_arena.alloc(kv_bytes) else 0;
-        const d_s2d_dkv = if (do_backward and kv_bytes > 0) eng.work_arena.alloc(kv_bytes) else 0;
+        const n_s2d, const blk_stride = .{ self.lay.nSparse2d(), t_u * 2 * self.lay.d_s };
+        const kv_bytes = n_s2d * blk_stride * 2;
+        const d_seq, const d_tgt, const d_loss = .{ eng.work_arena.alloc(t_u * 2), eng.work_arena.alloc(t_u * 4), eng.work_arena.alloc(t_u * 4) };
+        const d_s2d_kv, const d_s2d_dkv = .{ allocN(&eng.work_arena, 1, kv_bytes > 0, kv_bytes)[0], allocN(&eng.work_arena, 1, do_backward and kv_bytes > 0, kv_bytes)[0] };
         if (n_s2d > 0) {
             self.engram.prepareGather(self.gpa, self.lay, d_batch_state, seq, B, C, 1, false);
             cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_s2d_kv, self.engram.kv_stage.ptr, kv_bytes, eng.stream), "up s2d kv");
         }
-        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_seq, seq.ptr, t_u * @sizeOf(i16), eng.stream), "up seq");
-        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_tgt, tgt.ptr, t_u * @sizeOf(i32), eng.stream), "up tgt");
+        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_seq, seq.ptr, t_u * 2, eng.stream), "up seq");
+        cu.checkCu(cu.cuMemcpyHtoDAsync_v2(d_tgt, tgt.ptr, t_u * 4, eng.stream), "up tgt");
 
         self.enqueueForwardBackwardDevice(eng, d_seq, d_tgt, d_s2d_kv, d_s2d_dkv, blk_stride, d_batch_state, B, C, do_backward, true, d_loss);
-        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(host_loss_out.ptr, d_loss, t_u * @sizeOf(f32), eng.stream), "dl loss");
+        cu.checkCu(cu.cuMemcpyDtoHAsync_v2(host_loss_out.ptr, d_loss, t_u * 4, eng.stream), "dl loss");
         if (do_backward and n_s2d > 0) cu.checkCu(cu.cuMemcpyDtoHAsync_v2(self.engram.dkv_stage.ptr, d_s2d_dkv, kv_bytes, eng.stream), "dl s2d dkv");
         eng.sync();
         if (do_backward and n_s2d > 0) self.engram.accumGradDense(self.gpa, self.lay, t_u);
     }
 
     pub fn enqueueForwardBackwardDevice(self: *const GpuModel, eng: *GpuEngine, d_seq: cu.CUdeviceptr, d_tgt: cu.CUdeviceptr, d_s2d_kv: cu.CUdeviceptr, d_s2d_dkv: cu.CUdeviceptr, s2d_blk_stride_elems: usize, d_batch_state: cu.CUdeviceptr, B: u32, C: u32, do_backward: bool, accum_grad: bool, d_loss_out: cu.CUdeviceptr) void {
-        const d_u = self.lay.D;
-        const l_u = self.lay.L;
-        const p_u = self.lay.P;
-        const mh_u = self.lay.mHead();
-        const dh_u = self.lay.dHead();
-        const D: u32 = @intCast(d_u);
-        const P: u32 = @intCast(p_u);
-        const H: u32 = @intCast(self.lay.nHeads());
-        const m_h: u32 = @intCast(mh_u);
-        const d_h: u32 = @intCast(dh_u);
-        const qd: u32 = D >> 2;
-        const qd_h: u32 = d_h >> 2;
-        const n_ch: u32 = C / C_CHUNK;
-        const B_h: u32 = B * H;
-        const NC_h: u32 = B_h * n_ch;
-        const T: u32 = B * C;
-        const T_h: u32 = B_h * C;
-        const c1d_ntc: u32 = (C + 31) / 32;
+        const d_u, const l_u, const p_u = .{ self.lay.D, self.lay.L, self.lay.P };
+        const mh_u, const dh_u, const p_q2d_u = .{ self.lay.mHead(), self.lay.dHead(), self.lay.P_q2d };
+        const D: u32, const P: u32, const P_q2d: u32, const H: u32 = .{ @intCast(d_u), @intCast(p_u), @intCast(p_q2d_u), @intCast(self.lay.nHeads()) };
+        const m_h: u32, const d_h: u32, const qd: u32, const qd_h: u32 = .{ @intCast(mh_u), @intCast(dh_u), D >> 2, @as(u32, @intCast(dh_u)) >> 2 };
+        const n_ch: u32, const B_h: u32, const T: u32, const c1d_ntc: u32 = .{ C / C_CHUNK, B * H, B * C, (C + 31) / 32 };
+        const NC_h: u32, const T_h: u32 = .{ B_h * n_ch, B_h * C };
         std.debug.assert(D >= 16 and (D % 16) == 0 and m_h >= 1 and m_h <= 128 and d_h >= 4 and (d_h % 4) == 0 and C >= C_CHUNK and (C % C_CHUNK) == 0);
 
-        const t_u: usize = T;
-        const th_u: usize = T_h;
-        const b_u: usize = B;
-        const bh_u: usize = B_h;
-        const nch_u: usize = NC_h;
+        const t_u: usize, const th_u: usize, const b_u: usize, const bh_u: usize, const nch_u: usize = .{ T, T_h, B, B_h, NC_h };
         const n1d: usize = if (do_backward) self.lay.n1d() else 1;
-        const n2d: usize = if (do_backward) self.lay.n2d() else 1;
-        const nff: usize = if (do_backward) l_u else 1;
-        const n_s2d: usize = @max(@as(usize, 1), self.lay.nSparse2d());
+        const n2d: usize = if (do_backward) @max(@as(usize, 1), self.lay.n2d()) else 1;
+        const has_q2d = self.lay.nQ2d() > 0;
+        const n_q2d: usize = if (!has_q2d) 0 else if (do_backward) self.lay.nQ2d() else 1;
+        const q2d_hf: u32, const q2d_sf: u32 = .{ @intCast(self.lay.q2dHeadFloats()), @intCast(self.lay.q2dStateFloats()) };
+        const q2 = Q2Sizes.compute(self.lay, bh_u, th_u, C);
+        const Q2_PC: u32, const q2_sim_blk: u32 = .{ @intCast(q2.pc), if (m_h <= 32) 32 else 128 };
+        const nff: usize, const n_s2d: usize = .{ if (do_backward) l_u else 1, @max(@as(usize, 1), self.lay.nSparse2d()) };
         const d_s: u32 = @intCast(self.lay.d_s);
         const qds: u32 = d_s >> 2;
-        const tds_bf16 = t_u * self.lay.d_s * @sizeOf(u16);
-        const s2d_blk_bytes = s2d_blk_stride_elems * @sizeOf(u16);
-        const td_f32 = t_u * d_u * @sizeOf(f32);
-        const td_bf16 = t_u * d_u * @sizeOf(u16);
-        const tmh_f32 = th_u * mh_u * @sizeOf(f32);
-        const t_f32 = t_u * @sizeOf(f32);
-        const th_f32 = th_u * @sizeOf(f32);
-        const mhdh_bytes = mh_u * dh_u * @sizeOf(f32);
-        const bd_bytes = b_u * d_u * @sizeOf(f32);
-        const nch_mat = nch_u * 1024 * @sizeOf(f32);
-        const nch_md = nch_u * mhdh_bytes;
+        const tds_bf16, const s2d_blk_bytes = .{ t_u * self.lay.d_s * 2, s2d_blk_stride_elems * 2 };
+        const td_f32, const td_bf16, const tmh_f32 = .{ t_u * d_u * 4, t_u * d_u * 2, th_u * mh_u * 4 };
+        const t_f32, const th_f32, const mhdh_bytes, const bd_bytes = .{ t_u * 4, th_u * 4, mh_u * dh_u * 4, b_u * d_u * 4 };
+        const nch_mat, const nch_md = .{ nch_u * 1024 * 4, nch_u * mhdh_bytes };
 
         const mark = eng.work_arena.mark();
         defer eng.work_arena.resetTo(mark);
 
-        // Forward buffers (Reversible FP32 `4`-stream token-interleaved SO(4) mHC + 1:1 FP32 `d_proj_all`)
-        const d_X4 = eng.work_arena.alloc(4 * td_f32);
-        const d_proj_all = eng.work_arena.alloc((if (do_backward) (2 * l_u) else 1) * td_f32);
-        const d_Xn = eng.work_arena.alloc((2 * l_u + 1) * td_bf16);
-        const d_Xfir = eng.work_arena.alloc(nff * td_bf16);
-        const d_fir_prev = eng.work_arena.alloc(nff * 3 * bd_bytes);
-        const d_rstd = eng.work_arena.alloc((2 * l_u + 1) * t_f32);
-        const d_X_final = eng.work_arena.alloc(td_f32);
-        const d_ff_gu = eng.work_arena.alloc(nff * 2 * td_bf16);
-        const d_ff_h = eng.work_arena.alloc(td_bf16);
-        const d_s2d_q = eng.work_arena.alloc((if (do_backward) n_s2d else 1) * tds_bf16);
-        const d_P_tmp = eng.work_arena.alloc(t_u * p_u * @sizeOf(f32));
-        const d_Y_bf16 = eng.work_arena.alloc(l_u * td_bf16);
-        const d_proj = eng.work_arena.alloc(td_f32);
+        const d_X4, const d_proj_all = .{ eng.work_arena.alloc(4 * td_f32), eng.work_arena.alloc((if (do_backward) (2 * l_u) else 1) * td_f32) };
+        const d_Xn, const d_Xfir, const d_fir_prev, const d_rstd = .{ eng.work_arena.alloc((2 * l_u + 1) * td_bf16), eng.work_arena.alloc(nff * td_bf16), eng.work_arena.alloc(nff * 3 * bd_bytes), eng.work_arena.alloc((2 * l_u + 1) * t_f32) };
+        const d_X_final, const d_proj = allocN(&eng.work_arena, 2, true, td_f32);
+        const d_ff_gu, const d_ff_h = .{ eng.work_arena.alloc(nff * 2 * td_bf16), eng.work_arena.alloc(td_bf16) };
+        const d_s2d_q, const d_P_tmp, const d_Y_bf16 = .{ eng.work_arena.alloc((if (do_backward) n_s2d else 1) * tds_bf16), eng.work_arena.alloc(t_u * @max(p_u, p_q2d_u) * 4), eng.work_arena.alloc(l_u * td_bf16) };
+        const d_UG_1d, const d_H1d_f32, const d_h1d_init = .{ eng.work_arena.alloc(n1d * t_u * 3 * d_u * 4), eng.work_arena.alloc(n1d * td_f32), eng.work_arena.alloc(n1d * bd_bytes) };
+        const q1d_grid: u32, const q1d_blk: u32 = .{ (qd + 31) / 32, @as(u32, @min(c1d_ntc, 8)) * 32 };
 
-        // 1D Cayley buffers
-        const d_UG_1d = eng.work_arena.alloc(n1d * t_u * 3 * d_u * @sizeOf(f32));
-        const d_H1d_f32 = eng.work_arena.alloc(n1d * td_f32);
-        const d_h1d_init = eng.work_arena.alloc(n1d * bd_bytes);
-        const q1d_grid: u32 = (qd + 31) / 32;
-        const q1d_blk: u32 = @as(u32, @min(c1d_ntc, 8)) * 32;
-
-        // 2D Multi-Head Compact WY buffers (head-major `bh = h * B + b`; `d_DU_pair` + `d_dB` double as fwd scratch)
-        const d_Z_2d = eng.work_arena.alloc(n2d * td_f32);
-        const d_Y2d_raw = eng.work_arena.alloc(n2d * td_f32);
-        const d_A = eng.work_arena.alloc(n2d * tmh_f32);
-        const d_Q = eng.work_arena.alloc(n2d * tmh_f32);
+        const d_Z_2d, const d_Y2d_raw, const d_W_eff = allocN(&eng.work_arena, 3, true, n2d * td_f32);
+        const d_A, const d_Q, const d_A_end, const d_d_2d = allocN(&eng.work_arena, 4, true, n2d * tmh_f32);
         const d_QA_init = eng.work_arena.alloc(n2d * 2 * tmh_f32);
-        const d_A_end = eng.work_arena.alloc(n2d * tmh_f32);
-        const d_a_rs = eng.work_arena.alloc(n2d * th_f32);
-        const d_q_rs = eng.work_arena.alloc(n2d * th_f32);
-        const d_d_2d = eng.work_arena.alloc(n2d * tmh_f32);
-        const d_G_end = eng.work_arena.alloc(n2d * nch_u * mh_u * @sizeOf(f32));
-        const d_g_2d = eng.work_arena.alloc(n2d * th_f32);
-        const d_bt = eng.work_arena.alloc(n2d * th_f32);
-        const d_TiL = eng.work_arena.alloc(n2d * nch_mat);
-        const d_QA = eng.work_arena.alloc(n2d * nch_mat);
+        const d_a_rs, const d_q_rs, const d_g_2d, const d_bt = allocN(&eng.work_arena, 4, true, n2d * th_f32);
+        const d_G_end = eng.work_arena.alloc(n2d * nch_u * mh_u * 4);
+        const d_TiL, const d_QA = allocN(&eng.work_arena, 2, true, n2d * nch_mat);
         const d_Hh = eng.work_arena.alloc(n2d * nch_md);
-        const d_W_eff = eng.work_arena.alloc(n2d * td_f32);
-        const d_DU_pair = eng.work_arena.alloc(2 * td_f32);
-        const d_dB = eng.work_arena.alloc(td_f32);
-        const d_dH0_2d = if (do_backward) eng.work_arena.alloc(bh_u * mhdh_bytes) else 0;
+        const d_DU_pair, const d_dB = .{ eng.work_arena.alloc(2 * td_f32), eng.work_arena.alloc(td_f32) };
+        const d_dH0_2d = allocN(&eng.work_arena, 1, do_backward, bh_u * mhdh_bytes)[0];
+
+        // Multi-Head In-Place Scalar-Erosion Gated Quadratic 2D Householder buffers (`Q2D`, head-major `bh = h*B+b`)
+        const q2_on = n_q2d > 0;
+        const d_Q2_Q = allocN(&eng.work_arena, 1, q2_on, n_q2d * tmh_f32)[0];
+        const d_Q2_qrs, const d_Q2_ars, const d_Q2_g, const d_Q2_beta = allocN(&eng.work_arena, 4, q2_on, n_q2d * th_f32);
+        const d_Q2_Ap, const d_Q2_Up = .{ allocN(&eng.work_arena, 1, q2_on, n_q2d * q2.ap_b)[0], allocN(&eng.work_arena, 1, q2_on, n_q2d * q2.up_b)[0] };
+        const d_Q2_Z, const d_Q2_Yraw = allocN(&eng.work_arena, 2, q2_on, n_q2d * td_f32);
+        const d_Q2_AA = allocN(&eng.work_arena, 1, q2_on, n_q2d * q2.gram_b)[0];
+        const d_Q2_ep, const d_Q2_eo = allocN(&eng.work_arena, 2, q2_on, n_q2d * q2.em_b);
+        const d_Q2_sp, const d_Q2_so = allocN(&eng.work_arena, 2, q2_on, n_q2d * q2.sm_b);
+        const d_Q2_wr = allocN(&eng.work_arena, 1, q2_on, n_q2d * th_u * 2)[0];
+        const d_Q2_QA, const d_Q2_Wr = allocN(&eng.work_arena, 2, q2_on, q2.gram_b);
+        const d_Q2_Yh = allocN(&eng.work_arena, 1, q2_on, td_f32)[0];
 
         // 1. Embed -> 4 FP32 streams + fused pre(0) RMSNorm
         cu.launch(eng.k.mhc_embed_pre0_fwd_bf16, .{ (T + 3) / 4, 1, 1 }, 128, eng.stream, .{ self.ptrWF32(self.lay.offE()), d_seq, self.ptrWF32(self.lay.offBHc(0)), d_X4, d_Xn, d_rstd, T, D }, "mhc_emb0");
@@ -846,7 +820,7 @@ pub const GpuModel = struct {
                 if (do_backward) cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_h1d_init + idx1 * bd_bytes, d_st_l, bd_bytes, eng.stream), "q1d_sv_hi");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 3 * D, D, 1.0, d_Xfir_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_UG_l, cu.CUDA_R_32F);
                 cu.launch(eng.k.quat_1d_fwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_l, self.ptrWF32(self.lay.offBG(l)), d_st_l, d_H1d_f32 + idx1 * td_f32, d_Yb_l, C, D, c1d_ntc }, "q1d_fwd");
-            } else {
+            } else if (self.lay.is2d(l)) {
                 const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;
                 const g_end_l = d_G_end + idx2 * nch_u * mh_u * @sizeOf(f32);
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, P, D, 1.0, d_Xfir_l, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l)), cu.CUDA_R_16BF, 0.0, d_P_tmp, cu.CUDA_R_32F);
@@ -854,6 +828,18 @@ pub const GpuModel = struct {
                 cu.launch(eng.k.q2d_build_T_inv_L_and_QA, .{ NC_h, 1, 1 }, 256, eng.stream, .{ d_A + idx2 * tmh_f32, d_Q + idx2 * tmh_f32, d_bt + idx2 * th_f32, d_d_2d + idx2 * tmh_f32, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, NC_h, m_h }, "q2d_build_T_inv_L");
                 cu.launch(eng.k.q2d_wy_fwd_fused, .{ (d_h + 63) / 64, B_h, 1 }, 128, eng.stream, .{ d_DU_pair, d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_QA + idx2 * nch_mat, d_bt + idx2 * th_f32, d_st_l, if (do_backward) (d_Hh + idx2 * nch_md) else @as(cu.CUdeviceptr, 0), if (do_backward) (d_W_eff + idx2 * td_f32) else @as(cu.CUdeviceptr, 0), d_dB, n_ch, m_h, d_h }, "q2d_wy_fwd");
                 cu.launch(eng.k.q2d_readout_fwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dB, d_Z_2d + idx2 * td_f32, d_Y2d_raw + idx2 * td_f32, d_Yb_l, T_h, d_h, H, B, C }, "q2d_ro_fwd");
+            } else {
+                const iq: usize = if (do_backward) self.lay.idxQ2d(l) else 0;
+                const d_Q_l, const d_Ap_l, const d_Up_l, const d_AA_l = .{ d_Q2_Q + iq * tmh_f32, d_Q2_Ap + iq * q2.ap_b, d_Q2_Up + iq * q2.up_b, d_Q2_AA + iq * q2.gram_b };
+                const d_eo_l, const d_so_l, const d_wr_l, const d_bt_l = .{ d_Q2_eo + iq * q2.em_b, d_Q2_so + iq * q2.sm_b, d_Q2_wr + iq * th_u * 2, d_Q2_beta + iq * th_f32 };
+                bf16Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, P_q2d, D, d_Xfir_l, self.ptrWBf16(self.lay.offWIn(l)), 0.0, d_P_tmp, cu.CUDA_R_32F);
+                cu.launch(eng.k.hq2d_prep_fwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_P_tmp, self.ptrWF32(self.lay.offBG(l)), d_st_l, d_Q_l, d_Q2_qrs + iq * th_f32, d_Ap_l, d_Q2_ars + iq * th_f32, d_Up_l, d_Q2_Z + iq * td_f32, d_Q2_g + iq * th_f32, d_bt_l, B, C, H, m_h, d_h, P_q2d, q2d_hf, q2d_sf }, "hq2d_prep_fwd");
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, C, Q2_PC, m_h, d_Ap_l + mh_u * mh_u * 4, q2.pc * mh_u, d_Ap_l, q2.pc * mh_u, 0.0, d_AA_l, @as(usize, C) * q2.pc, B_h);
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, C, Q2_PC, m_h, d_Q_l, @as(usize, C) * mh_u, d_Ap_l, q2.pc * mh_u, 0.0, d_Q2_QA, @as(usize, C) * q2.pc, B_h);
+                cu.launch(eng.k.hq2d_bank_sim_fwd, .{ B_h, 1, 1 }, q2_sim_blk, eng.stream, .{ d_AA_l, d_bt_l, d_Ap_l, d_Up_l, d_st_l, d_Q2_ep + iq * q2.em_b, d_eo_l, d_Q2_sp + iq * q2.sm_b, d_so_l, d_wr_l, B, C, m_h, d_h, q2d_hf, q2d_sf }, "hq2d_sim_fwd");
+                cu.launch(eng.k.hq2d_build_Wr_fwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_Q2_QA, d_eo_l, d_so_l, d_wr_l, d_bt_l, d_Q2_Wr, T_h, C, m_h }, "hq2d_wr_fwd");
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, C, d_h, Q2_PC, d_Q2_Wr, @as(usize, C) * q2.pc, d_Up_l, q2.pc * dh_u, 0.0, d_Q2_Yh, @as(usize, C) * dh_u, B_h);
+                cu.launch(eng.k.q2d_readout_fwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_Q2_Yh, d_Q2_Z + iq * td_f32, d_Q2_Yraw + iq * td_f32, d_Yb_l, T_h, d_h, H, B, C }, "hq2d_ro_fwd");
             }
 
             const d_fgu_l = d_ff_gu + (if (do_backward) l else 0) * 2 * td_bf16;
@@ -906,23 +892,27 @@ pub const GpuModel = struct {
         // 4. Backward Pass (in-place reversible FP32 `d_X4` + `d_dX4`, L2-resident!)
         const d_dX4 = eng.work_arena.alloc(4 * td_f32);
         const d_dX_bf16 = eng.work_arena.alloc(td_bf16);
-        const d_dXn = eng.work_arena.alloc(td_f32);
-        const d_dY = eng.work_arena.alloc(td_f32);
-        const d_dA = eng.work_arena.alloc(tmh_f32);
+        const d_dXn, const d_dY = allocN(&eng.work_arena, 2, true, td_f32);
+        const d_dA, const d_dd_2d = allocN(&eng.work_arena, 2, true, tmh_f32);
         const d_dQA_i = eng.work_arena.alloc(2 * tmh_f32);
-        const d_dH_hist = if (n_ch > 1) eng.work_arena.alloc(nch_md) else 0;
+        const d_dH_hist = allocN(&eng.work_arena, 1, n_ch > 1, nch_md)[0];
         if (n_ch > 1 and self.lay.n2d() > 0) cu.checkCu(cu.cuMemsetD32Async(d_dH_hist, 0, nch_u * mh_u * dh_u, eng.stream), "z d_dH_hist");
         const d_dQAA = eng.work_arena.alloc(2 * nch_mat);
-        const d_dg_2d = eng.work_arena.alloc(t_u * (@as(usize, H) + @as(usize, H) * mh_u) * @sizeOf(f32));
-        const d_dd_2d = eng.work_arena.alloc(tmh_f32);
-        const d_dP_bf16 = eng.work_arena.alloc(t_u * @max(p_u, 3 * d_u) * @sizeOf(u16));
+        const d_dg_2d = eng.work_arena.alloc(t_u * (@as(usize, H) + @as(usize, H) * mh_u) * 4);
+        const d_dP_bf16 = eng.work_arena.alloc(t_u * @max(@max(p_u, p_q2d_u), 3 * d_u) * 2);
+        const d_Q2_dWr, const d_Q2_dQA, const d_Q2_dAA = allocN(&eng.work_arena, 3, has_q2d, q2.gram_b);
+        const d_Q2_dUp, const d_Q2_dAp = .{ allocN(&eng.work_arena, 1, has_q2d, q2.up_b)[0], allocN(&eng.work_arena, 1, has_q2d, q2.ap_b)[0] };
+        const d_Q2_dAadd, const d_Q2_dQ = allocN(&eng.work_arena, 2, has_q2d, tmh_f32);
+        const d_Q2_der = allocN(&eng.work_arena, 1, has_q2d, q2.em_b)[0];
+        const d_Q2_dbr, const d_Q2_dg = allocN(&eng.work_arena, 2, has_q2d, th_f32);
+        const d_Q2_rtrl_du = allocN(&eng.work_arena, 1, has_q2d, bh_u * mh_u * dh_u * 2)[0];
         const n_ech: u32 = (T + 127) / 128;
-        const d_de_part = eng.work_arena.alloc(@as(usize, n_ech) * 256 * d_u * @sizeOf(f32));
+        const d_de_part = eng.work_arena.alloc(@as(usize, n_ech) * 256 * d_u * 4);
         const do_rtrl = self.use_rtrl and do_backward and (B == self.rtrl_b_cap);
-        const d_rtrl_dh0 = if (do_rtrl) eng.work_arena.alloc(n1d * bd_bytes) else 0;
-        const d_rtrl_P: [2]cu.CUdeviceptr = if (do_rtrl) .{ eng.work_arena.alloc(bd_bytes), eng.work_arena.alloc(bd_bytes) } else .{ 0, 0 };
-        const d_rtrl_K: [2]cu.CUdeviceptr = if (do_rtrl) .{ eng.work_arena.alloc(td_bf16), eng.work_arena.alloc(td_bf16) } else .{ 0, 0 };
-        const d_rtrl_tmp1 = if (do_rtrl) eng.work_arena.alloc(b_u * mh_u * d_u * @sizeOf(u16)) else 0;
+        const d_rtrl_dh0 = allocN(&eng.work_arena, 1, do_rtrl, n1d * bd_bytes)[0];
+        const d_rtrl_P = allocN(&eng.work_arena, 2, do_rtrl, bd_bytes);
+        const d_rtrl_K = allocN(&eng.work_arena, 2, do_rtrl, td_bf16);
+        const d_rtrl_tmp1 = allocN(&eng.work_arena, 1, do_rtrl, b_u * mh_u * d_u * 2)[0];
         var rtrl_k_busy: [2]bool = .{ false, false };
         var rtrl_slot: usize = 0;
         var has_2d_rtrl = false;
@@ -978,7 +968,7 @@ pub const GpuModel = struct {
                     rtrl_slot ^= 1;
                 }
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, 3 * D, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
-            } else {
+            } else if (self.lay.is2d(l_rev)) {
                 const idx2: usize = self.lay.idx2d(l_rev);
                 const g_end_l = d_G_end + idx2 * nch_u * mh_u * @sizeOf(f32);
                 cu.launch(eng.k.q2d_readout_bwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dY, d_Y2d_raw + idx2 * td_f32, d_Z_2d + idx2 * td_f32, d_DU_pair, d_dP_bf16, T_h, d_h, H, B, C, P }, "q2d_ro_bwd");
@@ -1002,6 +992,31 @@ pub const GpuModel = struct {
                     cu.launch(eng.k.rtrl_q2d_chunk_fused, .{ (D + 63) / 64, B_h, 1 }, 128, eng.rtrl_stream, .{ d_QA_init + idx2 * 2 * tmh_f32, d_A_end + idx2 * tmh_f32, g_end_l, d_TiL + idx2 * nch_mat, d_bt + idx2 * th_f32, d_Xfir_l, d_z2d_l, B, n_ch, m_h, D }, "rtrl_q2d_fused");
                 }
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
+            } else {
+                const iq: usize = self.lay.idxQ2d(l_rev);
+                const d_Q_l, const d_Ap_l, const d_Up_l, const d_AA_l = .{ d_Q2_Q + iq * tmh_f32, d_Q2_Ap + iq * q2.ap_b, d_Q2_Up + iq * q2.up_b, d_Q2_AA + iq * q2.gram_b };
+                const d_ep_l, const d_eo_l, const d_sp_l, const d_so_l = .{ d_Q2_ep + iq * q2.em_b, d_Q2_eo + iq * q2.em_b, d_Q2_sp + iq * q2.sm_b, d_Q2_so + iq * q2.sm_b };
+                const d_wr_l, const d_bt_l = .{ d_Q2_wr + iq * th_u * @sizeOf(i16), d_Q2_beta + iq * th_f32 };
+                cu.launch(eng.k.hq2d_ro_bwd, .{ (T_h * qd_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_dY, d_Q2_Yraw + iq * td_f32, d_Q2_Z + iq * td_f32, d_Q2_Yh, d_dP_bf16, T_h, d_h, H, B, C, P_q2d }, "hq2d_ro_bwd");
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, C, Q2_PC, m_h, d_Q_l, @as(usize, C) * mh_u, d_Ap_l, q2.pc * mh_u, 0.0, d_Q2_QA, @as(usize, C) * q2.pc, B_h);
+                cu.launch(eng.k.hq2d_build_Wr_fwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_Q2_QA, d_eo_l, d_so_l, d_wr_l, d_bt_l, d_Q2_Wr, T_h, C, m_h }, "hq2d_wr_rec");
+                q2Gemm(eng, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, Q2_PC, d_h, C, d_Q2_Wr, @as(usize, C) * q2.pc, d_Q2_Yh, @as(usize, C) * dh_u, 0.0, d_Q2_dUp, q2.pc * dh_u, B_h);
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, C, Q2_PC, d_h, d_Q2_Yh, @as(usize, C) * dh_u, d_Up_l, q2.pc * dh_u, 0.0, d_Q2_dWr, @as(usize, C) * q2.pc, B_h);
+                cu.launch(eng.k.hq2d_read_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_Q2_dWr, d_Q2_QA, d_eo_l, d_so_l, d_wr_l, d_bt_l, d_Q2_dQA, d_Q2_der, d_Q2_dbr, T_h, C, m_h }, "hq2d_read_bwd");
+                cu.launch(eng.k.hq2d_bank_sim_bwd, .{ B_h, 1, 1 }, q2_sim_blk, eng.stream, .{ d_AA_l, d_ep_l, d_sp_l, d_wr_l, d_bt_l, d_Q2_g + iq * th_f32, d_Q2_der, d_Q2_dbr, d_Q2_dAA, d_Q2_dg, self.ptrGradF32(self.lay.offBG(l_rev)), B, C, m_h }, "hq2d_sim_bwd");
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, C, m_h, Q2_PC, d_Q2_dQA, @as(usize, C) * q2.pc, d_Ap_l, q2.pc * mh_u, 0.0, d_Q2_dQ, @as(usize, C) * mh_u, B_h);
+                q2Gemm(eng, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, Q2_PC, m_h, C, d_Q2_dQA, @as(usize, C) * q2.pc, d_Q_l, @as(usize, C) * mh_u, 0.0, d_Q2_dAp, q2.pc * mh_u, B_h);
+                q2Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, C, m_h, Q2_PC, d_Q2_dAA, @as(usize, C) * q2.pc, d_Ap_l, q2.pc * mh_u, 0.0, d_Q2_dAadd, @as(usize, C) * mh_u, B_h);
+                q2Gemm(eng, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, Q2_PC, m_h, C, d_Q2_dAA, @as(usize, C) * q2.pc, d_Ap_l + mh_u * mh_u * 4, q2.pc * mh_u, 1.0, d_Q2_dAp, q2.pc * mh_u, B_h);
+                cu.launch(eng.k.hq2d_prep_bwd, .{ (T_h + 3) / 4, 1, 1 }, 128, eng.stream, .{ d_Q_l, d_Q2_qrs + iq * th_f32, d_Q2_dQ, d_Ap_l, d_Q2_ars + iq * th_f32, d_Q2_dAp, d_Q2_dAadd, d_Q2_dUp, d_Q2_dg, d_dP_bf16, B, C, H, m_h, d_h, P_q2d }, "hq2d_prep_bwd");
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, P_q2d, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xfir_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
+                if (do_rtrl) {
+                    const d_xq_l = self.d_rtrl_xq2d + iq * bh_u * mh_u * d_u * @sizeOf(u16);
+                    cu.launch(eng.k.hq2d_rtrl_pack_du, .{ (B_h * m_h * d_h + 255) / 256, 1, 1 }, 256, eng.stream, .{ d_Q2_dUp, d_Q2_rtrl_du, B_h, C, m_h, d_h }, "hq2d_rtrl_du");
+                    cu.gemmStridedBatchedRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, d_h, D, B * m_h, 1.0, d_Q2_rtrl_du, cu.CUDA_R_16BF, b_u * mh_u * dh_u, d_xq_l, cu.CUDA_R_16BF, b_u * mh_u * d_u, 1.0, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F, dh_u * d_u, H);
+                    cu.launch(eng.k.hq2d_rtrl_update_x, .{ m_h, B_h, 1 }, 256, eng.stream, .{ d_so_l, d_Xfir_l, d_xq_l, B, C, m_h, D }, "hq2d_rtrl_upx");
+                }
+                cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_N, cu.CUBLAS_OP_N, T, D, P_q2d, 1.0, d_dP_bf16, cu.CUDA_R_16BF, self.ptrWBf16(self.lay.offWIn(l_rev)), cu.CUDA_R_16BF, 0.0, d_proj, cu.CUDA_R_32F);
             }
             cu.launch(eng.k.qfir_bwd_f32, .{ (qd + 63) / 64, B, (C + 31) / 32 }, 64, eng.stream, .{ d_proj, d_Xn + k0 * td_bf16, d_fir_prev + l_rev * 3 * bd_bytes, self.ptrWF32(self.lay.offWFir(l_rev)), d_dXn, self.ptrGradF32(self.lay.offWFir(l_rev)), B, C, D }, "qfir_bwd");
         }
