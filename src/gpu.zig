@@ -1,6 +1,6 @@
 //! Minimal CUDA Engine & Direct Multi-Chunk `C_CHUNK = 32` Compact WY Tensor-Core Solver (`src/gpu.zig`).
 //!
-//! Pure canonical `k=4` Quaternion FIR + `1D` Cayley + `2D` Householder + `0D` Q-GLU + Static+Episodic Engram + Reversible FP32 `SO(4)` mHC + untied Born-Cayley `k=4` — zero `exp()`, zero clamps.
+//! Pure canonical `k=4` Quaternion FIR + `1D` Cayley + Fractal `3:1` Period-16 `L2D` Householder / `Q2D` KV Bank + `0D` Q-GLU + Static+Episodic Engram + Reversible FP32 `SO(4)` mHC + untied Born-Cayley `k=4` — zero `exp()`, zero clamps.
 //! Any tile `C = 32 * n_ch` (`C = 32, 64, 128, 256, ...`) steps exact `32 x 32` Compact WY chunks directly with zero `m_h x m_h` tree expansion.
 
 const std = @import("std");

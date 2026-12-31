@@ -1,4 +1,4 @@
-//! Core Quaternion (`H`) algebra, dissipative Cayley map, `k=4` Quaternion FIR, `2D`/`1D` Householder-Cayley, `0D Q-GLU`, `SO(4)` mHC, Static+Episodic Engram, and untied Born-Cayley `k=4`.
+//! Core Quaternion (`H`) algebra, dissipative Cayley map, `k=4` Quaternion FIR, `1D`/`L2D`/`Q2D` Householder-Cayley, `0D Q-GLU`, `SO(4)` mHC, Static+Episodic Engram, and untied Born-Cayley `k=4`.
 //!
 //! Master Equation (zero clamps, zero transcendental activations):
 //!   x_tilde_{t,k} = sum_{tau=0}^3 c_{l,tau,k} *_{H} x_{n,t-tau,k}  (causal k=4 quaternion depthwise FIR, c_0=1, c_{1..3}=0)
