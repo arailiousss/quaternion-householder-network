@@ -126,7 +126,7 @@ pub fn estimateWorkBytes(lay: ckpt.Layout, B: u32, C: u32, for_training: bool) u
     const q2 = Q2Sizes.compute(lay, bh_u, c_u);
 
     var bytes: usize = (if (for_training) 2 * lay.L else 1) * t_u * lay.D * 2 + (2 * lay.L + 1) * (t_u * lay.D * 2 + t_u * 4) + (nff + 1) * t_u * lay.D * 2 + nff * (td_f32 + t_u * lay.D * 2 + 12 * b_u * lay.D) + @max(@as(usize, 1), lay.nSparse2d()) * t_u * lay.d_s * 2 + lay.nSparse2d() * t_u * 4 * lay.d_s * (if (for_training) @as(usize, 2) else 1) + 12 * td_f32;
-    bytes += n1d * (6 * t_u * lay.D + td_f32 + 4 * b_u * lay.D);
+    bytes += n1d * (12 * t_u * lay.D + td_f32 + 4 * b_u * lay.D);
     bytes += n2d * (5 * t_u * lay.D * 2 + 20 * th_u * mh_u + 52 * th_u + 4 * nch_u * mh_u + 6144 * nch_u + 2 * nch_u * mh_u * dh_u) + 5 * td_f32;
     if (n_q2d > 0) {
         const nq_sv: usize = if (for_training) n_q2d * q2.n_qch else 1;
@@ -784,7 +784,7 @@ pub const GpuModel = struct {
         const d_X_final, const d_proj = allocN(&eng.work_arena, 2, true, td_f32);
         const d_ff_gu, const d_ff_h = .{ eng.work_arena.alloc(nff * 2 * td_bf16), eng.work_arena.alloc(td_bf16) };
         const d_s2d_q, const d_P_tmp, const d_Y_bf16 = .{ eng.work_arena.alloc((if (do_backward) n_s2d else 1) * tds_bf16), eng.work_arena.alloc(t_u * @max(p_u, p_q2d_u) * 4), eng.work_arena.alloc(nff * td_bf16) };
-        const d_UG_1d, const d_H1d_f32, const d_h1d_init = .{ eng.work_arena.alloc(n1d * t_u * 3 * d_u * 2), eng.work_arena.alloc(n1d * td_f32), eng.work_arena.alloc(n1d * bd_bytes) };
+        const d_UG_1d, const d_H1d_f32, const d_h1d_init = .{ eng.work_arena.alloc(n1d * t_u * 3 * d_u * 4), eng.work_arena.alloc(n1d * td_f32), eng.work_arena.alloc(n1d * bd_bytes) };
         const q1d_grid: u32, const q1d_blk: u32 = .{ (qd + 31) / 32, @as(u32, @min(c1d_ntc, 8)) * 32 };
 
         const d_Z_2d, const d_Y2d_raw, const d_U_2d = allocN(&eng.work_arena, 3, true, n2d * td_bf16);
@@ -826,9 +826,9 @@ pub const GpuModel = struct {
 
             if (self.lay.is1d(l)) {
                 const idx1: usize = if (do_backward) self.lay.idx1d(l) else 0;
-                const d_UG_l = d_UG_1d + idx1 * t_u * 3 * d_u * @sizeOf(u16);
+                const d_UG_l = d_UG_1d + idx1 * t_u * 3 * d_u * @sizeOf(f32);
                 if (do_backward) cu.checkCu(cu.cuMemcpyDtoDAsync_v2(d_h1d_init + idx1 * bd_bytes, d_st_l, bd_bytes, eng.stream), "q1d_sv_hi");
-                bf16Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 3 * D, D, d_Xfir_l, self.ptrWBf16(self.lay.offWIn(l)), 0.0, d_UG_l, cu.CUDA_R_16BF);
+                bf16Gemm(eng, cu.CUBLAS_OP_N, cu.CUBLAS_OP_T, T, 3 * D, D, d_Xfir_l, self.ptrWBf16(self.lay.offWIn(l)), 0.0, d_UG_l, cu.CUDA_R_32F);
                 cu.launch(eng.k.quat_1d_fwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_l, self.ptrWF32(self.lay.offBG(l)), d_st_l, d_H1d_f32 + idx1 * td_f32, d_Yb_l, C, D, c1d_ntc }, "q1d_fwd");
             } else if (self.lay.is2d(l)) {
                 const idx2: usize = if (do_backward) self.lay.idx2d(l) else 0;
@@ -962,7 +962,7 @@ pub const GpuModel = struct {
                 const idx1: usize = self.lay.idx1d(l_rev);
                 const d_dh0_l: cu.CUdeviceptr = if (do_rtrl) d_rtrl_dh0[rtrl_slot] else 0;
                 if (do_rtrl and rtrl_k_busy[rtrl_slot]) cu.checkCu(cu.cuStreamWaitEvent(eng.stream, eng.ev_rtrl_k_done[rtrl_slot], 0), "wait_k_sl");
-                cu.launch(eng.k.quat_1d_bwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_1d + idx1 * t_u * 3 * d_u * @sizeOf(u16), self.ptrWF32(self.lay.offBG(l_rev)), d_H1d_f32 + idx1 * td_f32, d_h1d_init + idx1 * bd_bytes, d_dY, d_dP_bf16, self.ptrGradF32(self.lay.offBG(l_rev)), d_dh0_l, if (do_rtrl) d_rtrl_K[rtrl_slot] else @as(cu.CUdeviceptr, 0), if (do_rtrl) d_rtrl_P[rtrl_slot] else @as(cu.CUdeviceptr, 0), C, D, c1d_ntc }, "q1d_bwd");
+                cu.launch(eng.k.quat_1d_bwd_fused, .{ q1d_grid, B, 1 }, q1d_blk, eng.stream, .{ d_UG_1d + idx1 * t_u * 3 * d_u * @sizeOf(f32), self.ptrWF32(self.lay.offBG(l_rev)), d_H1d_f32 + idx1 * td_f32, d_h1d_init + idx1 * bd_bytes, d_dY, d_dP_bf16, self.ptrGradF32(self.lay.offBG(l_rev)), d_dh0_l, if (do_rtrl) d_rtrl_K[rtrl_slot] else @as(cu.CUdeviceptr, 0), if (do_rtrl) d_rtrl_P[rtrl_slot] else @as(cu.CUdeviceptr, 0), C, D, c1d_ntc }, "q1d_bwd");
                 cu.gemmRowMajor(eng.blas, cu.CUBLAS_OP_T, cu.CUBLAS_OP_N, 3 * D, D, T, 1.0, d_dP_bf16, cu.CUDA_R_16BF, d_Xfir_l, cu.CUDA_R_16BF, grad_beta, self.ptrGradF32(self.lay.offWIn(l_rev)), cu.CUDA_R_32F);
                 if (do_rtrl) {
                     const n_bz: u32 = if (D <= 256) @min(B, 8) else if (D <= 512) @min(B, 4) else @max(@as(u32, 1), @min(B / 8, 4));
