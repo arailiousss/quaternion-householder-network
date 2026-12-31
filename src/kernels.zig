@@ -322,9 +322,9 @@ export fn mhc_embed_pre0_fwd_bf16(E_f32: [*]addrspace(.global) const f32, seq_i1
     }
 }
 
-inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, out_Xf_f32: ?[*]addrspace(.global) f32, idx4: usize, idx1: usize, d_u: usize, cols: [4]Quat, ho: [4]f32, hp: [4]f32, is_last: u32) Quat {
+inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_bf16: [*]addrspace(.global) const u16, out_Xf_f32: ?[*]addrspace(.global) f32, idx4: usize, idx1: usize, d_u: usize, cols: [4]Quat, ho: [4]f32, hp: [4]f32, is_last: u32) Quat {
     const x = ldQuat4Mode(true, inout_X4_f32, idx4, d_u);
-    const pv = ldQuat(proj_f32, idx1);
+    const pv = ldQuatBf16(proj_bf16, idx1);
     const y = [4]Quat{
         qAdd(qLin4Arr(.{ cols[0].r, cols[1].r, cols[2].r, cols[3].r }, x), qScale(pv, ho[0])),
         qAdd(qLin4Arr(.{ cols[0].x, cols[1].x, cols[2].x, cols[3].x }, x), qScale(pv, ho[1])),
@@ -339,7 +339,7 @@ inline fn mhcStep4(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspa
 
 var sm_mhc_u: [4 * 2048]f32 align(16) addrspace(.shared) = undefined;
 
-export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, out_Xn_bf16: [*]addrspace(.global) u16, out_rstd_f32: [*]addrspace(.global) f32, out_Xf_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, is_last: u32) callconv(.nvptx_kernel) void {
+export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_bf16: [*]addrspace(.global) const u16, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, out_Xn_bf16: [*]addrspace(.global) u16, out_rstd_f32: [*]addrspace(.global) f32, out_Xf_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, is_last: u32) callconv(.nvptx_kernel) void {
     const g = mhcTokGeom(D);
     if (g.bt >= T) return;
     const ho = [4]f32{ 2.0 * sigAlgF32(b_cur_f32[4]), 2.0 * sigAlgF32(b_cur_f32[5]), 2.0 * sigAlgF32(b_cur_f32[6]), 2.0 * sigAlgF32(b_cur_f32[7]) };
@@ -351,7 +351,7 @@ export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_f3
     var k: u32 = g.lane;
     while (k < g.qd) : (k += 32) {
         const d4 = @as(usize, k) * 4;
-        const u = mhcStep4(inout_X4_f32, proj_f32, out_Xf_f32, g.row4_off + d4, g.row_off + d4, g.d_u, cols, ho, hp, is_last);
+        const u = mhcStep4(inout_X4_f32, proj_bf16, out_Xf_f32, g.row4_off + d4, g.row_off + d4, g.d_u, cols, ho, hp, is_last);
         if (use_sm) {
             const sb = sm_w + @as(usize, k & ~@as(u32, 31)) * 4;
             sm_mhc_u[sb] = u.r;
@@ -403,7 +403,7 @@ inline fn stSmQuat(sm_ptr: u32, off: u32, q: Quat) void {
     stSharedF32(sm_ptr, off + 3, q.z);
 }
 
-export fn mhc_pre_post_bwd(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*]addrspace(.global) const f32, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, dXn_nxt_f32: ?[*]addrspace(.global) const f32, Xn_nxt_bf16: ?[*]addrspace(.global) const u16, rstd_nxt_f32: ?[*]addrspace(.global) const f32, inout_dX4_f32: [*]addrspace(.global) f32, out_dproj_bf16: [*]addrspace(.global) u16, out_gb_cur_f32: [*]addrspace(.global) f32, out_gb_nxt_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, has_pre_nxt: u32) callconv(.nvptx_kernel) void {
+export fn mhc_pre_post_bwd(inout_X4_f32: [*]addrspace(.global) f32, proj_bf16: [*]addrspace(.global) const u16, b_cur_f32: [*]addrspace(.global) const f32, b_nxt_f32: ?[*]addrspace(.global) const f32, dXn_nxt_f32: ?[*]addrspace(.global) const f32, Xn_nxt_bf16: ?[*]addrspace(.global) const u16, rstd_nxt_f32: ?[*]addrspace(.global) const f32, inout_dX4_f32: [*]addrspace(.global) f32, out_dproj_bf16: [*]addrspace(.global) u16, out_gb_cur_f32: [*]addrspace(.global) f32, out_gb_nxt_f32: ?[*]addrspace(.global) f32, T: u32, D: u32, has_pre_nxt: u32) callconv(.nvptx_kernel) void {
     @setEvalBranchQuota(10000);
     const tid = tidX();
     const warp, const lane, const d_u: usize, const qd = .{ tid >> 5, tid & 31, D, D >> 2 };
@@ -441,7 +441,7 @@ export fn mhc_pre_post_bwd(inout_X4_f32: [*]addrspace(.global) f32, proj_f32: [*
                     dhp[s] += qDot(du, y[s]);
                 }
             }
-            const pv = ldQuatMode(true, proj_f32, idx);
+            const pv = ldQuatBf16(proj_bf16, idx);
             const ho = ldSm4(sm_ptr, 16);
             inline for (0..4) |s| {
                 y[s] = qSub(y[s], qScale(pv, ho[s]));
@@ -877,12 +877,12 @@ inline fn ldSm1dQ(sm: u32, w: u32, slot: u32, lane: u32) Quat {
 inline fn ld1dBg(bg_f32: [*]addrspace(.global) const f32, qd: u32, k: u32) Quat {
     return .{ .r = bg_f32[k], .x = bg_f32[qd + k], .y = bg_f32[2 * qd + k], .z = bg_f32[3 * qd + k] };
 }
-inline fn ld1dGate(UG_f32: [*]addrspace(.global) const f32, ug: usize, d_usz: usize, qd: u32, k: u32, bg: Quat) Quat {
+inline fn ld1dGate(UG_bf16: [*]addrspace(.global) const u16, ug: usize, d_usz: usize, qd: u32, k: u32, bg: Quat) Quat {
     return .{
-        .r = UG_f32[ug + d_usz + k] + bg.r,
-        .x = UG_f32[ug + d_usz + qd + k] + bg.x,
-        .y = UG_f32[ug + d_usz + 2 * qd + k] + bg.y,
-        .z = UG_f32[ug + d_usz + 3 * qd + k] + bg.z,
+        .r = bf16BitsToF32(UG_bf16[ug + d_usz + k]) + bg.r,
+        .x = bf16BitsToF32(UG_bf16[ug + d_usz + qd + k]) + bg.x,
+        .y = bf16BitsToF32(UG_bf16[ug + d_usz + 2 * qd + k]) + bg.y,
+        .z = bf16BitsToF32(UG_bf16[ug + d_usz + 3 * qd + k]) + bg.z,
     };
 }
 inline fn q1dGeom(bg_f32: [*]addrspace(.global) const f32, C: u32, D: u32) struct { warp: u32, lane: u32, qd: u32, k: u32, active: bool, d_usz: usize, bg: Quat, b_off: usize, t0_b: usize, sm: u32 } {
@@ -892,7 +892,7 @@ inline fn q1dGeom(bg_f32: [*]addrspace(.global) const f32, C: u32, D: u32) struc
     const active, const d_usz: usize = .{ k < qd, D };
     return .{ .warp = warp, .lane = lane, .qd = qd, .k = k, .active = active, .d_usz = d_usz, .bg = if (active) ld1dBg(bg_f32, qd, k) else .{ .r = 0, .x = 0, .y = 0, .z = 0 }, .b_off = @as(usize, b) * d_usz + 4 * @as(usize, k), .t0_b = @as(usize, b) * @as(usize, C), .sm = smemPtrU32(&sm_q1d) };
 }
-export fn quat_1d_fwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]addrspace(.global) const f32, h_state: [*]addrspace(.global) f32, out_H_f32: [*]addrspace(.global) f32, out_Yb_bf16: [*]addrspace(.global) u16, C: u32, D: u32, n_tc: u32) callconv(.nvptx_kernel) void {
+export fn quat_1d_fwd_fused(UG_bf16: [*]addrspace(.global) const u16, bg_f32: [*]addrspace(.global) const f32, h_state: [*]addrspace(.global) f32, out_H_f32: [*]addrspace(.global) f32, out_Yb_bf16: [*]addrspace(.global) u16, C: u32, D: u32, n_tc: u32) callconv(.nvptx_kernel) void {
     const g = q1dGeom(bg_f32, C, D);
     var h_carry: Quat = if (g.warp == 0 and g.active) ldQuat(h_state, g.b_off) else .{ .r = 0, .x = 0, .y = 0, .z = 0 };
 
@@ -906,10 +906,10 @@ export fn quat_1d_fwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]
                 var t_loc = t_start;
                 while (t_loc < t_end) : (t_loc += 1) {
                     const ug = (g.t0_b + t_loc) * 3 * g.d_usz;
-                    const gv = ld1dGate(UG_f32, ug, g.d_usz, g.qd, g.k, g.bg);
+                    const gv = ld1dGate(UG_bf16, ug, g.d_usz, g.qd, g.k, g.bg);
                     const m = quatCayleyMu(gv.r, gv.x, gv.y, gv.z);
                     a = qMul(m.mu, a);
-                    bb = qMulAdd(m.mu, bb, qMul(m.gamma, ldQuat(UG_f32, ug + 4 * g.k)));
+                    bb = qMulAdd(m.mu, bb, qMul(m.gamma, ldQuatBf16(UG_bf16, ug + 4 * g.k)));
                 }
                 stSm1dQ(g.sm, g.warp, 0, g.lane, a);
                 stSm1dQ(g.sm, g.warp, 1, g.lane, bb);
@@ -931,12 +931,12 @@ export fn quat_1d_fwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]
             while (t_loc < t_end) : (t_loc += 1) {
                 const t = g.t0_b + t_loc;
                 const ug = t * 3 * g.d_usz;
-                const gv = ld1dGate(UG_f32, ug, g.d_usz, g.qd, g.k, g.bg);
+                const gv = ld1dGate(UG_bf16, ug, g.d_usz, g.qd, g.k, g.bg);
                 const m = quatCayleyMu(gv.r, gv.x, gv.y, gv.z);
-                h = qMulAdd(m.mu, h, qMul(m.gamma, ldQuat(UG_f32, ug + 4 * g.k)));
+                h = qMulAdd(m.mu, h, qMul(m.gamma, ldQuatBf16(UG_bf16, ug + 4 * g.k)));
                 const o_t = t * g.d_usz + 4 * @as(usize, g.k);
                 stQuat(out_H_f32, o_t, h);
-                stQuatBf16(out_Yb_bf16, o_t, qMul(h, readoutZHat(ldQuat(UG_f32, ug + 2 * g.d_usz + 4 * g.k)).zh));
+                stQuatBf16(out_Yb_bf16, o_t, qMul(h, readoutZHat(ldQuatBf16(UG_bf16, ug + 2 * g.d_usz + 4 * g.k)).zh));
             }
             if (n_tc == 1) h_carry = h;
         }
@@ -945,7 +945,7 @@ export fn quat_1d_fwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]
     if (g.warp == 0 and g.active) stQuat(h_state, g.b_off, h_carry);
 }
 
-export fn quat_1d_bwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]addrspace(.global) const f32, H_f32: [*]addrspace(.global) const f32, h_init: [*]addrspace(.global) const f32, inout_dY_f32: [*]addrspace(.global) f32, out_dUG_bf16: [*]addrspace(.global) u16, inout_grad_bg: [*]addrspace(.global) f32, out_dh0: ?[*]addrspace(.global) f32, out_K_bf16: ?[*]addrspace(.global) u16, out_P_f32: ?[*]addrspace(.global) f32, C: u32, D: u32, n_tc: u32) callconv(.nvptx_kernel) void {
+export fn quat_1d_bwd_fused(UG_bf16: [*]addrspace(.global) const u16, bg_f32: [*]addrspace(.global) const f32, H_f32: [*]addrspace(.global) const f32, h_init: [*]addrspace(.global) const f32, inout_dY_f32: [*]addrspace(.global) f32, out_dUG_bf16: [*]addrspace(.global) u16, inout_grad_bg: [*]addrspace(.global) f32, out_dh0: ?[*]addrspace(.global) f32, out_K_bf16: ?[*]addrspace(.global) u16, out_P_f32: ?[*]addrspace(.global) f32, C: u32, D: u32, n_tc: u32) callconv(.nvptx_kernel) void {
     const g = q1dGeom(bg_f32, C, D);
     const n_warps = blockDimX() >> 5;
     var c_carry, var s_carry, var sum_db = .{ Quat{ .r = 0, .x = 0, .y = 0, .z = 0 }, Quat{ .r = 1, .x = 0, .y = 0, .z = 0 }, Quat{ .r = 0, .x = 0, .y = 0, .z = 0 } };
@@ -965,10 +965,10 @@ export fn quat_1d_bwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]
                     const t = g.t0_b + t_loc;
                     const ug = t * 3 * g.d_usz;
                     const y_off, const z_off = .{ t * g.d_usz + 4 * @as(usize, g.k), ug + 2 * g.d_usz + 4 * @as(usize, g.k) };
-                    const rg = readoutGateBwd(ldQuat(UG_f32, z_off), ldQuat(H_f32, y_off), ldQuat(inout_dY_f32, y_off));
+                    const rg = readoutGateBwd(ldQuatBf16(UG_bf16, z_off), ldQuat(H_f32, y_off), ldQuat(inout_dY_f32, y_off));
                     stQuat(inout_dY_f32, y_off, rg.dy);
                     stQuatBf16(out_dUG_bf16, z_off, rg.dz);
-                    const gv = ld1dGate(UG_f32, ug, g.d_usz, g.qd, g.k, g.bg);
+                    const gv = ld1dGate(UG_bf16, ug, g.d_usz, g.qd, g.k, g.bg);
                     const cmu = qConj(quatCayleyMu(gv.r, gv.x, gv.y, gv.z).mu);
                     a = qMul(cmu, a);
                     bb = qMul(cmu, qAdd(bb, rg.dy));
@@ -1003,12 +1003,12 @@ export fn quat_1d_bwd_fused(UG_f32: [*]addrspace(.global) const f32, bg_f32: [*]
                 const y_off, const z_off = .{ t * g.d_usz + 4 * @as(usize, g.k), ug + 2 * g.d_usz + 4 * @as(usize, g.k) };
                 var dy_raw: Quat = undefined;
                 if (n_tc > 1) dy_raw = ldQuat(inout_dY_f32, y_off) else {
-                    const rg = readoutGateBwd(ldQuat(UG_f32, z_off), ldQuat(H_f32, y_off), ldQuat(inout_dY_f32, y_off));
+                    const rg = readoutGateBwd(ldQuatBf16(UG_bf16, z_off), ldQuat(H_f32, y_off), ldQuat(inout_dY_f32, y_off));
                     stQuatBf16(out_dUG_bf16, z_off, rg.dz);
                     dy_raw = rg.dy;
                 }
-                const u = ldQuat(UG_f32, ug + 4 * g.k);
-                const gv = ld1dGate(UG_f32, ug, g.d_usz, g.qd, g.k, g.bg);
+                const u = ldQuatBf16(UG_bf16, ug + 4 * g.k);
+                const gv = ld1dGate(UG_bf16, ug, g.d_usz, g.qd, g.k, g.bg);
                 const m = quatCayleyMu(gv.r, gv.x, gv.y, gv.z);
                 if (out_K_bf16) |ok| {
                     stQuatBf16(ok, y_off, qMul(s_rtrl, m.gamma));
