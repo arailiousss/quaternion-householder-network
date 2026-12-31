@@ -278,7 +278,8 @@ const DiagCell = struct {
             _ = optim.computeDepthLrDecay(lay.L, &lm);
             try opt.setDepthLrDecay(gpa, &eng, 4.0, &lm);
         }
-        return .{ .lay = lay, .eng = eng, .mod = mod, .opt = opt, .d_bst = mod.allocBatchState(&eng, B), .d_ev = mod.allocBatchState(&eng, 1), .d_sc = eng.perm_arena.alloc(32 * 256 * @sizeOf(f32)) };
+        const d_bst, const d_ev, const d_sc = .{ mod.allocBatchState(&eng, B), mod.allocBatchState(&eng, 1), eng.perm_arena.alloc(32 * 256 * @sizeOf(f32)) };
+        return .{ .lay = lay, .eng = eng, .mod = mod, .opt = opt, .d_bst = d_bst, .d_ev = d_ev, .d_sc = d_sc };
     }
     fn deinit(self: *DiagCell) void {
         self.opt.deinit();
