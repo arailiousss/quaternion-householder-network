@@ -648,7 +648,7 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
             .{ .d = d_c, .n = 2 * D },   .{ .d = d_im, .n = 8 },                             .{ .d = d_vb, .n = n_bias },
         }) |z| cu.checkCu(cu.cuMemsetD32Async(z.d, 0, z.n, eng.stream), "vmm_z32");
 
-        cu.launch(eng.k.f32_to_bf16, .{ (mat_n + 255) / 256, 1, 1 }, 256, eng.stream, .{ w_ptr + mat_off * 4, b_ptr + mat_off * 2, @as(u32, mat_n) }, "vmm_bf16");
+        cu.launch(eng.k.f32_to_bf16, .{ ((mat_n >> 2) + 255) / 256, 1, 1 }, 256, eng.stream, .{ w_ptr + mat_off * 4, b_ptr + mat_off * 2, @as(u32, 1), @as(u32, mat_n >> 2), @as(u32, mat_n >> 2) }, "vmm_bf16");
         var lay_cur = base_lay;
         lay_cur.n_decay = n_dec;
         lay_cur.n_dense = n_dec + n_bias;
