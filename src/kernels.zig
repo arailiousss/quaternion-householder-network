@@ -354,10 +354,7 @@ export fn mhc_post_pre_fwd_bf16(inout_X4_f32: [*]addrspace(.global) f32, proj_bf
         const u = mhcStep4(inout_X4_f32, proj_bf16, out_Xf_f32, g.row4_off + d4, g.row_off + d4, g.d_u, cols, ho, hp, is_last);
         if (use_sm) {
             const sb = sm_w + @as(usize, k & ~@as(u32, 31)) * 4;
-            sm_mhc_u[sb] = u.r;
-            sm_mhc_u[sb + 32] = u.x;
-            sm_mhc_u[sb + 64] = u.y;
-            sm_mhc_u[sb + 96] = u.z;
+            sm_mhc_u[sb], sm_mhc_u[sb + 32], sm_mhc_u[sb + 64], sm_mhc_u[sb + 96] = .{ u.r, u.x, u.y, u.z };
         }
         sq_sum += quatNormSq(u);
     }
@@ -1181,19 +1178,28 @@ export fn q2d_build_T_inv_L_and_QA(A_f32: [*]addrspace(.global) const f32, Q_f32
     }
     barSync();
 
-    if (tid < 32) {
-        const j = tid;
-        var i: u32 = 1;
-        while (i < 32) : (i += 1) {
-            if (j < i) {
-                var acc: f32 = 0.0;
-                var k: u32 = j;
-                while (k < i) : (k += 1) acc = fmaF32(ldSharedF32(sm, t_off + i * 33 + k), ldSharedF32(sm, ti_off + k * 33 + j), acc);
-                stSharedF32(sm, ti_off + i * 33 + j, -acc);
+    inline for (.{ 1, 2, 4, 8, 16 }) |s| {
+        const sh = @ctz(@as(u32, s));
+        const blk, const rem = .{ tid >> (2 * sh), tid & (s * s - 1) };
+        const r, const c, const row0, const col0 = .{ rem >> sh, rem & (s - 1), (2 * blk + 1) * s, (2 * blk) * s };
+        const row, const col = .{ row0 + r, col0 + c };
+        if (tid < 16 * s) {
+            if (s == 1) stSharedF32(sm, ti_off + row * 33 + col, -ldSharedF32(sm, t_off + row * 33 + col)) else {
+                var acc: f32, var k: u32 = .{ 0.0, c };
+                while (k < s) : (k += 1) acc = fmaF32(ldSharedF32(sm, t_off + row * 33 + col0 + k), ldSharedF32(sm, ti_off + (col0 + k) * 33 + col), acc);
+                stSharedF32(sm, 3200 + row * 33 + col, acc);
             }
         }
+        barSync();
+        if (s > 1) {
+            if (tid < 16 * s) {
+                var acc: f32, var k: u32 = .{ 0.0, 0 };
+                while (k <= r) : (k += 1) acc = fmaF32(ldSharedF32(sm, ti_off + row * 33 + row0 + k), ldSharedF32(sm, 3200 + (row0 + k) * 33 + col), acc);
+                stSharedF32(sm, ti_off + row * 33 + col, -acc);
+            }
+            barSync();
+        }
     }
-    barSync();
 
     inline for (0..4) |r| {
         const i: u32 = warp * 4 + @as(u32, @intCast(r));
