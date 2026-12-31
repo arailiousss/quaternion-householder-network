@@ -44,7 +44,6 @@ pub const CUDA_R_16BF: c_int = 14;
 pub const CUBLAS_OP_N: c_int = 0;
 pub const CUBLAS_OP_T: c_int = 1;
 pub const CUBLAS_COMPUTE_32F: c_int = 68;
-pub const CUBLAS_COMPUTE_32F_FAST_16BF: c_int = 75;
 pub const CUBLAS_GEMM_DEFAULT_TENSOR_OP: c_int = 99;
 
 pub const CUaccessPolicyWindow = extern struct {
@@ -153,20 +152,12 @@ pub inline fn gemmRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int,
     if (rc != 0) std.debug.panic("cublasGemmEx failed: rc={d} (M={d}, N={d}, K={d})", .{ rc, m, n, k });
 }
 
-inline fn gemmStridedBatchedCore(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32, compute_type: c_int, comptime label: []const u8) void {
+pub inline fn gemmStridedBatchedRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32) void {
     var al = alpha;
     var be = beta;
     const lda: c_int = @intCast(if (opA_row == CUBLAS_OP_N) k else m);
     const ldb: c_int = @intCast(if (opB_row == CUBLAS_OP_N) n else k);
-    checkCu(cublasGemmStridedBatchedEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), &al, d_B, typeB, ldb, @intCast(strideB), d_A, typeA, lda, @intCast(strideA), &be, d_C, typeC, @intCast(n), @intCast(strideC), @intCast(batch_count), compute_type, CUBLAS_GEMM_DEFAULT_TENSOR_OP), label);
-}
-
-pub inline fn gemmStridedBatchedRowMajor(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, typeA: c_int, strideA: usize, d_B: CUdeviceptr, typeB: c_int, strideB: usize, beta: f32, d_C: CUdeviceptr, typeC: c_int, strideC: usize, batch_count: u32) void {
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, alpha, d_A, typeA, strideA, d_B, typeB, strideB, beta, d_C, typeC, strideC, batch_count, CUBLAS_COMPUTE_32F, "cublasGemmStridedBatchedEx");
-}
-
-pub inline fn gemmStridedBatchedRowMajorBF16Fast(blas: cublasHandle_t, opA_row: c_int, opB_row: c_int, m: u32, n: u32, k: u32, alpha: f32, d_A: CUdeviceptr, strideA: usize, d_B: CUdeviceptr, strideB: usize, beta: f32, d_C: CUdeviceptr, strideC: usize, batch_count: u32) void {
-    gemmStridedBatchedCore(blas, opA_row, opB_row, m, n, k, alpha, d_A, CUDA_R_32F, strideA, d_B, CUDA_R_32F, strideB, beta, d_C, CUDA_R_32F, strideC, batch_count, CUBLAS_COMPUTE_32F_FAST_16BF, "cublasGemmStridedBatchedEx(FAST_16BF)");
+    checkCu(cublasGemmStridedBatchedEx(blas, opB_row, opA_row, @intCast(n), @intCast(m), @intCast(k), &al, d_B, typeB, ldb, @intCast(strideB), d_A, typeA, lda, @intCast(strideA), &be, d_C, typeC, @intCast(n), @intCast(strideC), @intCast(batch_count), CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT_TENSOR_OP), "cublasGemmStridedBatchedEx");
 }
 
 pub fn pinRegionInL2Sram(dev: CUdevice, stream: CUstream, d_base: CUdeviceptr, num_bytes: usize) usize {
