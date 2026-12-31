@@ -340,11 +340,14 @@ test "Part 2B: GPU C=32 Compact WY forward+backward parity vs CPU analytical BPT
     try checkGpuVsCpuParity(gpa, 256, 16, 128, 2, 32, 1, 889);
 }
 
-test "Part 2C: GPU direct multi-chunk Compact WY (C=64, C=256) & large-M parity" {
+test "Part 2C: GPU direct multi-chunk Compact WY (C=64, C=256) & multi-chunk Q2D parity" {
     if (!build_options.enable_cuda) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     try checkGpuVsCpuParity(gpa, 64, 4, 32, 2, 256, 1, 901);
     try checkGpuVsCpuParity(gpa, 256, 4, 128, 2, 64, 1, 902);
+    // Multi-chunk Q2D (n_qch=2, 32x bank turnover): readout + grad are slot-permutation invariant under BF16 argmin tie-breaks.
+    const pq = try bench.checkWyParity(gpa, 64, 16, 32, 2, 256, 1, 903);
+    try std.testing.expect(pq.mean_dloss < 2.0e-2 and pq.grad.cos > 0.999 and @abs(pq.grad.ratio - 1.0) < 2.0e-2 and @abs(pq.state.ratio - 1.0) < 2.0e-2);
 }
 
 test "Part 2D: 256xL4xM32 GPU vs CPU evalBytesBpb parity" {
@@ -607,10 +610,11 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
 
     const mat_off_hi: usize = lim32 + gran / 2;
     const p4, const p2 = .{ mat_off_hi * 4, mat_off_hi * 2 };
-    var vmms = [4]SparseVmm{
-        SparseVmm.init(p4 + gran, gran, .{ 0, p4 }, &prop, &acc), SparseVmm.init(p4 + gran, gran, .{ 0, p4 }, &prop, &acc),
-        SparseVmm.init(p4 + gran, gran, .{ 0, p4 }, &prop, &acc), SparseVmm.init(p2 + gran, gran, .{ 0, p2 }, &prop, &acc),
-    };
+    var vmms: [4]SparseVmm = undefined;
+    for (0..4) |vi| {
+        const pb = if (vi < 3) p4 else p2;
+        vmms[vi] = SparseVmm.init(pb + gran, gran, .{ 0, pb }, &prop, &acc);
+    }
     defer for (&vmms) |*v| v.deinit();
 
     const ref_n = n_emb + mat_n + n_bias;
@@ -630,10 +634,8 @@ test "Part 4C: large-index optimizer addressing exceeding 2^32 via hardware-MMU 
         init_b.eg[i] = -0.02 * @as(f32, @floatFromInt(@as(i32, @intCast((i * 5) % 11)) - 5));
     }
     for (0..mat_n) |i| {
-        init_b.mw[i] = 0.1 * @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3));
-        init_b.mm[i] = 0.05 * @as(f32, @floatFromInt(@as(i32, @intCast((i * 3) % 9)) - 4));
-        init_b.bw[i] = 0.2 + 0.01 * @as(f32, @floatFromInt(i % 13));
-        init_b.bg[i] = -0.3 + 0.05 * @as(f32, @floatFromInt(i % 11));
+        init_b.mw[i], init_b.mm[i] = .{ 0.1 * @as(f32, @floatFromInt(@as(i32, @intCast(i % 7)) - 3)), 0.05 * @as(f32, @floatFromInt(@as(i32, @intCast((i * 3) % 9)) - 4)) };
+        init_b.bw[i], init_b.bg[i] = .{ 0.2 + 0.01 * @as(f32, @floatFromInt(i % 13)), -0.3 + 0.05 * @as(f32, @floatFromInt(i % 11)) };
     }
 
     for ([_]bool{ false, true }, 0..) |hi, ri| {

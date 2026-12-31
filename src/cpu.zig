@@ -158,8 +158,7 @@ inline fn readoutFwdRow(z: []const f32, y: []const f32, out: []f32, D: usize) vo
 }
 
 inline fn s2dAddFwd(W: []const f32, lay: ckpt.Layout, si: usize, b_win: u64, ep_hits: [quat.EP_BANKS]u16, xn: []const f32, sq: []f32, skv: []f32, sv: []f32, proj: []f32) void {
-    const D = lay.D;
-    const d_s = lay.d_s;
+    const D, const d_s = .{ lay.D, lay.d_s };
     matVec(W[lay.offWSq(si)..], xn, sq, d_s, D);
     @memset(skv, 0.0);
     for (s2dRows(b_win, ep_hits, lay.s_rows, @intCast(lay.s_rows - 1))) |mr_opt| if (mr_opt) |r| {
@@ -191,10 +190,7 @@ inline fn ldS4(buf: []const f32, d: usize, D: usize) quat.Quat {
     return .{ .r = buf[d], .x = buf[D + d], .y = buf[2 * D + d], .z = buf[3 * D + d] };
 }
 inline fn stS4(buf: []f32, d: usize, D: usize, q: quat.Quat) void {
-    buf[d] = q.r;
-    buf[D + d] = q.x;
-    buf[2 * D + d] = q.y;
-    buf[3 * D + d] = q.z;
+    buf[d], buf[D + d], buf[2 * D + d], buf[3 * D + d] = .{ q.r, q.x, q.y, q.z };
 }
 
 inline fn sigAlgQ(bh: []const f32, sc: f32) quat.Quat {
@@ -209,17 +205,13 @@ inline fn hcPreFwd(W: []const f32, lay: ckpt.Layout, k: usize, x4: []const f32, 
 }
 
 inline fn hcPostFwd(bh: []const f32, x4: []const f32, proj: []const f32, x_out: []f32, D: usize) void {
-    const ho = sigAlgQ(bh[4..8], 2.0);
-    const p = quat.unitQuat1(bh[8], bh[9], bh[10]).q;
-    const q = quat.unitQuat1(bh[11], bh[12], bh[13]).q;
+    const ho, const p, const q = .{ sigAlgQ(bh[4..8], 2.0), quat.unitQuat1(bh[8], bh[9], bh[10]).q, quat.unitQuat1(bh[11], bh[12], bh[13]).q };
     for (0..D) |d| stS4(x_out, d, D, quat.Quat.add(quat.so4Fwd(p, q, ldS4(x4, d, D)), quat.Quat.scale(ho, proj[d])));
 }
 
 inline fn hcPostBwd(bh: []const f32, gbh: []f32, x_in: []const f32, x_out: []const f32, dx4_out: []const f32, dx4_in: []f32, d_proj: []f32, D: usize) void {
-    const ho = sigAlgQ(bh[4..8], 2.0);
+    const ho, const pu, const qu = .{ sigAlgQ(bh[4..8], 2.0), quat.unitQuat1(bh[8], bh[9], bh[10]), quat.unitQuat1(bh[11], bh[12], bh[13]) };
     const inv_ho2 = 1.0 / ho.normSq();
-    const pu = quat.unitQuat1(bh[8], bh[9], bh[10]);
-    const qu = quat.unitQuat1(bh[11], bh[12], bh[13]);
     var dho = quat.Quat{ .r = 0, .x = 0, .y = 0, .z = 0 };
     var w: [6]f32 = @splat(0.0);
     for (0..D) |d| {
@@ -385,49 +377,33 @@ pub const CpuModel = struct {
 
     /// Zero-allocation single-byte forward step on tight `h_state[lay.stateFloats()]`, writing `logits_out[256]`.
     pub fn stepByte(self: *const CpuModel, s: *Scratch, h_state: []f32, byte: u8, logits_out: *[256]f32) void {
-        const D = self.lay.D;
-        const H = self.lay.nHeads();
-        const m_h = self.lay.mHead();
-        const d_h = self.lay.dHead();
-
+        const D, const H, const m_h, const d_h = .{ self.lay.D, self.lay.nHeads(), self.lay.mHead(), self.lay.dHead() };
         const w_slot = h_state[self.lay.offS2dWin()..][0..9];
         const prev = quat.ldWin8(w_slot);
-        const b_win = (prev.win << 8) | @as(u64, byte);
-        const cur_len: u8 = @min(prev.len + 1, 8);
+        const b_win, const cur_len: u8 = .{ (prev.win << 8) | @as(u64, byte), @min(prev.len + 1, 8) };
         const ep_hits = s.ep.stepWriteRead(prev.win, prev.len, b_win, cur_len, byte);
         quat.stWin8(w_slot, b_win, cur_len);
         for (0..4) |si| @memcpy(s.x[si * D ..][0..D], self.W[@as(usize, byte) * D ..][0..D]);
         for (0..self.lay.L) |l| {
             _ = hcPreFwd(self.W, self.lay, 2 * l, s.x, s.u, s.x_n);
             qfirStepRow(self.W[self.lay.offWFir(l)..], h_state[self.lay.offFirState(l)..][0 .. 3 * D], s.x_n, s.u, D);
-            const W_in = self.W[self.lay.offWIn(l)..];
-            const W_out = self.W[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D];
-            const bg = self.W[self.lay.offBG(l) .. self.lay.offBG(l) + D];
-
+            const W_in, const W_out, const bg = .{ self.W[self.lay.offWIn(l)..], self.W[self.lay.offWOut(l) .. self.lay.offWOut(l) + D * D], self.W[self.lay.offBG(l) .. self.lay.offBG(l) + D] };
             if (self.lay.is1d(l)) {
                 step1dRow(W_in, bg, s.u, h_state[self.lay.offState(l)..][0..D], s.ug, s.y, D);
             } else if (self.lay.is2d(l)) {
                 const base_st = self.lay.offState(l);
                 matVec(W_in, s.u, s.ug, self.lay.activeWInRows(l), D);
-                for (0..H) |h| {
-                    _ = step2dHead(self.lay, s.ug, bg, h_state[base_st + h * m_h * d_h ..][0 .. m_h * d_h], s.a[0..m_h], s.q[0..m_h], s.al[0..m_h], s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h], h);
-                }
-            } else {
-                stepQ2dRow(self.lay, W_in, bg, s.u, h_state[self.lay.offState(l)..][0..self.lay.q2dStateFloats()], s.ug, s.y);
-            }
+                for (0..H) |h| _ = step2dHead(self.lay, s.ug, bg, h_state[base_st + h * m_h * d_h ..][0 .. m_h * d_h], s.a[0..m_h], s.q[0..m_h], s.al[0..m_h], s.kv[0..d_h], s.dlt[0..d_h], s.y[h * d_h ..][0..d_h], h);
+            } else stepQ2dRow(self.lay, W_in, bg, s.u, h_state[self.lay.offState(l)..][0..self.lay.q2dStateFloats()], s.ug, s.y);
             readoutFwdRow(s.ug[if (self.lay.is1d(l)) 2 * D else D..], s.y, s.y, D);
             matVec(W_out, s.y, s.proj, D, D);
             hcPostFwd(self.W[self.lay.offBHc(2 * l)..][0..14], s.x, s.proj, s.x, D);
 
-            // 0D Q-GLU sub-block (`W_gu [2D, D]`, `W_down [D, D]`)
             _ = hcPreFwd(self.W, self.lay, 2 * l + 1, s.x, s.u, s.x_n);
             matVec(self.W[self.lay.offWGu(l)..], s.x_n, s.ug, 2 * D, D);
             qgluFwdRow(s.ug, s.y, D);
             matVec(self.W[self.lay.offWDown(l)..], s.y, s.proj, D, D);
-            if (self.lay.isSparse2d(l)) {
-                const d_s = self.lay.d_s;
-                s2dAddFwd(self.W, self.lay, self.lay.idxSparse2d(l), b_win, ep_hits, s.x_n, s.ug[0..d_s], s.kv[0 .. 2 * d_s], s.dlt[0..d_s], s.proj);
-            }
+            if (self.lay.isSparse2d(l)) s2dAddFwd(self.W, self.lay, self.lay.idxSparse2d(l), b_win, ep_hits, s.x_n, s.ug[0..self.lay.d_s], s.kv[0 .. 2 * self.lay.d_s], s.dlt[0..self.lay.d_s], s.proj);
             hcPostFwd(self.W[self.lay.offBHc(2 * l + 1)..][0..14], s.x, s.proj, s.x, D);
         }
         for (0..D) |d| s.u[d] = 0.25 * (s.x[d] + s.x[D + d] + s.x[2 * D + d] + s.x[3 * D + d]);
@@ -560,29 +536,22 @@ pub const CpuModel = struct {
             }
             const w_slot = h_batch[self.lay.offS2dWin() * B + b * 9 ..][0..9];
             const prev_w = quat.ldWin8(w_slot);
-            var b_win: u64 = prev_w.win;
-            var b_wlen: u8 = prev_w.len;
+            var b_win: u64, var b_wlen: u8 = .{ prev_w.win, prev_w.len };
             const ep_ptr: *quat.EpisodicCache = if (ep_lanes) |els| &els[b] else blk: {
                 local_ep.reset();
                 break :blk &local_ep;
             };
             for (0..C) |t| {
-                const bt = b * C + t;
-                const x0 = xs4[(t * (2 * L + 1)) * 4 * D ..][0 .. 4 * D];
+                const bt, const x0 = .{ b * C + t, xs4[(t * (2 * L + 1)) * 4 * D ..][0 .. 4 * D] };
                 const s_tok = seq[bt];
                 const b_val: u8 = if (s_tok >= 0 and s_tok < 256) @intCast(s_tok) else 0;
-                const prev_win_t = b_win;
-                const prev_len_t = b_wlen;
-                b_win = (b_win << 8) | @as(u64, b_val);
-                b_wlen = @min(b_wlen + 1, 8);
-                s_wins[t] = b_win;
-                s_ep_hits[t] = ep_ptr.stepWriteRead(prev_win_t, prev_len_t, b_win, b_wlen, b_val);
+                const prev_win_t, const prev_len_t = .{ b_win, b_wlen };
+                b_win, b_wlen = .{ (b_win << 8) | @as(u64, b_val), @min(b_wlen + 1, 8) };
+                s_wins[t], s_ep_hits[t] = .{ b_win, ep_ptr.stepWriteRead(prev_win_t, prev_len_t, b_win, b_wlen, b_val) };
                 if (s_tok >= 0 and s_tok < 256) {
                     const e_row = self.W[@as(usize, @intCast(s_tok)) * D ..][0..D];
                     for (0..4) |si| @memcpy(x0[si * D ..][0..D], e_row);
-                } else {
-                    @memset(x0, 0.0);
-                }
+                } else @memset(x0, 0.0);
 
                 for (0..L) |l| {
                     const k0, const k1 = .{ 2 * l, 2 * l + 1 };

@@ -369,17 +369,14 @@ const GpuMuonOptimizer = struct {
             max_a_elems = @max(max_a_elems, b_cnt * r_u * r_u);
             max_batch = @max(max_batch, b_cnt);
         }
+        const d_t0 = @as(usize, @intCast(self.lay.D));
         const d_scratch = eng.work_arena.alloc(max_a_elems * 4 + 256);
         const d_X0_16, const d_X1_16 = .{ eng.work_arena.alloc(max_elems * 2), eng.work_arena.alloc(max_elems * 2) };
         const d_psq = eng.work_arena.alloc(@max(max_batch * 32, @as(usize, 1024)) * 4);
-
         for (self.groups[0..self.n_groups]) |grp| {
-            const chunk_cap: u32 = @intCast(@max(@as(usize, 1), target_elems / (@as(usize, grp.R) * self.lay.D)));
+            const chunk_cap: u32 = @intCast(@max(@as(usize, 1), target_elems / (@as(usize, grp.R) * d_t0)));
             var gi: u32 = 0;
-            while (gi < grp.n) : (gi += chunk_cap) {
-                const cnt = @min(chunk_cap, grp.n - gi);
-                self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * @sizeOf(u64), grp.d_mults + @as(u64, gi) * @sizeOf(f32), cnt, grp.R, D, inv_toks, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
-            }
+            while (gi < grp.n) : (gi += chunk_cap) self.runRectBatch(eng, model, grp.d_offs + @as(u64, gi) * 8, grp.d_mults + @as(u64, gi) * 4, @min(chunk_cap, grp.n - gi), grp.R, D, inv_toks, cfg, d_scratch, d_X0_16, d_X1_16, d_psq);
         }
     }
 
